@@ -1,0 +1,43 @@
+# Environment
+.env
+.env.*
+!.env.example
+
+# Dependencies
+vendor/
+node_modules/
+
+# Build
+dist/
+build/
+backend/public/hot
+
+# Database
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sql
+
+# Logs
+*.log
+
+# Private files
+*.pem
+*.key
+auth.json
+backend/storage/app/private/*
+!backend/storage/app/private/.gitignore
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Testing
+coverage/
+.phpunit.result.cache
