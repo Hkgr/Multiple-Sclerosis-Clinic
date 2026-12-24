@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { Toaster } from 'sonner'
+import { PLACEHOLDER_ITEMS } from './layouts/navigation'
 import BrandPage from './pages/BrandPage'
 import LaunchPage from './pages/LaunchPage'
 import { SessionLoader } from './routes/SessionStatus'
@@ -9,7 +10,10 @@ import { SessionLoader } from './routes/SessionStatus'
 const GuestRoute = lazy(() => import('./routes/GuestRoute'))
 const ProtectedRoute = lazy(() => import('./routes/ProtectedRoute'))
 const LoginPage = lazy(() => import('./features/auth/LoginPage'))
-const DashboardPage = lazy(() => import('./pages/DashboardPage'))
+const AppShell = lazy(() => import('./layouts/AppShell'))
+const DashboardHome = lazy(() => import('./features/dashboard/DashboardHome'))
+const RequirePermission = lazy(() => import('./routes/RequirePermission'))
+const PlaceholderPage = lazy(() => import('./pages/PlaceholderPage'))
 
 export default function App() {
   return (
@@ -22,7 +26,14 @@ export default function App() {
             <Route path="/login" element={<LoginPage />} />
           </Route>
           <Route element={<ProtectedRoute />}>
-            <Route path="/dashboard" element={<DashboardPage />} />
+            <Route element={<AppShell />}>
+              <Route path="/dashboard" element={<DashboardHome />} />
+              {PLACEHOLDER_ITEMS.map((item) => (
+                <Route key={item.to} element={<RequirePermission permission={item.permission} />}>
+                  <Route path={`${item.to}/*`} element={<PlaceholderPage item={item} />} />
+                </Route>
+              ))}
+            </Route>
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
