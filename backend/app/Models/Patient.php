@@ -64,6 +64,16 @@ class Patient extends Model
         return $this->hasMany(Diagnosis::class)->latest('id');
     }
 
+    public function visits(): HasMany
+    {
+        return $this->hasMany(Visit::class);
+    }
+
+    public function assessments(): HasMany
+    {
+        return $this->hasMany(NeuroAssessment::class);
+    }
+
     public function currentDiagnosis(): HasOne
     {
         return $this->hasOne(Diagnosis::class)->where('is_current', true);

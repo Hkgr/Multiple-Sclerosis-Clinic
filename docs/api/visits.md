@@ -1,0 +1,77 @@
+# API: الزيارات والتقييم العصبي والمواعيد
+
+الأخطاء العامة في [auth.md](auth.md)، وقواعد `PUT` و`null` في [patients.md](patients.md). كل المسارات تحت `/api`.
+
+| المسار | الصلاحية | الوظيفة |
+|---|---|---|
+| `GET /patients/{id}/visits` | `patients.view` | قائمة مختصرة، الأحدث أولاً |
+| `GET /patients/{id}/visits/{id}` | `patients.view` | الزيارة كاملة |
+| `POST /patients/{id}/visits` | `clinical.manage` | زيارة جديدة |
+| `PUT /patients/{id}/visits/{id}` | `clinical.manage` | تعديل |
+| `DELETE /patients/{id}/visits/{id}` | `patients.delete` | حذف |
+| `GET /patients/{id}/assessments` | `patients.view` | كل التقييمات من كل المصادر: لمخطط EDSS |
+| `POST`, `PUT`, `DELETE /patients/{id}/assessments` | مثل الزيارات | تقييم مستقل: `context` = `baseline` أو `other` |
+| `GET /appointments` | `patients.view` | مواعيد اليوم، أو فترة، أو مريض |
+| `POST /appointments` | `care.manage` | حجز موعد |
+| `PUT /appointments/{id}` | `care.manage` | تعديل أو نقل |
+| `PUT /appointments/{id}/status` | `care.manage` | `{ "status": "waiting" }` |
+
+## الزيارة
+
+الإلزامي: `hospital_id` و`visit_date` و`visit_type` فقط. فيمكن حفظ الزيارة ناقصة وإكمالها لاحقاً بـ `PUT`، بلا مسودة منفصلة.
+
+```json
+{
+  "hospital_id": 1, "visit_date": "2026-06-15", "visit_type": "follow_up", "doctor_id": 3,
+  "treatment_id": null, "adherence": "good", "weight_kg": 61.5,
+  "disease_status": "stable", "treatment_decision": "continue", "clinical_notes": "…",
+  "answers": [{ "question": "new_mri", "answer": "no", "notes": null }],
+  "symptoms": [{ "symptom": "fatigue", "score": 2 }],
+  "orders": [{ "order_type": "mri", "details": null }],
+  "referrals": [{ "specialty": "urology", "details": null }],
+  "assessment": { "edss": 2.5, "fs_visual": 1 },
+  "next_appointment": { "appointment_date": "2026-09-15", "appointment_time": "09:30" }
+}
+```
+
+| الحقل | القائمة في `/lookups` |
+|---|---|
+| `adherence` | `visit_adherence` |
+| `question` و`answer` | `visit_question` و`yes_no_unknown` |
+| `symptom`، و`score` من 0 إلى 3 | `symptom` |
+| `specialty` | `referral_specialty` |
+| `visit_type`, `disease_status`, `treatment_decision`, `order_type`, `walking_aid`, `color_vision`, `phq9_severity` | بنفس الاسم |
+| `doctor_id` | `data.doctors` |
+
+- إذا لم يُرسل `doctor_id` عند الإنشاء وكان المستخدم طبيباً، تُسجَّل باسمه.
+- `assessment` كله فارغ أو `null` = لا تقييم. تاريخه وطبيبه من الزيارة، ويُعدَّل منها فقط.
+- `edss`: صفر، أو من 1 إلى 10 بخطوة 0.5.
+- `t25fw_unable: true` لا يُقبل مع نتائج المشي.
+- **الموعد القادم:** يُنشأ أو يُنقل مع حفظ الزيارة، و`null` يلغيه. إذا كان الموعد قد تم أو فات، لا يتغير.
+- زيارتان من النوع نفسه في اليوم نفسه مرفوضتان، حماية من ضغطة حفظ مكررة.
+- حذف الزيارة يحذف تقييمها، ويلغي الموعد القادم الذي حددته، ويعيد موعدها إلى «مجدول».
+
+## المواعيد وجدول «زيارات اليوم»
+
+`GET /appointments` بلا شيء = اليوم بتوقيت دمشق. الفلاتر: `from`, `to` (62 يوماً كحد أقصى)، `patient_id`، `type`، `status`.
+
+```json
+{
+  "id": 9, "appointment_date": "2026-06-15", "appointment_time": "09:30",
+  "appointment_type": "follow_up", "visit_type": "urgent", "status": "waiting", "visit_id": null, "notes": null,
+  "patient": {
+    "id": 142, "code": "MS-0142", "full_name": "…", "sex": "female", "birth_year": 1992, "phone": "…",
+    "diagnosis": { "diagnosis": "ms", "diagnosis_other": null, "phenotype": "rrms" },
+    "edss": 3.5, "edss_change": 0.5, "treatment": "Fingolimod"
+  }
+}
+```
+
+`edss_change` هو الفرق عن التقييم السابق، و`null` إذا لم يوجد سابق.
+
+الحالات: `scheduled` ← `waiting` ← `with_doctor` ← `completed`، أو `missed` أو `cancelled`.
+
+- `completed` تُضبط تلقائياً عند حفظ زيارة للمريض في يوم الموعد، ويظهر رقمها في `visit_id`. بعدها لا يتغير الموعد.
+- مريض حضر بلا موعد: احجز له موعداً لليوم ليظهر في الجدول.
+- نقل الموعد إلى يوم آخر يعيده إلى `scheduled`.
+- لا حذف للمواعيد، بل `cancelled`.

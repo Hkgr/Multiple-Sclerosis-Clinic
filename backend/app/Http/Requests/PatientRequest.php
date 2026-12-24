@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Support\Clinic;
 use App\Support\Digits;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\DB;
@@ -28,7 +29,7 @@ class PatientRequest extends FormRequest
         $rules = [
             'national_id' => ['required', 'string', 'max:30', Rule::unique('patients')->ignore($patient)],
             'hospital_id' => ['required', 'integer', Rule::exists('hospitals', 'id')],
-            'registration_date' => ['required', 'date_format:Y-m-d', 'after:1950-01-01', 'before_or_equal:today'],
+            'registration_date' => ['required', 'date_format:Y-m-d', 'after:1950-01-01', 'before_or_equal:'.Clinic::today()->toDateString()],
             'full_name' => ['required', 'string', 'max:150'],
             'sex' => ['required', FormRules::lookup('sex')],
             'follow_up_status' => [$isUpdate ? 'required' : 'sometimes', 'required', FormRules::lookup('follow_up_status')],
@@ -50,11 +51,11 @@ class PatientRequest extends FormRequest
                 'ebv_history' => [FormRules::lookup('yes_no_unknown')],
                 'family_history_ms' => [FormRules::lookup('yes_no_unknown')],
                 'research_consent' => ['boolean'],
-                'consent_date' => ['date_format:Y-m-d', 'after:1950-01-01', 'before_or_equal:today'],
+                'consent_date' => ['date_format:Y-m-d', 'after:1950-01-01', 'before_or_equal:'.Clinic::today()->toDateString()],
                 'no_comorbidities' => ['boolean'],
                 'no_known_allergies' => ['boolean'],
                 'reproductive_status' => ['prohibited_unless:sex,female', FormRules::lookup('reproductive_status')],
-                'follow_up_status_date' => ['date_format:Y-m-d', 'after:1950-01-01', 'before_or_equal:today'],
+                'follow_up_status_date' => ['date_format:Y-m-d', 'after:1950-01-01', 'before_or_equal:'.Clinic::today()->toDateString()],
                 'notes' => ['string', 'max:5000'],
                 'comorbidities' => ['array', 'prohibited_if_accepted:no_comorbidities'],
                 'allergies' => ['array', 'prohibited_if_accepted:no_known_allergies'],

@@ -3,6 +3,8 @@
 namespace App\Services;
 
 use App\Models\Alert;
+use App\Models\Appointment;
+use App\Support\Clinic;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
@@ -71,7 +73,7 @@ class AlertService
     /** @return Collection<int, object{patient_id: int, rule: string, subject: string, level: string, details: array}> */
     private function find(?int $patientId): Collection
     {
-        $today = today(config('alerts.timezone'));
+        $today = Clinic::today();
 
         // المرضى المتابَعون فقط. p = المريض في كل القواعد
         $patients = fn () => DB::table('patients as p')
@@ -238,7 +240,7 @@ class AlertService
     {
         return $patients()
             ->join('appointments as a', 'a.patient_id', 'p.id')
-            ->where('a.appointment_type', 'infusion')->where('a.status', 'scheduled')
+            ->where('a.appointment_type', 'infusion')->whereIn('a.status', Appointment::ACTIVE)
             ->where('a.appointment_date', '>=', $today->toDateString());
     }
 
