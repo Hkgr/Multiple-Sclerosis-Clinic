@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:ui": "node --test --test-concurrency=1 tests/auth-ui.test.mjs"
   },
   "dependencies": {
     "@fontsource-variable/readex-pro": "^5.3.1",
@@ -16,6 +17,7 @@
     "@tailwindcss/vite": "^4.3.5",
     "@tanstack/react-query": "^5.108.9",
     "axios": "^1.23.0",
+    "framer-motion": "^15.0.3",
     "lucide-react": "^1.96.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -39,6 +41,7 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.8",
     "globals": "^17.15.0",
+    "playwright": "^1.66.1",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.76.0",
     "vite": "^8.4.5"
