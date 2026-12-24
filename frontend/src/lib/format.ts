@@ -14,6 +14,18 @@ const longDate = new Intl.DateTimeFormat(LOCALE, {
 
 const integer = new Intl.NumberFormat(LOCALE)
 
+// en-CA يعطي YYYY-MM-DD مباشرة
+const isoDate = new Intl.DateTimeFormat('en-CA', { timeZone: CLINIC_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' })
+
+/** تاريخ اليوم في العيادة (YYYY-MM-DD)، وهو الحد الأعلى الذي يقبله الخادم للتواريخ */
+export function clinicToday(date: Date = new Date()) {
+  return isoDate.format(date)
+}
+
+export function clinicYear(date: Date = new Date()) {
+  return Number(clinicToday(date).slice(0, 4))
+}
+
 export function formatLongDate(date: Date = new Date()) {
   return longDate.format(date)
 }

@@ -21,7 +21,11 @@ export type NavItem = {
   permission?: Permission
   /** وصف قصير لصفحة «قيد البناء» إلى أن تُبنى الصفحة الفعلية */
   description?: string
+  /** أزرار تظهر في صفحة القسم لمن يملك كل صلاحياتها */
+  actions?: NavAction[]
 }
+
+export type NavAction = { to: string; label: string; permissions: Permission[] }
 
 export type NavGroup = { label: string; items: NavItem[] }
 
@@ -55,6 +59,8 @@ export const NAV_GROUPS: NavGroup[] = [
         icon: Users,
         permission: 'patients.view',
         description: 'البحث في سجل المرضى، وتسجيل مريض جديد، وملف المريض الكامل.',
+        // التسجيل يتضمن التشخيص، لذلك يحتاج الصلاحيتين كما في الخادم
+        actions: [{ to: '/patients/new', label: 'إضافة مريض', permissions: ['patients.manage', 'clinical.manage'] }],
       },
       {
         to: '/treatments',

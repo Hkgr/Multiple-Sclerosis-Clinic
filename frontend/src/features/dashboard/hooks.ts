@@ -26,6 +26,8 @@ export function useAlertsSummary() {
     queryKey: dashboardKeys.alertsSummary,
     queryFn: fetchAlertsSummary,
     enabled: can('patients.view'),
+    // الجرس يطلبه قبل تحميل اللوحة أحياناً: لا يُعاد الطلب عند تركيب اللوحة بعد لحظات
+    staleTime: 60_000,
     refetchInterval: 120_000,
   })
 }

@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react'
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { createBrowserRouter, createRoutesFromElements, Navigate, Outlet, Route, RouterProvider } from 'react-router-dom'
 import { Toaster } from 'sonner'
 import { PLACEHOLDER_ITEMS } from './layouts/navigation'
 import BrandPage from './pages/BrandPage'
@@ -14,31 +14,49 @@ const AppShell = lazy(() => import('./layouts/AppShell'))
 const DashboardHome = lazy(() => import('./features/dashboard/DashboardHome'))
 const RequirePermission = lazy(() => import('./routes/RequirePermission'))
 const PlaceholderPage = lazy(() => import('./pages/PlaceholderPage'))
+const NewPatientPage = lazy(() => import('./features/patients/registration/NewPatientPage'))
+
+function RootLayout() {
+  return (
+    <Suspense fallback={<SessionLoader />}>
+      <Outlet />
+    </Suspense>
+  )
+}
+
+// Data router: يتيح useBlocker للتحذير قبل مغادرة نموذج لم يُحفظ
+const router = createBrowserRouter(
+  createRoutesFromElements(
+    <Route element={<RootLayout />}>
+      <Route path="/" element={<LaunchPage />} />
+      <Route path="/brand" element={<BrandPage />} />
+      <Route element={<GuestRoute />}>
+        <Route path="/login" element={<LoginPage />} />
+      </Route>
+      <Route element={<ProtectedRoute />}>
+        <Route element={<AppShell />}>
+          <Route path="/dashboard" element={<DashboardHome />} />
+          {/* مسار ثابت: يتقدّم على /patients/* ولا يُفسَّر كمعرّف مريض */}
+          <Route element={<RequirePermission permission={['patients.manage', 'clinical.manage']} />}>
+            <Route path="/patients/new" element={<NewPatientPage />} />
+          </Route>
+          {PLACEHOLDER_ITEMS.map((item) => (
+            <Route key={item.to} element={<RequirePermission permission={item.permission} />}>
+              <Route path={`${item.to}/*`} element={<PlaceholderPage item={item} />} />
+            </Route>
+          ))}
+        </Route>
+      </Route>
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Route>,
+  ),
+)
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <Suspense fallback={<SessionLoader />}>
-        <Routes>
-          <Route path="/" element={<LaunchPage />} />
-          <Route path="/brand" element={<BrandPage />} />
-          <Route element={<GuestRoute />}>
-            <Route path="/login" element={<LoginPage />} />
-          </Route>
-          <Route element={<ProtectedRoute />}>
-            <Route element={<AppShell />}>
-              <Route path="/dashboard" element={<DashboardHome />} />
-              {PLACEHOLDER_ITEMS.map((item) => (
-                <Route key={item.to} element={<RequirePermission permission={item.permission} />}>
-                  <Route path={`${item.to}/*`} element={<PlaceholderPage item={item} />} />
-                </Route>
-              ))}
-            </Route>
-          </Route>
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </Suspense>
+    <>
+      <RouterProvider router={router} />
       <Toaster dir="rtl" position="top-center" richColors />
-    </BrowserRouter>
+    </>
   )
 }

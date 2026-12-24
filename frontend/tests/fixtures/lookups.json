@@ -1,0 +1,2537 @@
+{
+    "data": {
+        "options": {
+            "yes_no_unknown": [
+                {
+                    "code": "yes",
+                    "label_ar": "نعم",
+                    "label_en": "Yes"
+                },
+                {
+                    "code": "no",
+                    "label_ar": "لا",
+                    "label_en": "No"
+                },
+                {
+                    "code": "unknown",
+                    "label_ar": "غير معروف",
+                    "label_en": "Unknown"
+                }
+            ],
+            "yes_no_na": [
+                {
+                    "code": "yes",
+                    "label_ar": "نعم",
+                    "label_en": "Yes"
+                },
+                {
+                    "code": "no",
+                    "label_ar": "لا",
+                    "label_en": "No"
+                },
+                {
+                    "code": "not_applicable",
+                    "label_ar": "غير منطبق",
+                    "label_en": "Not applicable"
+                }
+            ],
+            "yes_no_unclear": [
+                {
+                    "code": "yes",
+                    "label_ar": "نعم",
+                    "label_en": "Yes"
+                },
+                {
+                    "code": "no",
+                    "label_ar": "لا",
+                    "label_en": "No"
+                },
+                {
+                    "code": "unclear",
+                    "label_ar": "غير واضح",
+                    "label_en": "Unclear"
+                }
+            ],
+            "no_yes_unavailable": [
+                {
+                    "code": "no",
+                    "label_ar": "لا",
+                    "label_en": "No"
+                },
+                {
+                    "code": "yes",
+                    "label_ar": "نعم",
+                    "label_en": "Yes"
+                },
+                {
+                    "code": "not_available",
+                    "label_ar": "غ.م",
+                    "label_en": "N\/A"
+                }
+            ],
+            "test_result": [
+                {
+                    "code": "negative",
+                    "label_ar": "سلبي",
+                    "label_en": "Negative"
+                },
+                {
+                    "code": "positive",
+                    "label_ar": "إيجابي",
+                    "label_en": "Positive"
+                },
+                {
+                    "code": "not_done",
+                    "label_ar": "لم يُجرَ",
+                    "label_en": "Not done"
+                }
+            ],
+            "severity": [
+                {
+                    "code": "mild",
+                    "label_ar": "خفيف",
+                    "label_en": "Mild"
+                },
+                {
+                    "code": "moderate",
+                    "label_ar": "متوسط",
+                    "label_en": "Moderate"
+                },
+                {
+                    "code": "severe",
+                    "label_ar": "شديد",
+                    "label_en": "Severe"
+                }
+            ],
+            "severity_unknown": [
+                {
+                    "code": "mild",
+                    "label_ar": "خفيف",
+                    "label_en": "Mild"
+                },
+                {
+                    "code": "moderate",
+                    "label_ar": "متوسط",
+                    "label_en": "Moderate"
+                },
+                {
+                    "code": "severe",
+                    "label_ar": "شديد",
+                    "label_en": "Severe"
+                },
+                {
+                    "code": "unknown",
+                    "label_ar": "غير معروف",
+                    "label_en": "Unknown"
+                }
+            ],
+            "date_precision": [
+                {
+                    "code": "day",
+                    "label_ar": "اليوم معروف",
+                    "label_en": "Exact day"
+                },
+                {
+                    "code": "month",
+                    "label_ar": "الشهر فقط",
+                    "label_en": "Month only"
+                },
+                {
+                    "code": "year",
+                    "label_ar": "السنة فقط",
+                    "label_en": "Year only"
+                }
+            ],
+            "audit_action": [
+                {
+                    "code": "view",
+                    "label_ar": "عرض",
+                    "label_en": "View"
+                },
+                {
+                    "code": "create",
+                    "label_ar": "إضافة",
+                    "label_en": "Create"
+                },
+                {
+                    "code": "update",
+                    "label_ar": "تعديل",
+                    "label_en": "Update"
+                },
+                {
+                    "code": "delete",
+                    "label_ar": "حذف",
+                    "label_en": "Delete"
+                },
+                {
+                    "code": "restore",
+                    "label_ar": "استعادة",
+                    "label_en": "Restore"
+                },
+                {
+                    "code": "login",
+                    "label_ar": "تسجيل دخول",
+                    "label_en": "Login"
+                },
+                {
+                    "code": "export",
+                    "label_ar": "تصدير",
+                    "label_en": "Export"
+                },
+                {
+                    "code": "print",
+                    "label_ar": "طباعة",
+                    "label_en": "Print"
+                }
+            ],
+            "medication_route": [
+                {
+                    "code": "oral",
+                    "label_ar": "فموي",
+                    "label_en": "Oral"
+                },
+                {
+                    "code": "sc",
+                    "label_ar": "تحت الجلد",
+                    "label_en": "Subcutaneous"
+                },
+                {
+                    "code": "im",
+                    "label_ar": "عضلي",
+                    "label_en": "Intramuscular"
+                },
+                {
+                    "code": "iv",
+                    "label_ar": "وريدي",
+                    "label_en": "Intravenous"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "أخرى",
+                    "label_en": "Other"
+                }
+            ],
+            "lab_result_type": [
+                {
+                    "code": "numeric",
+                    "label_ar": "رقمي",
+                    "label_en": "Numeric"
+                },
+                {
+                    "code": "qualitative",
+                    "label_ar": "سلبي \/ إيجابي",
+                    "label_en": "Qualitative"
+                },
+                {
+                    "code": "text",
+                    "label_ar": "نصي",
+                    "label_en": "Text"
+                }
+            ],
+            "sex": [
+                {
+                    "code": "male",
+                    "label_ar": "ذكر",
+                    "label_en": "Male"
+                },
+                {
+                    "code": "female",
+                    "label_ar": "أنثى",
+                    "label_en": "Female"
+                }
+            ],
+            "marital_status": [
+                {
+                    "code": "single",
+                    "label_ar": "أعزب",
+                    "label_en": "Single"
+                },
+                {
+                    "code": "married",
+                    "label_ar": "متزوج",
+                    "label_en": "Married"
+                },
+                {
+                    "code": "divorced",
+                    "label_ar": "مطلق",
+                    "label_en": "Divorced"
+                },
+                {
+                    "code": "widowed",
+                    "label_ar": "أرمل",
+                    "label_en": "Widowed"
+                }
+            ],
+            "education_level": [
+                {
+                    "code": "illiterate",
+                    "label_ar": "أمّي",
+                    "label_en": "Illiterate"
+                },
+                {
+                    "code": "primary",
+                    "label_ar": "ابتدائي",
+                    "label_en": "Primary"
+                },
+                {
+                    "code": "preparatory",
+                    "label_ar": "إعدادي",
+                    "label_en": "Preparatory"
+                },
+                {
+                    "code": "secondary",
+                    "label_ar": "ثانوي",
+                    "label_en": "Secondary"
+                },
+                {
+                    "code": "university",
+                    "label_ar": "جامعي",
+                    "label_en": "University"
+                },
+                {
+                    "code": "postgraduate",
+                    "label_ar": "دراسات عليا",
+                    "label_en": "Postgraduate"
+                }
+            ],
+            "employment_status": [
+                {
+                    "code": "employed",
+                    "label_ar": "يعمل",
+                    "label_en": "Employed"
+                },
+                {
+                    "code": "unemployed_disease",
+                    "label_ar": "لا يعمل (بسبب المرض)",
+                    "label_en": "Not working (disease)"
+                },
+                {
+                    "code": "unemployed_other",
+                    "label_ar": "لا يعمل (أسباب أخرى)",
+                    "label_en": "Not working (other)"
+                },
+                {
+                    "code": "student",
+                    "label_ar": "طالب",
+                    "label_en": "Student"
+                },
+                {
+                    "code": "housewife",
+                    "label_ar": "ربة منزل",
+                    "label_en": "Housewife"
+                },
+                {
+                    "code": "retired",
+                    "label_ar": "متقاعد",
+                    "label_en": "Retired"
+                }
+            ],
+            "smoking_status": [
+                {
+                    "code": "never",
+                    "label_ar": "غير مدخن",
+                    "label_en": "Never"
+                },
+                {
+                    "code": "former",
+                    "label_ar": "سابق",
+                    "label_en": "Former"
+                },
+                {
+                    "code": "current",
+                    "label_ar": "حالي",
+                    "label_en": "Current"
+                }
+            ],
+            "reproductive_status": [
+                {
+                    "code": "not_pregnant",
+                    "label_ar": "لا يوجد حمل",
+                    "label_en": "Not pregnant"
+                },
+                {
+                    "code": "planning",
+                    "label_ar": "تخطيط للحمل",
+                    "label_en": "Planning pregnancy"
+                },
+                {
+                    "code": "pregnant",
+                    "label_ar": "حمل حالي",
+                    "label_en": "Pregnant"
+                },
+                {
+                    "code": "breastfeeding",
+                    "label_ar": "رضاعة",
+                    "label_en": "Breastfeeding"
+                }
+            ],
+            "follow_up_status": [
+                {
+                    "code": "active",
+                    "label_ar": "قيد المتابعة",
+                    "label_en": "Active"
+                },
+                {
+                    "code": "lost_to_follow_up",
+                    "label_ar": "منقطع عن المتابعة",
+                    "label_en": "Lost to follow-up"
+                },
+                {
+                    "code": "transferred",
+                    "label_ar": "منقول",
+                    "label_en": "Transferred"
+                },
+                {
+                    "code": "deceased",
+                    "label_ar": "متوفى",
+                    "label_en": "Deceased"
+                }
+            ],
+            "comorbidity": [
+                {
+                    "code": "hypertension",
+                    "label_ar": "ارتفاع توتر",
+                    "label_en": "Hypertension"
+                },
+                {
+                    "code": "diabetes",
+                    "label_ar": "سكري",
+                    "label_en": "Diabetes"
+                },
+                {
+                    "code": "thyroid",
+                    "label_ar": "أمراض الغدة الدرقية",
+                    "label_en": "Thyroid disease"
+                },
+                {
+                    "code": "autoimmune_other",
+                    "label_ar": "مرض مناعي ذاتي آخر",
+                    "label_en": "Other autoimmune disease"
+                },
+                {
+                    "code": "depression_anxiety",
+                    "label_ar": "اكتئاب \/ قلق",
+                    "label_en": "Depression \/ anxiety"
+                },
+                {
+                    "code": "epilepsy",
+                    "label_ar": "صرع",
+                    "label_en": "Epilepsy"
+                },
+                {
+                    "code": "migraine",
+                    "label_ar": "صداع نصفي",
+                    "label_en": "Migraine"
+                },
+                {
+                    "code": "cardiac",
+                    "label_ar": "أمراض قلبية",
+                    "label_en": "Cardiac disease"
+                },
+                {
+                    "code": "renal",
+                    "label_ar": "أمراض كلوية",
+                    "label_en": "Renal disease"
+                },
+                {
+                    "code": "hepatic",
+                    "label_ar": "أمراض كبدية",
+                    "label_en": "Hepatic disease"
+                },
+                {
+                    "code": "malignancy",
+                    "label_ar": "ورم خبيث",
+                    "label_en": "Malignancy"
+                },
+                {
+                    "code": "obesity",
+                    "label_ar": "بدانة",
+                    "label_en": "Obesity"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "أخرى",
+                    "label_en": "Other"
+                }
+            ],
+            "recovery": [
+                {
+                    "code": "complete",
+                    "label_ar": "كامل",
+                    "label_en": "Complete"
+                },
+                {
+                    "code": "partial",
+                    "label_ar": "جزئي",
+                    "label_en": "Partial"
+                },
+                {
+                    "code": "none",
+                    "label_ar": "لا تحسن",
+                    "label_en": "No improvement"
+                },
+                {
+                    "code": "unknown",
+                    "label_ar": "غير معروف",
+                    "label_en": "Unknown"
+                }
+            ],
+            "neuro_system": [
+                {
+                    "code": "visual",
+                    "label_ar": "بصري",
+                    "label_en": "Visual"
+                },
+                {
+                    "code": "sensory",
+                    "label_ar": "حسي",
+                    "label_en": "Sensory"
+                },
+                {
+                    "code": "motor_pyramidal",
+                    "label_ar": "حركي \/ هرمي",
+                    "label_en": "Motor \/ pyramidal"
+                },
+                {
+                    "code": "brainstem",
+                    "label_ar": "جذع الدماغ",
+                    "label_en": "Brainstem"
+                },
+                {
+                    "code": "cerebellar",
+                    "label_ar": "مخيخي",
+                    "label_en": "Cerebellar"
+                },
+                {
+                    "code": "spinal_sphincter",
+                    "label_ar": "نخاعي \/ مثانة وأمعاء",
+                    "label_en": "Spinal \/ sphincter"
+                },
+                {
+                    "code": "cognitive_psychiatric",
+                    "label_ar": "معرفي \/ نفسي",
+                    "label_en": "Cognitive \/ psychiatric"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "آخر",
+                    "label_en": "Other"
+                }
+            ],
+            "diagnosis": [
+                {
+                    "code": "ms",
+                    "label_ar": "التصلب المتعدد (MS)",
+                    "label_en": "Multiple sclerosis"
+                },
+                {
+                    "code": "cis",
+                    "label_ar": "متلازمة سريرية معزولة (CIS)",
+                    "label_en": "CIS"
+                },
+                {
+                    "code": "ris",
+                    "label_ar": "متلازمة شعاعية معزولة (RIS)",
+                    "label_en": "RIS"
+                },
+                {
+                    "code": "nmosd",
+                    "label_ar": "NMOSD",
+                    "label_en": "NMOSD"
+                },
+                {
+                    "code": "adem",
+                    "label_ar": "ADEM",
+                    "label_en": "ADEM"
+                },
+                {
+                    "code": "mogad",
+                    "label_ar": "MOGAD",
+                    "label_en": "MOGAD"
+                },
+                {
+                    "code": "isolated_optic_neuritis",
+                    "label_ar": "التهاب عصب بصري معزول",
+                    "label_en": "Isolated optic neuritis"
+                },
+                {
+                    "code": "isolated_transverse_myelitis",
+                    "label_ar": "التهاب نخاع مستعرض معزول",
+                    "label_en": "Isolated transverse myelitis"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "أخرى",
+                    "label_en": "Other"
+                }
+            ],
+            "phenotype": [
+                {
+                    "code": "rrms",
+                    "label_ar": "RRMS - ناكس هاجع",
+                    "label_en": "Relapsing-remitting MS"
+                },
+                {
+                    "code": "spms",
+                    "label_ar": "SPMS - مترقٍّ ثانوي",
+                    "label_en": "Secondary progressive MS"
+                },
+                {
+                    "code": "ppms",
+                    "label_ar": "PPMS - مترقٍّ أولي",
+                    "label_en": "Primary progressive MS"
+                },
+                {
+                    "code": "unclassified",
+                    "label_ar": "غير مصنف",
+                    "label_en": "Unclassified"
+                }
+            ],
+            "disease_activity": [
+                {
+                    "code": "active",
+                    "label_ar": "نشط",
+                    "label_en": "Active"
+                },
+                {
+                    "code": "inactive",
+                    "label_ar": "غير نشط",
+                    "label_en": "Inactive"
+                },
+                {
+                    "code": "unknown",
+                    "label_ar": "غير معروف",
+                    "label_en": "Unknown"
+                }
+            ],
+            "diagnostic_pathway": [
+                {
+                    "code": "typical_clinical",
+                    "label_ar": "عرض سريري نموذجي",
+                    "label_en": "Typical clinical presentation"
+                },
+                {
+                    "code": "progressive",
+                    "label_ar": "مسار مترقٍّ",
+                    "label_en": "Progressive course"
+                },
+                {
+                    "code": "radiological_ris",
+                    "label_ar": "اكتشاف شعاعي \/ RIS",
+                    "label_en": "Radiological finding \/ RIS"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "آخر",
+                    "label_en": "Other"
+                }
+            ],
+            "dit_met": [
+                {
+                    "code": "yes",
+                    "label_ar": "نعم",
+                    "label_en": "Yes"
+                },
+                {
+                    "code": "no",
+                    "label_ar": "لا",
+                    "label_en": "No"
+                },
+                {
+                    "code": "not_required",
+                    "label_ar": "غير مطلوب وفق المسار",
+                    "label_en": "Not required by pathway"
+                }
+            ],
+            "alternatives_excluded": [
+                {
+                    "code": "yes",
+                    "label_ar": "نعم",
+                    "label_en": "Yes"
+                },
+                {
+                    "code": "no",
+                    "label_ar": "لا",
+                    "label_en": "No"
+                },
+                {
+                    "code": "incomplete",
+                    "label_ar": "غير مكتمل",
+                    "label_en": "Incomplete"
+                }
+            ],
+            "antibody_method": [
+                {
+                    "code": "cba",
+                    "label_ar": "CBA",
+                    "label_en": "CBA"
+                },
+                {
+                    "code": "elisa",
+                    "label_ar": "ELISA",
+                    "label_en": "ELISA"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "أخرى",
+                    "label_en": "Other"
+                }
+            ],
+            "dx_evidence": [
+                {
+                    "code": "clinical",
+                    "label_ar": "سريري",
+                    "label_en": "Clinical"
+                },
+                {
+                    "code": "mri",
+                    "label_ar": "MRI",
+                    "label_en": "MRI"
+                },
+                {
+                    "code": "csf",
+                    "label_ar": "CSF",
+                    "label_en": "CSF"
+                },
+                {
+                    "code": "ocb",
+                    "label_ar": "OCB",
+                    "label_en": "OCB"
+                },
+                {
+                    "code": "kflc",
+                    "label_ar": "KFLC",
+                    "label_en": "KFLC"
+                },
+                {
+                    "code": "aqp4_igg",
+                    "label_ar": "AQP4-IgG",
+                    "label_en": "AQP4-IgG"
+                },
+                {
+                    "code": "mog_igg",
+                    "label_ar": "MOG-IgG",
+                    "label_en": "MOG-IgG"
+                },
+                {
+                    "code": "vep",
+                    "label_ar": "VEP",
+                    "label_en": "VEP"
+                },
+                {
+                    "code": "oct",
+                    "label_ar": "OCT",
+                    "label_en": "OCT"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "أخرى",
+                    "label_en": "Other"
+                }
+            ],
+            "dis_region": [
+                {
+                    "code": "optic_nerve",
+                    "label_ar": "العصب البصري",
+                    "label_en": "Optic nerve"
+                },
+                {
+                    "code": "periventricular",
+                    "label_ar": "حول البطينات",
+                    "label_en": "Periventricular"
+                },
+                {
+                    "code": "cortical_juxtacortical",
+                    "label_ar": "قشرية \/ مجاورة للقشر",
+                    "label_en": "Cortical \/ juxtacortical"
+                },
+                {
+                    "code": "infratentorial",
+                    "label_ar": "تحت الخيمة",
+                    "label_en": "Infratentorial"
+                },
+                {
+                    "code": "spinal_cord",
+                    "label_ar": "النخاع الشوكي",
+                    "label_en": "Spinal cord"
+                }
+            ],
+            "dit_evidence": [
+                {
+                    "code": "clinical_relapse",
+                    "label_ar": "انتكاسة سريرية",
+                    "label_en": "Clinical relapse"
+                },
+                {
+                    "code": "mri_new_lesions",
+                    "label_ar": "MRI: آفات جديدة \/ متسعة",
+                    "label_en": "MRI: new \/ enlarging lesions"
+                },
+                {
+                    "code": "gd_lesions",
+                    "label_ar": "آفات Gd+",
+                    "label_en": "Gd+ lesions"
+                },
+                {
+                    "code": "ocb",
+                    "label_ar": "OCB",
+                    "label_en": "OCB"
+                },
+                {
+                    "code": "kflc",
+                    "label_ar": "KFLC",
+                    "label_en": "KFLC"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "غير ذلك",
+                    "label_en": "Other"
+                }
+            ],
+            "dx_supportive": [
+                {
+                    "code": "cvs",
+                    "label_ar": "Central Vein Sign (CVS)",
+                    "label_en": "Central Vein Sign (CVS)"
+                },
+                {
+                    "code": "prl",
+                    "label_ar": "Paramagnetic Rim Lesions (PRL)",
+                    "label_en": "Paramagnetic Rim Lesions (PRL)"
+                },
+                {
+                    "code": "vep",
+                    "label_ar": "VEP",
+                    "label_en": "VEP"
+                },
+                {
+                    "code": "oct",
+                    "label_ar": "OCT",
+                    "label_en": "OCT"
+                }
+            ],
+            "exclusion_test": [
+                {
+                    "code": "vdrl",
+                    "label_ar": "VDRL",
+                    "label_en": "VDRL"
+                },
+                {
+                    "code": "esr_crp",
+                    "label_ar": "ESR \/ CRP",
+                    "label_en": "ESR \/ CRP"
+                },
+                {
+                    "code": "ana_ena",
+                    "label_ar": "ANA \/ ENA",
+                    "label_en": "ANA \/ ENA"
+                },
+                {
+                    "code": "tsh",
+                    "label_ar": "TSH",
+                    "label_en": "TSH"
+                },
+                {
+                    "code": "b12",
+                    "label_ar": "B12",
+                    "label_en": "B12"
+                },
+                {
+                    "code": "vitamin_d",
+                    "label_ar": "فيتامين D",
+                    "label_en": "Vitamin D"
+                },
+                {
+                    "code": "hiv",
+                    "label_ar": "HIV",
+                    "label_en": "HIV"
+                },
+                {
+                    "code": "ace",
+                    "label_ar": "ACE",
+                    "label_en": "ACE"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "أخرى",
+                    "label_en": "Other"
+                }
+            ],
+            "assessment_context": [
+                {
+                    "code": "baseline",
+                    "label_ar": "التقييم الأساسي",
+                    "label_en": "Baseline"
+                },
+                {
+                    "code": "visit",
+                    "label_ar": "زيارة",
+                    "label_en": "Visit"
+                },
+                {
+                    "code": "infusion",
+                    "label_ar": "تسريب",
+                    "label_en": "Infusion"
+                },
+                {
+                    "code": "relapse",
+                    "label_ar": "انتكاسة",
+                    "label_en": "Relapse"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "أخرى",
+                    "label_en": "Other"
+                }
+            ],
+            "walking_aid": [
+                {
+                    "code": "none",
+                    "label_ar": "لا يوجد",
+                    "label_en": "None"
+                },
+                {
+                    "code": "cane",
+                    "label_ar": "عصا \/ عكاز",
+                    "label_en": "Cane \/ crutch"
+                },
+                {
+                    "code": "bilateral_walker",
+                    "label_ar": "عكازان \/ مشّاية",
+                    "label_en": "Two crutches \/ walker"
+                },
+                {
+                    "code": "wheelchair_self",
+                    "label_ar": "كرسي (يدفعه المريض)",
+                    "label_en": "Wheelchair (self-propelled)"
+                },
+                {
+                    "code": "wheelchair_bedridden",
+                    "label_ar": "كرسي (تابع) \/ طريح",
+                    "label_en": "Wheelchair (dependent) \/ bedridden"
+                }
+            ],
+            "color_vision": [
+                {
+                    "code": "normal",
+                    "label_ar": "طبيعية",
+                    "label_en": "Normal"
+                },
+                {
+                    "code": "impaired",
+                    "label_ar": "مضطربة",
+                    "label_en": "Impaired"
+                }
+            ],
+            "lab_context": [
+                {
+                    "code": "pre_treatment",
+                    "label_ar": "قبل العلاج",
+                    "label_en": "Pre-treatment"
+                },
+                {
+                    "code": "infusion",
+                    "label_ar": "يوم التسريب",
+                    "label_en": "Infusion day"
+                },
+                {
+                    "code": "routine",
+                    "label_ar": "مراقبة دورية",
+                    "label_en": "Routine monitoring"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "أخرى",
+                    "label_en": "Other"
+                }
+            ],
+            "vaccine": [
+                {
+                    "code": "influenza",
+                    "label_ar": "الإنفلونزا",
+                    "label_en": "Influenza"
+                },
+                {
+                    "code": "covid19",
+                    "label_ar": "COVID-19",
+                    "label_en": "COVID-19"
+                },
+                {
+                    "code": "hepatitis_b",
+                    "label_ar": "التهاب الكبد B",
+                    "label_en": "Hepatitis B"
+                },
+                {
+                    "code": "pneumococcal",
+                    "label_ar": "المكورات الرئوية",
+                    "label_en": "Pneumococcal"
+                },
+                {
+                    "code": "vzv",
+                    "label_ar": "الحماق \/ الحزام الناقل (VZV)",
+                    "label_en": "Varicella \/ zoster (VZV)"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "أخرى",
+                    "label_en": "Other"
+                }
+            ],
+            "pregnancy_outcome": [
+                {
+                    "code": "live_birth",
+                    "label_ar": "ولادة حية",
+                    "label_en": "Live birth"
+                },
+                {
+                    "code": "miscarriage",
+                    "label_ar": "إجهاض تلقائي",
+                    "label_en": "Miscarriage"
+                },
+                {
+                    "code": "therapeutic_abortion",
+                    "label_ar": "إجهاض علاجي",
+                    "label_en": "Therapeutic abortion"
+                },
+                {
+                    "code": "ectopic",
+                    "label_ar": "خارج الرحم",
+                    "label_en": "Ectopic"
+                },
+                {
+                    "code": "stillbirth",
+                    "label_ar": "ولادة ميتة",
+                    "label_en": "Stillbirth"
+                },
+                {
+                    "code": "ongoing",
+                    "label_ar": "مستمر",
+                    "label_en": "Ongoing"
+                }
+            ],
+            "drug_source": [
+                {
+                    "code": "free",
+                    "label_ar": "مجاني",
+                    "label_en": "Free"
+                },
+                {
+                    "code": "organization",
+                    "label_ar": "منظمة",
+                    "label_en": "Organization"
+                },
+                {
+                    "code": "patient_paid",
+                    "label_ar": "نفقة المريض",
+                    "label_en": "Patient-paid"
+                }
+            ],
+            "start_reason": [
+                {
+                    "code": "new_diagnosis",
+                    "label_ar": "تشخيص جديد",
+                    "label_en": "New diagnosis"
+                },
+                {
+                    "code": "previous_failure",
+                    "label_ar": "فشل علاج سابق",
+                    "label_en": "Previous treatment failure"
+                },
+                {
+                    "code": "previous_side_effect",
+                    "label_ar": "أثر جانبي سابق",
+                    "label_en": "Previous side effect"
+                },
+                {
+                    "code": "preventive_escalation",
+                    "label_ar": "تصعيد وقائي",
+                    "label_en": "Preventive escalation"
+                },
+                {
+                    "code": "pregnancy",
+                    "label_ar": "حمل",
+                    "label_en": "Pregnancy"
+                },
+                {
+                    "code": "unavailability",
+                    "label_ar": "عدم توفر",
+                    "label_en": "Unavailability"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "أخرى",
+                    "label_en": "Other"
+                }
+            ],
+            "adherence": [
+                {
+                    "code": "good",
+                    "label_ar": "جيد",
+                    "label_en": "Good"
+                },
+                {
+                    "code": "partial",
+                    "label_ar": "جزئي",
+                    "label_en": "Partial"
+                },
+                {
+                    "code": "poor",
+                    "label_ar": "ضعيف",
+                    "label_en": "Poor"
+                }
+            ],
+            "visit_adherence": [
+                {
+                    "code": "good",
+                    "label_ar": "جيد",
+                    "label_en": "Good"
+                },
+                {
+                    "code": "partial",
+                    "label_ar": "جزئي",
+                    "label_en": "Partial"
+                },
+                {
+                    "code": "poor",
+                    "label_ar": "ضعيف",
+                    "label_en": "Poor"
+                },
+                {
+                    "code": "no_treatment",
+                    "label_ar": "لا علاج",
+                    "label_en": "No treatment"
+                }
+            ],
+            "effectiveness": [
+                {
+                    "code": "effective",
+                    "label_ar": "فعّال",
+                    "label_en": "Effective"
+                },
+                {
+                    "code": "partial",
+                    "label_ar": "جزئية",
+                    "label_en": "Partial"
+                },
+                {
+                    "code": "ineffective",
+                    "label_ar": "غير فعّال",
+                    "label_en": "Ineffective"
+                },
+                {
+                    "code": "not_assessed",
+                    "label_ar": "لم يُقيَّم",
+                    "label_en": "Not assessed"
+                }
+            ],
+            "main_side_effect": [
+                {
+                    "code": "none",
+                    "label_ar": "لا",
+                    "label_en": "None"
+                },
+                {
+                    "code": "gastrointestinal",
+                    "label_ar": "هضمي",
+                    "label_en": "Gastrointestinal"
+                },
+                {
+                    "code": "hepatic",
+                    "label_ar": "كبدي",
+                    "label_en": "Hepatic"
+                },
+                {
+                    "code": "hematologic",
+                    "label_ar": "دموي",
+                    "label_en": "Hematologic"
+                },
+                {
+                    "code": "infusion",
+                    "label_ar": "تسريب",
+                    "label_en": "Infusion-related"
+                },
+                {
+                    "code": "flu_like",
+                    "label_ar": "إنفلونزا",
+                    "label_en": "Flu-like"
+                },
+                {
+                    "code": "infection",
+                    "label_ar": "عدوى",
+                    "label_en": "Infection"
+                },
+                {
+                    "code": "cardiac",
+                    "label_ar": "قلبي",
+                    "label_en": "Cardiac"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "آخر",
+                    "label_en": "Other"
+                }
+            ],
+            "stop_reason": [
+                {
+                    "code": "clinical_activity",
+                    "label_ar": "نشاط سريري",
+                    "label_en": "Clinical activity"
+                },
+                {
+                    "code": "radiological_activity",
+                    "label_ar": "نشاط شعاعي",
+                    "label_en": "Radiological activity"
+                },
+                {
+                    "code": "disability_progression",
+                    "label_ar": "تقدم الإعاقة",
+                    "label_en": "Disability progression"
+                },
+                {
+                    "code": "side_effect",
+                    "label_ar": "أثر جانبي",
+                    "label_en": "Side effect"
+                },
+                {
+                    "code": "pregnancy",
+                    "label_ar": "حمل",
+                    "label_en": "Pregnancy"
+                },
+                {
+                    "code": "unavailable_cost",
+                    "label_ar": "عدم توفر \/ تكلفة",
+                    "label_en": "Unavailable \/ cost"
+                },
+                {
+                    "code": "patient_wish",
+                    "label_ar": "رغبة المريض",
+                    "label_en": "Patient wish"
+                },
+                {
+                    "code": "infection",
+                    "label_ar": "عدوى",
+                    "label_en": "Infection"
+                },
+                {
+                    "code": "escalation_deescalation",
+                    "label_ar": "تصعيد \/ تخفيف",
+                    "label_en": "Escalation \/ de-escalation"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "أخرى",
+                    "label_en": "Other"
+                }
+            ],
+            "switch_type": [
+                {
+                    "code": "escalation",
+                    "label_ar": "تصعيد",
+                    "label_en": "Escalation"
+                },
+                {
+                    "code": "lateral",
+                    "label_ar": "جانبي",
+                    "label_en": "Lateral"
+                },
+                {
+                    "code": "deescalation",
+                    "label_ar": "تخفيف",
+                    "label_en": "De-escalation"
+                },
+                {
+                    "code": "no_replacement",
+                    "label_ar": "دون بديل",
+                    "label_en": "No replacement"
+                }
+            ],
+            "rituximab_target": [
+                {
+                    "code": "ms",
+                    "label_ar": "MS",
+                    "label_en": "MS"
+                },
+                {
+                    "code": "nmosd",
+                    "label_ar": "NMOSD",
+                    "label_en": "NMOSD"
+                },
+                {
+                    "code": "mogad",
+                    "label_ar": "MOGAD",
+                    "label_en": "MOGAD"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "أخرى",
+                    "label_en": "Other"
+                }
+            ],
+            "rituximab_reason": [
+                {
+                    "code": "no_alternative",
+                    "label_ar": "عدم توفر علاج آخر",
+                    "label_en": "No alternative available"
+                },
+                {
+                    "code": "high_activity",
+                    "label_ar": "نشاط مرتفع",
+                    "label_en": "High activity"
+                },
+                {
+                    "code": "previous_failure",
+                    "label_ar": "فشل علاج سابق",
+                    "label_en": "Previous treatment failure"
+                },
+                {
+                    "code": "previous_side_effect",
+                    "label_ar": "أثر جانبي لعلاج سابق",
+                    "label_en": "Previous side effect"
+                },
+                {
+                    "code": "cost_availability",
+                    "label_ar": "التكلفة \/ التوفر",
+                    "label_en": "Cost \/ availability"
+                },
+                {
+                    "code": "diagnosis_nmosd_mogad",
+                    "label_ar": "التشخيص (NMOSD \/ MOGAD)",
+                    "label_en": "Diagnosis (NMOSD \/ MOGAD)"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "أخرى",
+                    "label_en": "Other"
+                }
+            ],
+            "rituximab_regimen": [
+                {
+                    "code": "1000x2",
+                    "label_ar": "1000 ملغ × 2 (يوم 0 و14)",
+                    "label_en": "1000 mg × 2 (day 0 and 14)"
+                },
+                {
+                    "code": "500x2",
+                    "label_ar": "500 ملغ × 2",
+                    "label_en": "500 mg × 2"
+                },
+                {
+                    "code": "1000x1",
+                    "label_ar": "1000 ملغ × 1",
+                    "label_en": "1000 mg × 1"
+                },
+                {
+                    "code": "500x1",
+                    "label_ar": "500 ملغ × 1",
+                    "label_en": "500 mg × 1"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "أخرى",
+                    "label_en": "Other"
+                }
+            ],
+            "infusion_timing": [
+                {
+                    "code": "on_time",
+                    "label_ar": "في الموعد",
+                    "label_en": "On time"
+                },
+                {
+                    "code": "late",
+                    "label_ar": "متأخر",
+                    "label_en": "Late"
+                },
+                {
+                    "code": "early",
+                    "label_ar": "مبكر",
+                    "label_en": "Early"
+                }
+            ],
+            "clinical_response": [
+                {
+                    "code": "stable",
+                    "label_ar": "مستقر",
+                    "label_en": "Stable"
+                },
+                {
+                    "code": "improved",
+                    "label_ar": "تحسن",
+                    "label_en": "Improved"
+                },
+                {
+                    "code": "worsened",
+                    "label_ar": "تدهور",
+                    "label_en": "Worsened"
+                },
+                {
+                    "code": "not_available",
+                    "label_ar": "غ.م",
+                    "label_en": "N\/A"
+                }
+            ],
+            "infection_screen": [
+                {
+                    "code": "no_change",
+                    "label_ar": "لا تغيير",
+                    "label_en": "No change"
+                },
+                {
+                    "code": "repeated",
+                    "label_ar": "أُعيد الفحص",
+                    "label_en": "Repeated"
+                }
+            ],
+            "premedication": [
+                {
+                    "code": "steroid",
+                    "label_ar": "ستيرويد",
+                    "label_en": "Steroid"
+                },
+                {
+                    "code": "antihistamine",
+                    "label_ar": "مضاد هيستامين",
+                    "label_en": "Antihistamine"
+                },
+                {
+                    "code": "paracetamol",
+                    "label_ar": "باراسيتامول",
+                    "label_en": "Paracetamol"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "أخرى",
+                    "label_en": "Other"
+                }
+            ],
+            "incomplete_reason": [
+                {
+                    "code": "reaction",
+                    "label_ar": "تفاعل",
+                    "label_en": "Reaction"
+                },
+                {
+                    "code": "unavailability",
+                    "label_ar": "عدم توفر",
+                    "label_en": "Unavailability"
+                },
+                {
+                    "code": "patient_decision",
+                    "label_ar": "قرار المريض",
+                    "label_en": "Patient decision"
+                },
+                {
+                    "code": "infection",
+                    "label_ar": "عدوى",
+                    "label_en": "Infection"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "آخر",
+                    "label_en": "Other"
+                }
+            ],
+            "infusion_reaction": [
+                {
+                    "code": "fever",
+                    "label_ar": "حمى",
+                    "label_en": "Fever"
+                },
+                {
+                    "code": "rash",
+                    "label_ar": "طفح",
+                    "label_en": "Rash"
+                },
+                {
+                    "code": "dyspnea",
+                    "label_ar": "ضيق نفس",
+                    "label_en": "Dyspnea"
+                },
+                {
+                    "code": "hypotension",
+                    "label_ar": "هبوط ضغط",
+                    "label_en": "Hypotension"
+                },
+                {
+                    "code": "headache",
+                    "label_ar": "صداع",
+                    "label_en": "Headache"
+                },
+                {
+                    "code": "nausea",
+                    "label_ar": "غثيان",
+                    "label_en": "Nausea"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "آخر",
+                    "label_en": "Other"
+                }
+            ],
+            "reaction_action": [
+                {
+                    "code": "slow_rate",
+                    "label_ar": "إبطاء",
+                    "label_en": "Slow rate"
+                },
+                {
+                    "code": "temporary_stop",
+                    "label_ar": "إيقاف مؤقت",
+                    "label_en": "Temporary stop"
+                },
+                {
+                    "code": "medication",
+                    "label_ar": "دواء",
+                    "label_en": "Medication"
+                },
+                {
+                    "code": "permanent_stop",
+                    "label_ar": "إيقاف نهائي",
+                    "label_en": "Permanent stop"
+                }
+            ],
+            "next_dose_decision": [
+                {
+                    "code": "give",
+                    "label_ar": "إعطاء",
+                    "label_en": "Give"
+                },
+                {
+                    "code": "postpone",
+                    "label_ar": "تأجيل",
+                    "label_en": "Postpone"
+                },
+                {
+                    "code": "stop",
+                    "label_ar": "إيقاف",
+                    "label_en": "Stop"
+                }
+            ],
+            "visit_type": [
+                {
+                    "code": "first",
+                    "label_ar": "أولى",
+                    "label_en": "First"
+                },
+                {
+                    "code": "follow_up",
+                    "label_ar": "متابعة",
+                    "label_en": "Follow-up"
+                },
+                {
+                    "code": "urgent",
+                    "label_ar": "طارئة",
+                    "label_en": "Urgent"
+                }
+            ],
+            "visit_question": [
+                {
+                    "code": "relapse_since_last",
+                    "label_ar": "حدثت انتكاسة منذ الزيارة السابقة؟",
+                    "label_en": "Relapse since last visit?"
+                },
+                {
+                    "code": "possible_pseudo_relapse",
+                    "label_ar": "يوجد احتمال Pseudo-relapse؟",
+                    "label_en": "Possible pseudo-relapse?"
+                },
+                {
+                    "code": "clinical_worsening",
+                    "label_ar": "حدث تدهور \/ تقدم سريري منذ الزيارة السابقة؟",
+                    "label_en": "Clinical worsening \/ progression since last visit?"
+                },
+                {
+                    "code": "suspected_pira",
+                    "label_ar": "اشتباه PIRA؟",
+                    "label_en": "Suspected PIRA?"
+                },
+                {
+                    "code": "new_mri",
+                    "label_ar": "أُجري MRI جديد؟",
+                    "label_en": "New MRI done?"
+                },
+                {
+                    "code": "dmt_changed",
+                    "label_ar": "تغيّر العلاج المعدِّل لسير المرض؟",
+                    "label_en": "DMT changed?"
+                },
+                {
+                    "code": "treatment_side_effect",
+                    "label_ar": "يوجد أثر جانبي للعلاج؟",
+                    "label_en": "Treatment side effect?"
+                },
+                {
+                    "code": "vaccines_reviewed",
+                    "label_ar": "تمت مراجعة اللقاحات؟",
+                    "label_en": "Vaccines reviewed?"
+                },
+                {
+                    "code": "reproductive_relevant",
+                    "label_ar": "الحمل \/ الصحة الإنجابية ذات صلة؟",
+                    "label_en": "Pregnancy \/ reproductive health relevant?"
+                },
+                {
+                    "code": "recent_recurrent_infection",
+                    "label_ar": "هناك إنتان حديث أو متكرر؟",
+                    "label_en": "Recent or recurrent infection?"
+                }
+            ],
+            "symptom": [
+                {
+                    "code": "fatigue",
+                    "label_ar": "التعب",
+                    "label_en": "Fatigue"
+                },
+                {
+                    "code": "cognitive",
+                    "label_ar": "الأعراض المعرفية",
+                    "label_en": "Cognitive symptoms"
+                },
+                {
+                    "code": "pain",
+                    "label_ar": "الألم",
+                    "label_en": "Pain"
+                },
+                {
+                    "code": "spasticity",
+                    "label_ar": "التشنج",
+                    "label_en": "Spasticity"
+                },
+                {
+                    "code": "bladder",
+                    "label_ar": "اضطراب المثانة",
+                    "label_en": "Bladder dysfunction"
+                },
+                {
+                    "code": "bowel",
+                    "label_ar": "اضطراب الأمعاء",
+                    "label_en": "Bowel dysfunction"
+                },
+                {
+                    "code": "sexual",
+                    "label_ar": "الاضطراب الجنسي",
+                    "label_en": "Sexual dysfunction"
+                },
+                {
+                    "code": "depression",
+                    "label_ar": "الاكتئاب",
+                    "label_en": "Depression"
+                },
+                {
+                    "code": "anxiety",
+                    "label_ar": "القلق",
+                    "label_en": "Anxiety"
+                },
+                {
+                    "code": "sleep",
+                    "label_ar": "اضطراب النوم",
+                    "label_en": "Sleep disturbance"
+                },
+                {
+                    "code": "tremor",
+                    "label_ar": "الرعاش",
+                    "label_en": "Tremor"
+                },
+                {
+                    "code": "ataxia",
+                    "label_ar": "الترنح",
+                    "label_en": "Ataxia"
+                },
+                {
+                    "code": "dysphagia",
+                    "label_ar": "عسر البلع",
+                    "label_en": "Dysphagia"
+                },
+                {
+                    "code": "dysarthria",
+                    "label_ar": "عسر التلفظ",
+                    "label_en": "Dysarthria"
+                },
+                {
+                    "code": "vision",
+                    "label_ar": "اضطراب الرؤية",
+                    "label_en": "Visual disturbance"
+                },
+                {
+                    "code": "gait",
+                    "label_ar": "اضطراب المشي",
+                    "label_en": "Gait disturbance"
+                }
+            ],
+            "disease_status": [
+                {
+                    "code": "stable",
+                    "label_ar": "مستقر سريرياً",
+                    "label_en": "Clinically stable"
+                },
+                {
+                    "code": "clinical_activity",
+                    "label_ar": "نشاط سريري",
+                    "label_en": "Clinical activity"
+                },
+                {
+                    "code": "radiological_activity",
+                    "label_ar": "نشاط شعاعي",
+                    "label_en": "Radiological activity"
+                },
+                {
+                    "code": "clinical_radiological_activity",
+                    "label_ar": "نشاط سريري وشعاعي",
+                    "label_en": "Clinical and radiological activity"
+                },
+                {
+                    "code": "progressive",
+                    "label_ar": "مرض متقدم",
+                    "label_en": "Progressive disease"
+                },
+                {
+                    "code": "unclear",
+                    "label_ar": "غير واضح",
+                    "label_en": "Unclear"
+                }
+            ],
+            "treatment_decision": [
+                {
+                    "code": "continue",
+                    "label_ar": "استمرار",
+                    "label_en": "Continue"
+                },
+                {
+                    "code": "start",
+                    "label_ar": "بدء",
+                    "label_en": "Start"
+                },
+                {
+                    "code": "switch",
+                    "label_ar": "تبديل",
+                    "label_en": "Switch"
+                },
+                {
+                    "code": "stop",
+                    "label_ar": "إيقاف",
+                    "label_en": "Stop"
+                },
+                {
+                    "code": "no_dmt",
+                    "label_ar": "لا يوجد DMT",
+                    "label_en": "No DMT"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "آخر",
+                    "label_en": "Other"
+                }
+            ],
+            "order_type": [
+                {
+                    "code": "mri",
+                    "label_ar": "MRI",
+                    "label_en": "MRI"
+                },
+                {
+                    "code": "cbc",
+                    "label_ar": "CBC",
+                    "label_en": "CBC"
+                },
+                {
+                    "code": "lft",
+                    "label_ar": "LFT",
+                    "label_en": "LFT"
+                },
+                {
+                    "code": "infection_screen",
+                    "label_ar": "فحوص عدوى",
+                    "label_en": "Infection screen"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "تقييم آخر",
+                    "label_en": "Other assessment"
+                }
+            ],
+            "referral_specialty": [
+                {
+                    "code": "rehabilitation",
+                    "label_ar": "إعادة تأهيل \/ علاج فيزيائي",
+                    "label_en": "Rehabilitation \/ physiotherapy"
+                },
+                {
+                    "code": "psychiatry",
+                    "label_ar": "نفسية",
+                    "label_en": "Psychiatry"
+                },
+                {
+                    "code": "urology",
+                    "label_ar": "بولية",
+                    "label_en": "Urology"
+                },
+                {
+                    "code": "ophthalmology",
+                    "label_ar": "عيون",
+                    "label_en": "Ophthalmology"
+                },
+                {
+                    "code": "pain",
+                    "label_ar": "ألم",
+                    "label_en": "Pain clinic"
+                },
+                {
+                    "code": "obgyn",
+                    "label_ar": "نسائية \/ توليد",
+                    "label_en": "Obstetrics \/ gynecology"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "أخرى",
+                    "label_en": "Other"
+                }
+            ],
+            "appointment_type": [
+                {
+                    "code": "follow_up",
+                    "label_ar": "متابعة",
+                    "label_en": "Follow-up"
+                },
+                {
+                    "code": "infusion",
+                    "label_ar": "تسريب",
+                    "label_en": "Infusion"
+                }
+            ],
+            "appointment_status": [
+                {
+                    "code": "scheduled",
+                    "label_ar": "مجدول",
+                    "label_en": "Scheduled"
+                },
+                {
+                    "code": "completed",
+                    "label_ar": "تم",
+                    "label_en": "Completed"
+                },
+                {
+                    "code": "missed",
+                    "label_ar": "لم يحضر",
+                    "label_en": "Missed"
+                },
+                {
+                    "code": "cancelled",
+                    "label_ar": "ملغى",
+                    "label_en": "Cancelled"
+                },
+                {
+                    "code": "waiting",
+                    "label_ar": "في الانتظار",
+                    "label_en": "Waiting"
+                },
+                {
+                    "code": "with_doctor",
+                    "label_ar": "مع الطبيب",
+                    "label_en": "With doctor"
+                }
+            ],
+            "relapse_trigger": [
+                {
+                    "code": "none",
+                    "label_ar": "لا يوجد",
+                    "label_en": "None"
+                },
+                {
+                    "code": "infection_fever",
+                    "label_ar": "عدوى \/ حمى",
+                    "label_en": "Infection \/ fever"
+                },
+                {
+                    "code": "postpartum",
+                    "label_ar": "ما بعد الولادة",
+                    "label_en": "Postpartum"
+                },
+                {
+                    "code": "treatment_stop",
+                    "label_ar": "توقف العلاج",
+                    "label_en": "Treatment stop"
+                },
+                {
+                    "code": "vaccine",
+                    "label_ar": "لقاح",
+                    "label_en": "Vaccine"
+                },
+                {
+                    "code": "severe_stress",
+                    "label_ar": "ضغط شديد",
+                    "label_en": "Severe stress"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "آخر",
+                    "label_en": "Other"
+                }
+            ],
+            "relapse_therapy": [
+                {
+                    "code": "none",
+                    "label_ar": "لا يوجد",
+                    "label_en": "None"
+                },
+                {
+                    "code": "iv_methylprednisolone",
+                    "label_ar": "ميثيل بريدنيزولون وريدي",
+                    "label_en": "IV methylprednisolone"
+                },
+                {
+                    "code": "oral_steroid",
+                    "label_ar": "كورتيزون فموي",
+                    "label_en": "Oral steroid"
+                },
+                {
+                    "code": "plex",
+                    "label_ar": "PLEX",
+                    "label_en": "PLEX"
+                },
+                {
+                    "code": "ivig",
+                    "label_ar": "IVIG",
+                    "label_en": "IVIG"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "آخر",
+                    "label_en": "Other"
+                }
+            ],
+            "relapse_response": [
+                {
+                    "code": "complete",
+                    "label_ar": "كاملة",
+                    "label_en": "Complete"
+                },
+                {
+                    "code": "partial",
+                    "label_ar": "جزئية",
+                    "label_en": "Partial"
+                },
+                {
+                    "code": "none",
+                    "label_ar": "دون تحسن",
+                    "label_en": "No improvement"
+                }
+            ],
+            "mri_reason": [
+                {
+                    "code": "diagnostic",
+                    "label_ar": "تشخيصي",
+                    "label_en": "Diagnostic"
+                },
+                {
+                    "code": "pre_treatment",
+                    "label_ar": "قبل علاج",
+                    "label_en": "Pre-treatment"
+                },
+                {
+                    "code": "routine",
+                    "label_ar": "دوري",
+                    "label_en": "Routine"
+                },
+                {
+                    "code": "relapse",
+                    "label_ar": "انتكاسة",
+                    "label_en": "Relapse"
+                },
+                {
+                    "code": "suspected_progression",
+                    "label_ar": "اشتباه تقدم",
+                    "label_en": "Suspected progression"
+                },
+                {
+                    "code": "safety",
+                    "label_ar": "سلامة",
+                    "label_en": "Safety"
+                }
+            ],
+            "mri_region": [
+                {
+                    "code": "brain",
+                    "label_ar": "دماغ",
+                    "label_en": "Brain"
+                },
+                {
+                    "code": "cervical_cord",
+                    "label_ar": "نخاع عنقي",
+                    "label_en": "Cervical cord"
+                },
+                {
+                    "code": "thoracic_cord",
+                    "label_ar": "نخاع صدري",
+                    "label_en": "Thoracic cord"
+                },
+                {
+                    "code": "orbits",
+                    "label_ar": "حجاج",
+                    "label_en": "Orbits"
+                }
+            ],
+            "field_strength": [
+                {
+                    "code": "1.5T",
+                    "label_ar": "1.5T",
+                    "label_en": "1.5T"
+                },
+                {
+                    "code": "3T",
+                    "label_ar": "3T",
+                    "label_en": "3T"
+                }
+            ],
+            "t2_lesion_load": [
+                {
+                    "code": "none",
+                    "label_ar": "لا آفات",
+                    "label_en": "No lesions"
+                },
+                {
+                    "code": "1_9",
+                    "label_ar": "1–9",
+                    "label_en": "1–9"
+                },
+                {
+                    "code": "10_20",
+                    "label_ar": "10–20",
+                    "label_en": "10–20"
+                },
+                {
+                    "code": "over_20",
+                    "label_ar": "أكثر من 20",
+                    "label_en": "More than 20"
+                }
+            ],
+            "new_t2_lesions": [
+                {
+                    "code": "no",
+                    "label_ar": "لا",
+                    "label_en": "No"
+                },
+                {
+                    "code": "yes",
+                    "label_ar": "نعم",
+                    "label_en": "Yes"
+                },
+                {
+                    "code": "no_comparison",
+                    "label_ar": "لا مقارنة",
+                    "label_en": "No comparison"
+                }
+            ],
+            "gd_lesions": [
+                {
+                    "code": "no",
+                    "label_ar": "لا",
+                    "label_en": "No"
+                },
+                {
+                    "code": "yes",
+                    "label_ar": "نعم",
+                    "label_en": "Yes"
+                },
+                {
+                    "code": "not_injected",
+                    "label_ar": "لم يُحقن",
+                    "label_en": "Not injected"
+                }
+            ],
+            "spinal_lesions": [
+                {
+                    "code": "no",
+                    "label_ar": "لا",
+                    "label_en": "No"
+                },
+                {
+                    "code": "old",
+                    "label_ar": "قديمة",
+                    "label_en": "Old"
+                },
+                {
+                    "code": "new",
+                    "label_ar": "جديدة",
+                    "label_en": "New"
+                }
+            ],
+            "brain_atrophy": [
+                {
+                    "code": "none",
+                    "label_ar": "لا",
+                    "label_en": "None"
+                },
+                {
+                    "code": "mild",
+                    "label_ar": "خفيف",
+                    "label_en": "Mild"
+                },
+                {
+                    "code": "moderate",
+                    "label_ar": "متوسط",
+                    "label_en": "Moderate"
+                },
+                {
+                    "code": "severe",
+                    "label_ar": "شديد",
+                    "label_en": "Severe"
+                }
+            ],
+            "radiological_activity": [
+                {
+                    "code": "inactive",
+                    "label_ar": "غير نشط",
+                    "label_en": "Inactive"
+                },
+                {
+                    "code": "active",
+                    "label_ar": "نشط",
+                    "label_en": "Active"
+                },
+                {
+                    "code": "unclear",
+                    "label_ar": "غير واضح",
+                    "label_en": "Unclear"
+                }
+            ],
+            "adverse_event_type": [
+                {
+                    "code": "infection",
+                    "label_ar": "إنتان",
+                    "label_en": "Infection"
+                },
+                {
+                    "code": "side_effect",
+                    "label_ar": "أثر جانبي",
+                    "label_en": "Side effect"
+                },
+                {
+                    "code": "hospitalization",
+                    "label_ar": "دخول مستشفى",
+                    "label_en": "Hospitalization"
+                },
+                {
+                    "code": "tumor",
+                    "label_ar": "ورم",
+                    "label_en": "Tumor"
+                },
+                {
+                    "code": "other_serious",
+                    "label_ar": "حدث خطير آخر",
+                    "label_en": "Other serious event"
+                }
+            ],
+            "adverse_severity": [
+                {
+                    "code": "mild",
+                    "label_ar": "خفيف",
+                    "label_en": "Mild"
+                },
+                {
+                    "code": "moderate",
+                    "label_ar": "متوسط",
+                    "label_en": "Moderate"
+                },
+                {
+                    "code": "severe",
+                    "label_ar": "شديد",
+                    "label_en": "Severe"
+                },
+                {
+                    "code": "life_threatening",
+                    "label_ar": "مهدد للحياة",
+                    "label_en": "Life-threatening"
+                }
+            ],
+            "relation_to_dmt": [
+                {
+                    "code": "unrelated",
+                    "label_ar": "غير مرتبط",
+                    "label_en": "Unrelated"
+                },
+                {
+                    "code": "possible",
+                    "label_ar": "محتمل",
+                    "label_en": "Possible"
+                },
+                {
+                    "code": "definite",
+                    "label_ar": "مؤكد",
+                    "label_en": "Definite"
+                }
+            ],
+            "adverse_action": [
+                {
+                    "code": "none",
+                    "label_ar": "لا إجراء",
+                    "label_en": "No action"
+                },
+                {
+                    "code": "postponed",
+                    "label_ar": "تأجيل",
+                    "label_en": "Postponed"
+                },
+                {
+                    "code": "temporary_stop",
+                    "label_ar": "إيقاف مؤقت",
+                    "label_en": "Temporary stop"
+                },
+                {
+                    "code": "permanent_stop",
+                    "label_ar": "إيقاف نهائي",
+                    "label_en": "Permanent stop"
+                }
+            ],
+            "adverse_outcome": [
+                {
+                    "code": "recovered",
+                    "label_ar": "تعافٍ",
+                    "label_en": "Recovered"
+                },
+                {
+                    "code": "recovered_with_sequelae",
+                    "label_ar": "تعافٍ مع أثر",
+                    "label_en": "Recovered with sequelae"
+                },
+                {
+                    "code": "ongoing",
+                    "label_ar": "مستمر",
+                    "label_en": "Ongoing"
+                },
+                {
+                    "code": "death",
+                    "label_ar": "وفاة",
+                    "label_en": "Death"
+                }
+            ],
+            "rehab_domain": [
+                {
+                    "code": "mobility_physio",
+                    "label_ar": "الحركة \/ العلاج الفيزيائي",
+                    "label_en": "Mobility \/ physiotherapy"
+                },
+                {
+                    "code": "spasticity",
+                    "label_ar": "التشنج",
+                    "label_en": "Spasticity"
+                },
+                {
+                    "code": "bladder",
+                    "label_ar": "المثانة",
+                    "label_en": "Bladder"
+                },
+                {
+                    "code": "bowel",
+                    "label_ar": "الأمعاء",
+                    "label_en": "Bowel"
+                },
+                {
+                    "code": "fatigue",
+                    "label_ar": "التعب",
+                    "label_en": "Fatigue"
+                },
+                {
+                    "code": "cognition",
+                    "label_ar": "المعرفة",
+                    "label_en": "Cognition"
+                },
+                {
+                    "code": "psychological",
+                    "label_ar": "النفسي",
+                    "label_en": "Psychological"
+                },
+                {
+                    "code": "speech_swallowing",
+                    "label_ar": "النطق والبلع",
+                    "label_en": "Speech and swallowing"
+                },
+                {
+                    "code": "pain",
+                    "label_ar": "الألم",
+                    "label_en": "Pain"
+                },
+                {
+                    "code": "sexual",
+                    "label_ar": "الجنسي",
+                    "label_en": "Sexual"
+                }
+            ],
+            "governorate": [
+                {
+                    "code": "damascus",
+                    "label_ar": "دمشق",
+                    "label_en": "Damascus"
+                },
+                {
+                    "code": "rif_dimashq",
+                    "label_ar": "ريف دمشق",
+                    "label_en": "Rif Dimashq"
+                },
+                {
+                    "code": "aleppo",
+                    "label_ar": "حلب",
+                    "label_en": "Aleppo"
+                },
+                {
+                    "code": "idlib",
+                    "label_ar": "إدلب",
+                    "label_en": "Idlib"
+                },
+                {
+                    "code": "homs",
+                    "label_ar": "حمص",
+                    "label_en": "Homs"
+                },
+                {
+                    "code": "hama",
+                    "label_ar": "حماة",
+                    "label_en": "Hama"
+                },
+                {
+                    "code": "latakia",
+                    "label_ar": "اللاذقية",
+                    "label_en": "Latakia"
+                },
+                {
+                    "code": "tartus",
+                    "label_ar": "طرطوس",
+                    "label_en": "Tartus"
+                },
+                {
+                    "code": "deir_ez_zor",
+                    "label_ar": "دير الزور",
+                    "label_en": "Deir ez-Zor"
+                },
+                {
+                    "code": "raqqa",
+                    "label_ar": "الرقة",
+                    "label_en": "Raqqa"
+                },
+                {
+                    "code": "hasakah",
+                    "label_ar": "الحسكة",
+                    "label_en": "Al-Hasakah"
+                },
+                {
+                    "code": "daraa",
+                    "label_ar": "درعا",
+                    "label_en": "Daraa"
+                },
+                {
+                    "code": "suwayda",
+                    "label_ar": "السويداء",
+                    "label_en": "As-Suwayda"
+                },
+                {
+                    "code": "quneitra",
+                    "label_ar": "القنيطرة",
+                    "label_en": "Quneitra"
+                }
+            ],
+            "area_type": [
+                {
+                    "code": "city",
+                    "label_ar": "مدينة",
+                    "label_en": "City"
+                },
+                {
+                    "code": "countryside",
+                    "label_ar": "ريف",
+                    "label_en": "Countryside"
+                }
+            ],
+            "phq9_severity": [
+                {
+                    "code": "minimal",
+                    "label_ar": "0–4 لا توجد أو أعراض طفيفة جداً",
+                    "label_en": "0–4 None \/ minimal"
+                },
+                {
+                    "code": "mild",
+                    "label_ar": "5–9 اكتئاب خفيف",
+                    "label_en": "5–9 Mild"
+                },
+                {
+                    "code": "moderate",
+                    "label_ar": "10–14 اكتئاب متوسط",
+                    "label_en": "10–14 Moderate"
+                },
+                {
+                    "code": "moderately_severe",
+                    "label_ar": "15–19 متوسط إلى شديد",
+                    "label_en": "15–19 Moderately severe"
+                },
+                {
+                    "code": "severe",
+                    "label_ar": "20–27 شديد",
+                    "label_en": "20–27 Severe"
+                }
+            ],
+            "diagnostic_test": [
+                {
+                    "code": "csf_ocb",
+                    "label_ar": "OCB في CSF",
+                    "label_en": "CSF OCB"
+                },
+                {
+                    "code": "kflc",
+                    "label_ar": "مشعر KFLC",
+                    "label_en": "KFLC index"
+                },
+                {
+                    "code": "aqp4_igg",
+                    "label_ar": "AQP4-IgG",
+                    "label_en": "AQP4-IgG"
+                },
+                {
+                    "code": "mog_igg",
+                    "label_ar": "MOG-IgG",
+                    "label_en": "MOG-IgG"
+                },
+                {
+                    "code": "vep",
+                    "label_ar": "VEP",
+                    "label_en": "VEP"
+                },
+                {
+                    "code": "oct",
+                    "label_ar": "OCT: سماكة RNFL",
+                    "label_en": "OCT: RNFL thickness"
+                }
+            ],
+            "diagnostic_test_result": [
+                {
+                    "code": "present",
+                    "label_ar": "موجودة",
+                    "label_en": "Present"
+                },
+                {
+                    "code": "absent",
+                    "label_ar": "غائبة",
+                    "label_en": "Absent"
+                },
+                {
+                    "code": "negative",
+                    "label_ar": "سلبي",
+                    "label_en": "Negative"
+                },
+                {
+                    "code": "positive",
+                    "label_ar": "إيجابي",
+                    "label_en": "Positive"
+                },
+                {
+                    "code": "normal",
+                    "label_ar": "طبيعي",
+                    "label_en": "Normal"
+                },
+                {
+                    "code": "abnormal",
+                    "label_ar": "غير طبيعي",
+                    "label_en": "Abnormal"
+                },
+                {
+                    "code": "not_done",
+                    "label_ar": "لم يُجرَ \/ غير متوفر",
+                    "label_en": "Not done \/ unavailable"
+                }
+            ],
+            "attachment_category": [
+                {
+                    "code": "mri",
+                    "label_ar": "تقرير أو صور MRI",
+                    "label_en": "MRI"
+                },
+                {
+                    "code": "lab",
+                    "label_ar": "تحاليل",
+                    "label_en": "Lab report"
+                },
+                {
+                    "code": "research_consent",
+                    "label_ar": "موافقة البحث الموقّعة",
+                    "label_en": "Signed research consent"
+                },
+                {
+                    "code": "other",
+                    "label_ar": "أخرى",
+                    "label_en": "Other"
+                }
+            ],
+            "alert_level": [
+                {
+                    "code": "critical",
+                    "label_ar": "حرِج",
+                    "label_en": "Critical"
+                },
+                {
+                    "code": "warning",
+                    "label_ar": "تنبيه",
+                    "label_en": "Warning"
+                },
+                {
+                    "code": "info",
+                    "label_ar": "معلومة",
+                    "label_en": "Info"
+                }
+            ],
+            "alert_rule": [
+                {
+                    "code": "lab_limit",
+                    "label_ar": "نتيجة تحليل خارج الحد",
+                    "label_en": "Lab result out of limit"
+                },
+                {
+                    "code": "infusion_stopped",
+                    "label_ar": "موعد تسريب رغم قرار الإيقاف",
+                    "label_en": "Infusion booked after stop decision"
+                },
+                {
+                    "code": "infusion_labs_missing",
+                    "label_ar": "تسريب قريب بلا CBC حديث",
+                    "label_en": "Infusion without recent CBC"
+                },
+                {
+                    "code": "mri_overdue",
+                    "label_ar": "MRI متأخر",
+                    "label_en": "MRI overdue"
+                },
+                {
+                    "code": "appointment_missed",
+                    "label_ar": "موعد فائت",
+                    "label_en": "Missed appointment"
+                },
+                {
+                    "code": "relapse_unassessed",
+                    "label_ar": "انتكاسة بانتظار التقييم",
+                    "label_en": "Relapse awaiting assessment"
+                },
+                {
+                    "code": "pregnancy_treatment",
+                    "label_ar": "حمل أو تخطيط له مع علاج حالي",
+                    "label_en": "Pregnancy or planning on treatment"
+                }
+            ]
+        },
+        "hospitals": [
+            {
+                "id": 1,
+                "code": "idlib_national",
+                "name_ar": "مستشفى إدلب الوطني",
+                "name_en": "Idlib National Hospital"
+            },
+            {
+                "id": 2,
+                "code": "idlib_university",
+                "name_ar": "مستشفى إدلب الجامعي",
+                "name_en": "Idlib University Hospital"
+            }
+        ],
+        "doctors": [
+            {
+                "id": 3,
+                "name": "طبيب تجريبي"
+            }
+        ]
+    }
+}

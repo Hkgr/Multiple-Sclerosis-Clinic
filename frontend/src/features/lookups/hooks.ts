@@ -1,6 +1,6 @@
 import { useCallback } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { fetchLookups } from './api'
+import { fetchLookups, type LookupOption, type Lookups } from './api'
 
 export const lookupKeys = { all: ['lookups'] as const }
 
@@ -23,8 +23,13 @@ export function useLookupLabel() {
   return useCallback(
     (category: string, code: string | null | undefined) => {
       if (!code) return null
-      return data?.[category]?.find((option) => option.code === code)?.label_ar ?? code
+      return data?.options[category]?.find((option) => option.code === code)?.label_ar ?? code
     },
     [data],
   )
+}
+
+/** خيارات قائمة واحدة بترتيب الخادم، أو قائمة فارغة قبل التحميل */
+export function lookupOptions(data: Lookups | undefined, category: string): LookupOption[] {
+  return data?.options[category] ?? []
 }

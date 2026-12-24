@@ -8,9 +8,11 @@ import type { Permission } from '../features/auth/types'
  * هذا للعرض فقط: الخادم يرفض الطلب بـ 403 على أي حال.
  * مسار تخطيطي (layout route): يُحمَّل عند الحاجة ويعرض <Outlet/> لمن يملك الصلاحية.
  */
-export default function RequirePermission({ permission }: { permission?: Permission }) {
+export default function RequirePermission({ permission }: { permission?: Permission | Permission[] }) {
   const { can } = usePermissions()
-  if (!permission || can(permission)) return <Outlet />
+  // مصفوفة = كل الصلاحيات مطلوبة معاً (مثل تسجيل مريض: patients.manage و clinical.manage)
+  const required = permission === undefined ? [] : Array.isArray(permission) ? permission : [permission]
+  if (required.every(can)) return <Outlet />
 
   return (
     <div className="mx-auto flex max-w-md flex-col items-center gap-4 py-16 text-center">
