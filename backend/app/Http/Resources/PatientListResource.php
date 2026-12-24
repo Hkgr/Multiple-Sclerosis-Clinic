@@ -12,7 +12,7 @@ class PatientListResource extends JsonResource
     public function toArray(Request $request): array
     {
         return [
-            ...$this->only(['id', 'national_id', 'full_name', 'sex', 'birth_year', 'phone', 'hospital_id', 'follow_up_status']),
+            ...$this->only(['id', 'code', 'national_id', 'full_name', 'sex', 'birth_year', 'phone', 'hospital_id', 'follow_up_status']),
             'registration_date' => $this->registration_date->toDateString(),
             'diagnosis' => $this->currentDiagnosis?->only(['diagnosis', 'diagnosis_other', 'phenotype']),
             'is_deleted' => $this->trashed(),

@@ -638,4 +638,18 @@ return [
         'research_consent' => ['موافقة البحث الموقّعة', 'Signed research consent', 3],
         'other' => ['أخرى', 'Other', 4],
     ],
+    'alert_level' => [
+        'critical' => ['حرِج', 'Critical', 1],
+        'warning' => ['تنبيه', 'Warning', 2],
+        'info' => ['معلومة', 'Info', 3],
+    ],
+    'alert_rule' => [
+        'lab_limit' => ['نتيجة تحليل خارج الحد', 'Lab result out of limit', 1],
+        'infusion_stopped' => ['موعد تسريب رغم قرار الإيقاف', 'Infusion booked after stop decision', 2],
+        'infusion_labs_missing' => ['تسريب قريب بلا CBC حديث', 'Infusion without recent CBC', 3],
+        'mri_overdue' => ['MRI متأخر', 'MRI overdue', 4],
+        'appointment_missed' => ['موعد فائت', 'Missed appointment', 5],
+        'relapse_unassessed' => ['انتكاسة بانتظار التقييم', 'Relapse awaiting assessment', 6],
+        'pregnancy_treatment' => ['حمل أو تخطيط له مع علاج حالي', 'Pregnancy or planning on treatment', 7],
+    ],
 ];

@@ -76,6 +76,7 @@ const { data } = await api.post('/login', { email, password })
 | `patients.delete` | ✓ | | | | |
 | `clinical.manage` | ✓ | ✓ | | ✓ | |
 | `care.manage` | ✓ | ✓ | ✓ | ✓ | |
+| `alerts.handle` | ✓ | ✓ | | | |
 | `reports.view` | ✓ | ✓ | | | |
 | `data.export` | ✓ | ✓ | | | |
 | `research.view` | ✓ | | | | ✓ |

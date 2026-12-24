@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Models\Concerns\Audited;
 use App\Models\Concerns\HasCreator;
+use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -29,6 +30,12 @@ class Patient extends Model
             'no_comorbidities' => 'boolean',
             'no_known_allergies' => 'boolean',
         ];
+    }
+
+    /** رمز العرض في لوحة التحكم، مثل MS-0142. مشتق من id ولا يتغير */
+    protected function code(): Attribute
+    {
+        return Attribute::get(fn () => sprintf('MS-%04d', $this->id));
     }
 
     public function comorbidities(): HasMany
