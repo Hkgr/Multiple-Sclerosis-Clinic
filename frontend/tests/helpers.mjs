@@ -1,7 +1,7 @@
 // أدوات مشتركة لاختبارات الواجهة (Playwright + node:test).
 // كل طلبات /api مُحاكاة داخل المتصفح، وأي اتصال خارج الخادم المحلي يُمنع.
 import { before, after } from 'node:test'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { chromium } from 'playwright'
 
 export const base = process.env.TEST_BASE_URL || 'http://localhost:5173'
@@ -20,35 +20,11 @@ export const user = {
   permissions: ['patients.view', 'patients.manage', 'clinical.manage', 'care.manage', 'alerts.handle', 'reports.view', 'data.export'],
 }
 
-const option = (code, label_ar) => ({ code, label_ar, label_en: code })
+// القوائم المرجعية الفعلية (مولّدة من backend/database/seeders/data)، مع طبيب تجريبي
+const lookups = JSON.parse(await readFile(new URL('./fixtures/lookups.json', import.meta.url), 'utf8'))
 
 export const fixtures = {
-  lookups: {
-    data: {
-      options: {
-        appointment_status: [
-          option('scheduled', 'مجدول'),
-          option('completed', 'تم'),
-          option('missed', 'لم يحضر'),
-          option('cancelled', 'ملغى'),
-          option('waiting', 'في الانتظار'),
-          option('with_doctor', 'مع الطبيب'),
-        ],
-        appointment_type: [option('follow_up', 'متابعة'), option('infusion', 'تسريب')],
-        visit_type: [option('first', 'أولى'), option('follow_up', 'متابعة'), option('urgent', 'طارئة')],
-        diagnosis: [option('ms', 'التصلب المتعدد (MS)'), option('nmosd', 'NMOSD'), option('other', 'أخرى')],
-        phenotype: [option('rrms', 'RRMS - ناكس هاجع'), option('spms', 'SPMS - مترقٍّ ثانوي')],
-        alert_level: [option('critical', 'حرِج'), option('warning', 'تنبيه'), option('info', 'معلومة')],
-        alert_rule: [
-          option('infusion_stopped', 'موعد تسريب رغم قرار الإيقاف'),
-          option('mri_overdue', 'MRI متأخر'),
-          option('relapse_unassessed', 'انتكاسة بانتظار التقييم'),
-        ],
-      },
-      hospitals: [],
-      doctors: [],
-    },
-  },
+  lookups,
   appointments: {
     data: [
       appointment(1, '09:00', 'follow_up', 'follow_up', 'completed', 'MS-0001', 'مريض تجريبي أول', { diagnosis: 'ms', diagnosis_other: null, phenotype: 'rrms' }, 2, 0, 'Fingolimod'),
@@ -87,14 +63,22 @@ function appointment(id, time, type, visitType, status, code, name, diagnosis, e
 }
 
 const ROUTES = {
-  '/api/sanctum/csrf-cookie': 'csrf',
-  '/api/login': 'login',
-  '/api/user': 'user',
-  '/api/logout': 'logout',
-  '/api/lookups': 'lookups',
-  '/api/appointments': 'appointments',
-  '/api/alerts/summary': 'alertsSummary',
-  '/api/patients': 'patients',
+  'GET /api/sanctum/csrf-cookie': 'csrf',
+  'POST /api/login': 'login',
+  'GET /api/user': 'user',
+  'POST /api/logout': 'logout',
+  'GET /api/lookups': 'lookups',
+  'GET /api/appointments': 'appointments',
+  'GET /api/alerts/summary': 'alertsSummary',
+  'GET /api/patients': 'patients',
+  'POST /api/patients': 'createPatient',
+  'GET /api/patients/:id/assessments': 'assessments',
+  'POST /api/patients/:id/assessments': 'createAssessment',
+}
+
+function routeName(method, pathname) {
+  const path = pathname.replace(/^\/api\/patients\/\d+\//, '/api/patients/:id/')
+  return ROUTES[`${method} ${path}`]
 }
 
 let browser
@@ -132,6 +116,15 @@ export async function pageFor({ api = {}, ...options } = {}) {
     appointments: () => ({ status: 200, json: fixtures.appointments }),
     alertsSummary: () => ({ status: 200, json: fixtures.alertsSummary }),
     patients: () => ({ status: 200, json: fixtures.patients }),
+    createPatient: (route) => {
+      const body = route.request().postDataJSON()
+      return { status: 201, json: { data: { id: 501, code: 'MS-0501', full_name: body.full_name, national_id: body.national_id, diagnoses: [] } } }
+    },
+    assessments: () => ({ status: 200, json: { data: [] } }),
+    createAssessment: (route) => {
+      const body = route.request().postDataJSON()
+      return { status: 201, json: { data: { id: 9, context: body.context, assessment_date: body.assessment_date } } }
+    },
     ...api,
   }
 
@@ -140,16 +133,24 @@ export async function pageFor({ api = {}, ...options } = {}) {
     if (url.origin !== new URL(base).origin) return route.abort()
     if (!url.pathname.startsWith('/api/')) return route.continue()
 
-    const name = ROUTES[url.pathname]
+    const name = routeName(route.request().method(), url.pathname)
     if (!name) return route.fulfill({ status: 404, json: {} })
     calls[name]++
-    calls.requests.push({ name, url, method: route.request().method(), headers: route.request().headers(), body: route.request().postData() })
+    calls.requests.push({ name, url, method: route.request().method(), headers: route.request().headers(), body: route.request().postData(), json: safeJson(route.request()) })
     const result = await handlers[name](route, calls[name])
     if (result === 'abort') return route.abort('failed')
     const { status, json, headers = {} } = result
     return route.fulfill({ status, headers, ...(json === undefined ? { body: '' } : { json }) })
   })
   return { context, page, calls, errors }
+}
+
+function safeJson(request) {
+  try {
+    return request.postDataJSON()
+  } catch {
+    return null
+  }
 }
 
 /** جلسة مسجّلة مسبقاً بالصلاحيات المطلوبة */

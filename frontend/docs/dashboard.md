@@ -22,7 +22,7 @@
 | `src/features/dashboard/` | الصفحة الرئيسية: `api.ts` (العقود بـ zod)، `hooks.ts`، والمكوّنات |
 | `src/features/lookups/` | `GET /lookups` مرة لكل جلسة، و`useLookupLabel()` لعرض التسمية العربية لأي `code` |
 | `src/lib/request.ts` | `getParsed(url, schema)`: أي جواب لا يطابق العقد يصبح رسالة «تعذّرت قراءة استجابة الخادم» |
-| `src/pages/PlaceholderPage.tsx` | صفحة «قيد البناء» لكل عنصر لم يُبنَ بعد |
+| `src/pages/PlaceholderPage.tsx` | صفحة «قيد البناء» لكل عنصر لم يُبنَ بعد، مع إجراءات العنصر المسموحة (مثل «إضافة مريض») |
 
 ## الصلاحيات والقائمة
 
@@ -62,12 +62,12 @@
 ## إضافة صفحة فعلية
 
 1. أنشئ الصفحة في `src/features/<name>/` واجعل تصديرها `default`.
-2. في `App.tsx` استبدل `PlaceholderPage` لذلك المسار بها (lazy)، وأبقها داخل `RequirePermission`.
+2. في `App.tsx` (data router عبر `createBrowserRouter`) استبدل `PlaceholderPage` لذلك المسار بها (lazy)، وأبقها داخل `RequirePermission`. لصلاحيات متعددة مرّر مصفوفة: يجب أن يملكها المستخدم كلها.
 3. احذف `description` من عنصرها في `navigation.ts` حتى لا يُنشأ لها مسار «قيد البناء».
 
 ## الاختبارات
 
-`npm run test:ui` (مع `npm run dev`) يشغّل `tests/auth-ui.test.mjs` و`tests/dashboard-ui.test.mjs`، والأدوات المشتركة في `tests/helpers.mjs`. كل `/api` مُحاكى ببيانات مصطنعة:
+`npm run test:ui` (مع `npm run dev`) يشغّل `tests/auth-ui.test.mjs` و`tests/dashboard-ui.test.mjs` و`tests/patient-registration.test.mjs` ([تسجيل مريض](patient-registration.md))، والأدوات المشتركة في `tests/helpers.mjs`. كل `/api` مُحاكى ببيانات مصطنعة:
 
 - طبيب: القائمة حسب صلاحياته، وقيم البطاقات، والجدول بتسميات `/lookups`، وترتيب التنبيهات، وطلب ملخص واحد للجرس واللوحة.
 - باحث: لا طلبات سريرية، وصفحة `/patients` محجوبة.
