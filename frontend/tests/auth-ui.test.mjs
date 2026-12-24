@@ -2,73 +2,9 @@
 // تتطلب خادم Vite محلياً: npm run dev ، ثم: npm run test:ui
 // طلبات /api مُحاكاة داخل المتصفح، فلا تحتاج Laravel أو قاعدة بيانات.
 // الاختبار الحقيقي اختياري: AUTH_LIVE_TEST=1 مع TEST_EMAIL وTEST_PASSWORD لحساب تطوير محلي.
-import { test, before, after } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir } from 'node:fs/promises'
-import { chromium } from 'playwright'
-
-const base = process.env.TEST_BASE_URL || 'http://localhost:5173'
-if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(base).hostname)) {
-  throw new Error('UI tests must target a local server; remote/production targets are forbidden.')
-}
-
-const user = {
-  id: 7,
-  name: 'مستخدم الاختبار',
-  email: 'tester@example.test',
-  phone: null,
-  is_active: true,
-  role: { code: 'doctor', name_ar: 'طبيب', name_en: 'Doctor' },
-  permissions: ['patients.view', 'clinical.manage'],
-}
-
-let browser
-before(async () => {
-  await mkdir('test-results', { recursive: true })
-  browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || undefined })
-})
-after(async () => {
-  await browser?.close()
-})
-
-/**
- * صفحة معزولة: تمنع أي اتصال خارجي، وتحاكي /api حسب handlers.
- * كل handler يستقبل route ويعيد { status, json, headers } أو 'abort'.
- */
-async function pageFor({ api = {}, ...options } = {}) {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, ...options })
-  const page = await context.newPage()
-  const calls = { csrf: 0, login: 0, user: 0, logout: 0, requests: [] }
-  const errors = []
-  page.on('pageerror', (error) => errors.push(error.message))
-  page.on('console', (message) => {
-    if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text())
-  })
-
-  const handlers = {
-    csrf: () => ({ status: 204, headers: { 'set-cookie': 'XSRF-TOKEN=test-xsrf; Path=/' } }),
-    user: () => ({ status: 401, json: { message: 'Unauthenticated.' } }),
-    login: () => ({ status: 200, json: { data: user } }),
-    logout: () => ({ status: 204 }),
-    ...api,
-  }
-
-  await page.route('**/*', async (route) => {
-    const url = new URL(route.request().url())
-    if (url.origin !== new URL(base).origin) return route.abort()
-    if (!url.pathname.startsWith('/api/')) return route.continue()
-
-    const name = { '/api/sanctum/csrf-cookie': 'csrf', '/api/login': 'login', '/api/user': 'user', '/api/logout': 'logout' }[url.pathname]
-    if (!name) return route.fulfill({ status: 404, json: {} })
-    calls[name]++
-    calls.requests.push({ name, method: route.request().method(), headers: route.request().headers(), body: route.request().postData() })
-    const result = await handlers[name](route, calls[name])
-    if (result === 'abort') return route.abort('failed')
-    const { status, json, headers = {} } = result
-    return route.fulfill({ status, headers, ...(json === undefined ? { body: '' } : { json }) })
-  })
-  return { context, page, calls, errors }
-}
+import { base, getBrowser, pageFor, user } from './helpers.mjs'
 
 const emailField = (page) => page.getByLabel('البريد الإلكتروني', { exact: true })
 const passwordField = (page) => page.getByLabel('كلمة المرور', { exact: true })
@@ -238,7 +174,7 @@ test('Sanctum login contract, single submit while loading, session restore and l
     release()
     await page.waitForURL(`${base}/dashboard`)
     await page.getByRole('heading', { name: `مرحباً، ${user.name}` }).waitFor()
-    await page.getByText('طبيب', { exact: true }).waitFor()
+    await page.getByText('طبيب', { exact: true }).first().waitFor()
     // لا بيانات مصادقة في التخزين المحلي (مفاتيح devframes-* تخص أدوات Vite في التطوير فقط)
     const stored = await page.evaluate(() =>
       [localStorage, sessionStorage].flatMap((store) => Object.keys(store).filter((key) => !key.startsWith('devframes-')).map((key) => `${key}=${store.getItem(key)}`)),
@@ -387,7 +323,7 @@ test('live local Laravel login, session restore and logout', { skip: process.env
   const email = process.env.TEST_EMAIL
   const password = process.env.TEST_PASSWORD
   assert.ok(email && password, 'Set TEST_EMAIL and TEST_PASSWORD for a local development account')
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+  const context = await getBrowser().newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
   const page = await context.newPage()
   try {
     await page.goto(`${base}/login`)

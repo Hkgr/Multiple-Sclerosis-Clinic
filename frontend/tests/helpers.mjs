@@ -1,0 +1,158 @@
+// أدوات مشتركة لاختبارات الواجهة (Playwright + node:test).
+// كل طلبات /api مُحاكاة داخل المتصفح، وأي اتصال خارج الخادم المحلي يُمنع.
+import { before, after } from 'node:test'
+import { mkdir } from 'node:fs/promises'
+import { chromium } from 'playwright'
+
+export const base = process.env.TEST_BASE_URL || 'http://localhost:5173'
+if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(base).hostname)) {
+  throw new Error('UI tests must target a local server; remote/production targets are forbidden.')
+}
+
+// بيانات وهمية للاختبار فقط (لا بيانات مرضى حقيقية)
+export const user = {
+  id: 7,
+  name: 'مستخدم الاختبار',
+  email: 'tester@example.test',
+  phone: null,
+  is_active: true,
+  role: { code: 'doctor', name_ar: 'طبيب', name_en: 'Doctor' },
+  permissions: ['patients.view', 'patients.manage', 'clinical.manage', 'care.manage', 'alerts.handle', 'reports.view', 'data.export'],
+}
+
+const option = (code, label_ar) => ({ code, label_ar, label_en: code })
+
+export const fixtures = {
+  lookups: {
+    data: {
+      options: {
+        appointment_status: [
+          option('scheduled', 'مجدول'),
+          option('completed', 'تم'),
+          option('missed', 'لم يحضر'),
+          option('cancelled', 'ملغى'),
+          option('waiting', 'في الانتظار'),
+          option('with_doctor', 'مع الطبيب'),
+        ],
+        appointment_type: [option('follow_up', 'متابعة'), option('infusion', 'تسريب')],
+        visit_type: [option('first', 'أولى'), option('follow_up', 'متابعة'), option('urgent', 'طارئة')],
+        diagnosis: [option('ms', 'التصلب المتعدد (MS)'), option('nmosd', 'NMOSD'), option('other', 'أخرى')],
+        phenotype: [option('rrms', 'RRMS - ناكس هاجع'), option('spms', 'SPMS - مترقٍّ ثانوي')],
+        alert_level: [option('critical', 'حرِج'), option('warning', 'تنبيه'), option('info', 'معلومة')],
+        alert_rule: [
+          option('infusion_stopped', 'موعد تسريب رغم قرار الإيقاف'),
+          option('mri_overdue', 'MRI متأخر'),
+          option('relapse_unassessed', 'انتكاسة بانتظار التقييم'),
+        ],
+      },
+      hospitals: [],
+      doctors: [],
+    },
+  },
+  appointments: {
+    data: [
+      appointment(1, '09:00', 'follow_up', 'follow_up', 'completed', 'MS-0001', 'مريض تجريبي أول', { diagnosis: 'ms', diagnosis_other: null, phenotype: 'rrms' }, 2, 0, 'Fingolimod'),
+      appointment(2, '09:30', 'follow_up', 'urgent', 'waiting', 'MS-0002', 'مريض تجريبي ثانٍ', { diagnosis: 'ms', diagnosis_other: null, phenotype: 'spms' }, 3.5, 0.5, null),
+      appointment(3, '10:00', 'infusion', null, 'with_doctor', 'MS-0003', 'مريض تجريبي ثالث', { diagnosis: 'nmosd', diagnosis_other: null, phenotype: null }, 4, -1, 'Rituximab'),
+      appointment(4, null, 'follow_up', 'first', 'scheduled', 'MS-0004', 'مريض تجريبي رابع', null, null, null, null),
+    ],
+  },
+  alertsSummary: {
+    data: {
+      open: 14,
+      unread: 3,
+      levels: { critical: 1, warning: 13, info: 0 },
+      rules: [
+        { rule: 'mri_overdue', level: 'warning', count: 11 },
+        { rule: 'relapse_unassessed', level: 'warning', count: 2 },
+        { rule: 'infusion_stopped', level: 'critical', count: 1 },
+      ],
+    },
+  },
+  patients: { data: [], links: {}, meta: { total: 142, current_page: 1, per_page: 1 } },
+}
+
+function appointment(id, time, type, visitType, status, code, name, diagnosis, edss, change, treatment) {
+  return {
+    id,
+    appointment_date: '2026-12-24',
+    appointment_time: time,
+    appointment_type: type,
+    visit_type: visitType,
+    status,
+    visit_id: status === 'completed' ? 100 + id : null,
+    notes: null,
+    patient: { id, code, full_name: name, sex: 'female', birth_year: 1990, phone: null, diagnosis, edss, edss_change: change, treatment },
+  }
+}
+
+const ROUTES = {
+  '/api/sanctum/csrf-cookie': 'csrf',
+  '/api/login': 'login',
+  '/api/user': 'user',
+  '/api/logout': 'logout',
+  '/api/lookups': 'lookups',
+  '/api/appointments': 'appointments',
+  '/api/alerts/summary': 'alertsSummary',
+  '/api/patients': 'patients',
+}
+
+let browser
+before(async () => {
+  await mkdir('test-results', { recursive: true })
+  browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || undefined })
+})
+after(async () => {
+  await browser?.close()
+})
+
+export const getBrowser = () => browser
+
+/**
+ * صفحة معزولة: تمنع أي اتصال خارجي، وتحاكي /api حسب handlers.
+ * كل handler يستقبل (route, رقم الطلب) ويعيد { status, json, headers } أو 'abort'.
+ */
+export async function pageFor({ api = {}, ...options } = {}) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, ...options })
+  const page = await context.newPage()
+  const calls = Object.fromEntries(Object.values(ROUTES).map((name) => [name, 0]))
+  calls.requests = []
+  const errors = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  page.on('console', (message) => {
+    if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(message.text())
+  })
+
+  const handlers = {
+    csrf: () => ({ status: 204, headers: { 'set-cookie': 'XSRF-TOKEN=test-xsrf; Path=/' } }),
+    user: () => ({ status: 401, json: { message: 'Unauthenticated.' } }),
+    login: () => ({ status: 200, json: { data: user } }),
+    logout: () => ({ status: 204 }),
+    lookups: () => ({ status: 200, json: fixtures.lookups }),
+    appointments: () => ({ status: 200, json: fixtures.appointments }),
+    alertsSummary: () => ({ status: 200, json: fixtures.alertsSummary }),
+    patients: () => ({ status: 200, json: fixtures.patients }),
+    ...api,
+  }
+
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url())
+    if (url.origin !== new URL(base).origin) return route.abort()
+    if (!url.pathname.startsWith('/api/')) return route.continue()
+
+    const name = ROUTES[url.pathname]
+    if (!name) return route.fulfill({ status: 404, json: {} })
+    calls[name]++
+    calls.requests.push({ name, url, method: route.request().method(), headers: route.request().headers(), body: route.request().postData() })
+    const result = await handlers[name](route, calls[name])
+    if (result === 'abort') return route.abort('failed')
+    const { status, json, headers = {} } = result
+    return route.fulfill({ status, headers, ...(json === undefined ? { body: '' } : { json }) })
+  })
+  return { context, page, calls, errors }
+}
+
+/** جلسة مسجّلة مسبقاً بالصلاحيات المطلوبة */
+export function signedIn(permissions = user.permissions, role = user.role) {
+  return () => ({ status: 200, json: { data: { ...user, role, permissions } } })
+}
