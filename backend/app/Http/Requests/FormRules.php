@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Support\Clinic;
 use Closure;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -46,7 +47,7 @@ class FormRules
             "{$p}diagnosis" => ['required', self::lookup('diagnosis')],
         ] + self::optional($full, [
             "{$p}diagnosis_other" => ['string', 'max:150', "required_if:{$p}diagnosis,other", "prohibited_unless:{$p}diagnosis,other"],
-            "{$p}diagnosis_date" => ['date_format:Y-m-d', 'after:1900-01-01', 'before_or_equal:today'],
+            "{$p}diagnosis_date" => ['date_format:Y-m-d', 'after:1900-01-01', 'before_or_equal:'.Clinic::today()->toDateString()],
             "{$p}phenotype" => ["prohibited_unless:{$p}diagnosis,ms", self::lookup('phenotype')],
             "{$p}disease_activity" => [self::lookup('disease_activity')],
             "{$p}mcdonald_2024_met" => [self::lookup('yes_no_na')],
@@ -62,6 +63,57 @@ class FormRules
             "{$p}findings.*.code" => ['required', 'string'],
             "{$p}findings.*.details" => ['nullable', 'string', 'max:255'],
         ];
+    }
+
+    /** 1.5 التقييم العصبي وEDSS */
+    public static function assessment(string $p = '', bool $full = false): array
+    {
+        $scores = [
+            'fs_pyramidal' => 6, 'fs_cerebellar' => 5, 'fs_brainstem' => 5, 'fs_sensory' => 6,
+            'fs_bowel_bladder' => 6, 'fs_visual' => 6, 'fs_cerebral' => 5,
+            'power_upper_right' => 5, 'power_upper_left' => 5, 'power_lower_right' => 5, 'power_lower_left' => 5,
+            'sdmt_correct' => 110,
+        ];
+        $notWhenUnable = "prohibited_if_accepted:{$p}t25fw_unable";
+
+        return self::optional($full, [
+            ...collect($scores)->mapWithKeys(fn ($max, $field) => ["$p$field" => ['integer', "between:0,$max"]])->all(),
+            "{$p}edss" => ['numeric', self::edss()],
+            "{$p}walking_distance_m" => ['integer', 'between:0,60000'],
+            "{$p}walking_aid" => [self::lookup('walking_aid')],
+            "{$p}visual_acuity_right" => ['numeric', 'between:0,2'],
+            "{$p}visual_acuity_left" => ['numeric', 'between:0,2'],
+            "{$p}rapd" => ['boolean'],
+            "{$p}color_vision_right" => [self::lookup('color_vision')],
+            "{$p}color_vision_left" => [self::lookup('color_vision')],
+            "{$p}t25fw_unable" => ['boolean'],
+            "{$p}t25fw_steps" => ['integer', 'between:1,1000', $notWhenUnable],
+            "{$p}t25fw_trial1_sec" => ['numeric', 'between:0.1,999', $notWhenUnable],
+            "{$p}t25fw_trial2_sec" => ['numeric', 'between:0.1,999', $notWhenUnable],
+            "{$p}phq9_severity" => [self::lookup('phq9_severity')],
+            "{$p}notes" => ['string', 'max:5000'],
+        ]);
+    }
+
+    /** تاريخ حدث طبي مضى */
+    public static function pastDate(): array
+    {
+        return ['required', 'date_format:Y-m-d', 'after:1950-01-01', 'before_or_equal:'.Clinic::today()->toDateString()];
+    }
+
+    public static function doctor(): object
+    {
+        return Rule::exists('users', 'id');
+    }
+
+    /** 0 ثم من 1 إلى 10 بخطوة 0.5 */
+    private static function edss(): Closure
+    {
+        return function (string $attribute, mixed $value, Closure $fail) {
+            if (is_numeric($value) && $value != 0 && ($value < 1 || $value > 10 || fmod($value * 2, 1) != 0)) {
+                $fail('validation.edss')->translate();
+            }
+        };
     }
 
     /** @param  array<string, list<mixed>>  $rules */

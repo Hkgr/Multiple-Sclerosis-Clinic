@@ -473,6 +473,8 @@ return [
         'completed' => ['تم', 'Completed', 2],
         'missed' => ['لم يحضر', 'Missed', 3],
         'cancelled' => ['ملغى', 'Cancelled', 4],
+        'waiting' => ['في الانتظار', 'Waiting', 5],
+        'with_doctor' => ['مع الطبيب', 'With doctor', 6],
     ],
     'relapse_trigger' => [
         'none' => ['لا يوجد', 'None', 1],

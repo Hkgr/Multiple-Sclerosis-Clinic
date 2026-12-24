@@ -2,10 +2,13 @@
 
 use App\Enums\Permission;
 use App\Http\Controllers\Api\AlertController;
+use App\Http\Controllers\Api\AppointmentController;
+use App\Http\Controllers\Api\AssessmentController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\LookupController;
 use App\Http\Controllers\Api\PatientController;
 use App\Http\Controllers\Api\UserController;
+use App\Http\Controllers\Api\VisitController;
 use Illuminate\Support\Facades\Route;
 
 // توثيق الـ API في docs/api
@@ -33,6 +36,21 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
             Route::post('/{patient}/diagnoses', 'storeDiagnosis');
             Route::put('/{patient}/diagnoses/{diagnosis}', 'updateDiagnosis');
         });
+    });
+
+    Route::prefix('patients/{patient}')->scopeBindings()->group(function () use ($can) {
+        foreach (['visits' => VisitController::class, 'assessments' => AssessmentController::class] as $name => $controller) {
+            Route::apiResource($name, $controller)->only(['index', 'show'])->middleware($can(Permission::ViewPatients));
+            Route::apiResource($name, $controller)->only(['store', 'update'])->middleware($can(Permission::ManageClinical));
+            Route::apiResource($name, $controller)->only(['destroy'])->middleware($can(Permission::DeletePatients));
+        }
+    });
+
+    Route::controller(AppointmentController::class)->prefix('appointments')->group(function () use ($can) {
+        Route::get('/', 'index')->middleware($can(Permission::ViewPatients));
+        Route::post('/', 'store')->middleware($can(Permission::ManageCare));
+        Route::put('/{appointment}', 'update')->middleware($can(Permission::ManageCare));
+        Route::put('/{appointment}/status', 'updateStatus')->middleware($can(Permission::ManageCare));
     });
 
     Route::controller(AlertController::class)->prefix('alerts')->middleware($can(Permission::ViewPatients))->group(function () use ($can) {

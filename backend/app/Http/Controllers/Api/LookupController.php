@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
 
@@ -18,6 +19,7 @@ class LookupController extends Controller
                     'code' => $row->code, 'label_ar' => $row->label_ar, 'label_en' => $row->label_en,
                 ])),
             'hospitals' => DB::table('hospitals')->orderBy('id')->get(),
+            'doctors' => User::where('is_active', true)->whereRelation('role', 'code', 'doctor')->orderBy('name')->get(['id', 'name']),
         ]]);
     }
 }
