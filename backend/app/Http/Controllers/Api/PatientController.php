@@ -1,0 +1,167 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Enums\Permission;
+use App\Http\Controllers\Controller;
+use App\Http\Requests\DiagnosisRequest;
+use App\Http\Requests\FormRules;
+use App\Http\Requests\HistoryRequest;
+use App\Http\Requests\PatientRequest;
+use App\Http\Resources\PatientListResource;
+use App\Http\Resources\PatientResource;
+use App\Models\AuditLog;
+use App\Models\Diagnosis;
+use App\Models\DiseaseHistory;
+use App\Models\Patient;
+use App\Support\ArabicText;
+use App\Support\Digits;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
+use Illuminate\Http\Response;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+
+class PatientController extends Controller
+{
+    private const LISTS = ['comorbidities', 'allergies', 'medications'];
+
+    public function index(Request $request): AnonymousResourceCollection
+    {
+        $filters = $request->validate([
+            'search' => ['nullable', 'string', 'max:150'],
+            'hospital_id' => ['nullable', 'integer'],
+            'diagnosis' => ['nullable', FormRules::lookup('diagnosis')],
+            'follow_up_status' => ['nullable', FormRules::lookup('follow_up_status')],
+            'deleted' => ['nullable', 'boolean'],
+            'per_page' => ['nullable', 'integer', 'between:1,100'],
+        ]);
+
+        $query = Patient::with('currentDiagnosis')->latest('registration_date')->latest('id');
+
+        if ($request->boolean('deleted')) {
+            Gate::authorize(Permission::DeletePatients->value);
+            $query->onlyTrashed();
+        }
+
+        // كل كلمة يجب أن توجد في الاسم، أو يبدأ بها الرقم الوطني أو الهاتف
+        foreach (preg_split('/\s+/u', Digits::toAscii($filters['search'] ?? ''), -1, PREG_SPLIT_NO_EMPTY) as $word) {
+            $word = addcslashes($word, '%_\\');
+            $query->where(fn ($q) => $q
+                ->whereRaw(ArabicText::sqlNormalize('full_name').' LIKE ?', ['%'.ArabicText::normalize($word).'%'])
+                ->orWhere('national_id', 'like', "$word%")
+                ->orWhere('phone', 'like', "$word%")
+                ->orWhere('relative_phone', 'like', "$word%"));
+        }
+
+        foreach (['hospital_id', 'follow_up_status'] as $column) {
+            $query->when($filters[$column] ?? null, fn ($q, $value) => $q->where($column, $value));
+        }
+
+        $query->when($filters['diagnosis'] ?? null, fn ($q, $value) => $q->whereRelation('currentDiagnosis', 'diagnosis', $value));
+
+        return PatientListResource::collection($query->paginate($filters['per_page'] ?? 25)->withQueryString());
+    }
+
+    public function show(Patient $patient): PatientResource
+    {
+        AuditLog::record('view', $patient);
+
+        return new PatientResource($patient);
+    }
+
+    public function store(PatientRequest $request): JsonResponse
+    {
+        $data = $request->validated();
+
+        $patient = DB::transaction(function () use ($data) {
+            $patient = Patient::create(Arr::except($data, [...self::LISTS, 'diagnosis', 'history']));
+            $this->saveLists($patient, $data);
+            $this->saveDiagnosis(new Diagnosis(['patient_id' => $patient->id, 'is_current' => true]), $data['diagnosis']);
+
+            if (! empty($data['history'])) {
+                $this->saveHistory($patient, $data['history']);
+            }
+
+            return $patient;
+        });
+
+        return (new PatientResource($patient->fresh()))->response()->setStatusCode(201);
+    }
+
+    public function update(PatientRequest $request, Patient $patient): PatientResource
+    {
+        $data = $request->validated();
+
+        DB::transaction(function () use ($patient, $data) {
+            $patient->update(Arr::except($data, self::LISTS));
+            $this->saveLists($patient, $data);
+        });
+
+        return new PatientResource($patient->fresh());
+    }
+
+    public function updateHistory(HistoryRequest $request, Patient $patient): PatientResource
+    {
+        DB::transaction(fn () => $this->saveHistory($patient, $request->validated()));
+
+        return new PatientResource($patient->fresh());
+    }
+
+    /** تشخيص جديد: يبقى القديم في السجل ويصبح غير حالي. */
+    public function storeDiagnosis(DiagnosisRequest $request, Patient $patient): JsonResponse
+    {
+        DB::transaction(function () use ($request, $patient) {
+            Patient::lockForUpdate()->findOrFail($patient->id); // طلبان معاً لا ينتجان تشخيصين حاليين
+            $patient->currentDiagnosis()->first()?->update(['is_current' => false]);
+            $this->saveDiagnosis(new Diagnosis(['patient_id' => $patient->id, 'is_current' => true]), $request->validated());
+        });
+
+        return (new PatientResource($patient->fresh()))->response()->setStatusCode(201);
+    }
+
+    /** تصحيح خطأ إدخال في تشخيص موجود. تغيّر التشخيص نفسه يكون بـ storeDiagnosis. */
+    public function updateDiagnosis(DiagnosisRequest $request, Patient $patient, Diagnosis $diagnosis): PatientResource
+    {
+        DB::transaction(fn () => $this->saveDiagnosis($diagnosis, $request->validated()));
+
+        return new PatientResource($patient->fresh());
+    }
+
+    public function destroy(Patient $patient): Response
+    {
+        $patient->delete();
+
+        return response()->noContent();
+    }
+
+    public function restore(Patient $patient): PatientResource
+    {
+        $patient->restore();
+
+        return new PatientResource($patient->fresh());
+    }
+
+    private function saveLists(Patient $patient, array $data): void
+    {
+        $patient->replaceList('comorbidities', $data['comorbidities'] ?? []);
+        $patient->syncRecords('allergies', $data['allergies'] ?? []);
+        $patient->syncRecords('medications', $data['medications'] ?? []);
+    }
+
+    private function saveHistory(Patient $patient, array $data): void
+    {
+        $history = DiseaseHistory::updateOrCreate(['patient_id' => $patient->id], Arr::except($data, 'symptoms'));
+        $history->replaceList('symptoms', $data['symptoms'] ?? []);
+    }
+
+    private function saveDiagnosis(Diagnosis $diagnosis, array $data): void
+    {
+        // العمود لا يقبل NULL، وقيمته الافتراضية day
+        $data['diagnosis_date_precision'] ??= 'day';
+        $diagnosis->fill(Arr::except($data, 'findings'))->save();
+        $diagnosis->replaceList('findings', $data['findings'] ?? []);
+    }
+}

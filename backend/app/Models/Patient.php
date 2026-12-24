@@ -1,0 +1,64 @@
+<?php
+
+namespace App\Models;
+
+use App\Models\Concerns\Audited;
+use App\Models\Concerns\HasCreator;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Database\Eloquent\SoftDeletes;
+
+class Patient extends Model
+{
+    use Audited, HasCreator, SoftDeletes;
+
+    // الحقول تمر دائماً عبر Form Request، فلا يصل هنا إلا المتحقق منه
+    protected $guarded = [];
+
+    protected function casts(): array
+    {
+        return [
+            'registration_date' => 'date:Y-m-d',
+            'consent_date' => 'date:Y-m-d',
+            'follow_up_status_date' => 'date:Y-m-d',
+            'pack_years' => 'float',
+            'height_cm' => 'float',
+            'weight_kg' => 'float',
+            'research_consent' => 'boolean',
+            'no_comorbidities' => 'boolean',
+            'no_known_allergies' => 'boolean',
+        ];
+    }
+
+    public function comorbidities(): HasMany
+    {
+        return $this->hasMany(PatientComorbidity::class);
+    }
+
+    public function allergies(): HasMany
+    {
+        return $this->hasMany(PatientAllergy::class);
+    }
+
+    public function medications(): HasMany
+    {
+        return $this->hasMany(PatientMedication::class);
+    }
+
+    public function history(): HasOne
+    {
+        return $this->hasOne(DiseaseHistory::class);
+    }
+
+    /** كل التشخيصات، والأحدث أولاً */
+    public function diagnoses(): HasMany
+    {
+        return $this->hasMany(Diagnosis::class)->latest('id');
+    }
+
+    public function currentDiagnosis(): HasOne
+    {
+        return $this->hasOne(Diagnosis::class)->where('is_current', true);
+    }
+}
