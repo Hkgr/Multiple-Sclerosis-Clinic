@@ -27,6 +27,7 @@ return [
         ['code' => 'PLT', 'name_ar' => 'الصفيحات', 'name_en' => 'Platelets', 'unit' => '×10³/µL', 'result_type' => 'numeric', 'sort_order' => 3],
         ['code' => 'ANC', 'name_ar' => 'العدلات', 'name_en' => 'Absolute neutrophil count', 'unit' => '×10³/µL', 'result_type' => 'numeric', 'sort_order' => 4],
         ['code' => 'ALC', 'name_ar' => 'اللمفاويات', 'name_en' => 'Absolute lymphocyte count', 'unit' => '×10³/µL', 'result_type' => 'numeric', 'sort_order' => 5],
+        ['code' => 'IGG', 'name_ar' => 'الغلوبولين المناعي IgG', 'name_en' => 'Immunoglobulin G', 'unit' => 'g/L', 'result_type' => 'numeric', 'sort_order' => 6],
         ['code' => 'ALT', 'name_ar' => 'ناقلة الأمين ALT', 'name_en' => 'ALT', 'unit' => 'U/L', 'result_type' => 'numeric', 'sort_order' => 10],
         ['code' => 'AST', 'name_ar' => 'ناقلة الأمين AST', 'name_en' => 'AST', 'unit' => 'U/L', 'result_type' => 'numeric', 'sort_order' => 11],
         ['code' => 'CREATININE', 'name_ar' => 'الكرياتينين', 'name_en' => 'Creatinine', 'unit' => 'mg/dL', 'result_type' => 'numeric', 'sort_order' => 12],

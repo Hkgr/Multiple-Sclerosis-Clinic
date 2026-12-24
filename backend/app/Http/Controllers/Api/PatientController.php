@@ -14,6 +14,7 @@ use App\Models\AuditLog;
 use App\Models\Diagnosis;
 use App\Models\DiseaseHistory;
 use App\Models\Patient;
+use App\Services\AlertService;
 use App\Support\ArabicText;
 use App\Support\Digits;
 use Illuminate\Http\JsonResponse;
@@ -27,6 +28,8 @@ use Illuminate\Support\Facades\Gate;
 class PatientController extends Controller
 {
     private const LISTS = ['comorbidities', 'allergies', 'medications'];
+
+    public function __construct(private AlertService $alerts) {}
 
     public function index(Request $request): AnonymousResourceCollection
     {
@@ -46,14 +49,16 @@ class PatientController extends Controller
             $query->onlyTrashed();
         }
 
-        // كل كلمة يجب أن توجد في الاسم، أو يبدأ بها الرقم الوطني أو الهاتف
+        // كل كلمة يجب أن توجد في الاسم، أو يبدأ بها الرقم الوطني أو الهاتف، أو تكون رمز المريض MS-0142
         foreach (preg_split('/\s+/u', Digits::toAscii($filters['search'] ?? ''), -1, PREG_SPLIT_NO_EMPTY) as $word) {
+            $id = preg_match('/^MS-?(\d{1,18})$/i', $word, $match) ? (int) $match[1] : null;
             $word = addcslashes($word, '%_\\');
             $query->where(fn ($q) => $q
                 ->whereRaw(ArabicText::sqlNormalize('full_name').' LIKE ?', ['%'.ArabicText::normalize($word).'%'])
                 ->orWhere('national_id', 'like', "$word%")
                 ->orWhere('phone', 'like', "$word%")
-                ->orWhere('relative_phone', 'like', "$word%"));
+                ->orWhere('relative_phone', 'like', "$word%")
+                ->when($id, fn ($q) => $q->orWhere('id', $id)));
         }
 
         foreach (['hospital_id', 'follow_up_status'] as $column) {
@@ -87,6 +92,7 @@ class PatientController extends Controller
 
             return $patient;
         });
+        $this->alerts->refreshPatient($patient->id);
 
         return (new PatientResource($patient->fresh()))->response()->setStatusCode(201);
     }
@@ -99,6 +105,7 @@ class PatientController extends Controller
             $patient->update(Arr::except($data, self::LISTS));
             $this->saveLists($patient, $data);
         });
+        $this->alerts->refreshPatient($patient->id);
 
         return new PatientResource($patient->fresh());
     }
@@ -133,6 +140,7 @@ class PatientController extends Controller
     public function destroy(Patient $patient): Response
     {
         $patient->delete();
+        $this->alerts->refreshPatient($patient->id);
 
         return response()->noContent();
     }
@@ -140,6 +148,7 @@ class PatientController extends Controller
     public function restore(Patient $patient): PatientResource
     {
         $patient->restore();
+        $this->alerts->refreshPatient($patient->id);
 
         return new PatientResource($patient->fresh());
     }

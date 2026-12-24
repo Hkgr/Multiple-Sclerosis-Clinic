@@ -17,6 +17,7 @@ class PatientResource extends JsonResource
         $this->resource->loadMissing(['comorbidities', 'allergies', 'medications', 'history.symptoms', 'diagnoses.findings']);
 
         return [
+            'code' => $this->code,
             ...Arr::except($this->resource->attributesToArray(), ['created_by', 'deleted_at']),
             'comorbidities' => $this->rows($this->comorbidities),
             'allergies' => $this->rows($this->allergies),

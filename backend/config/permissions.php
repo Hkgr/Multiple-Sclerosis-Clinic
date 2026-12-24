@@ -11,6 +11,7 @@ return [
         Permission::ManagePatients,
         Permission::ManageClinical,
         Permission::ManageCare,
+        Permission::HandleAlerts,
         Permission::ViewReports,
         Permission::ExportData,
     ],

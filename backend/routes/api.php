@@ -1,6 +1,7 @@
 <?php
 
 use App\Enums\Permission;
+use App\Http\Controllers\Api\AlertController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\LookupController;
 use App\Http\Controllers\Api\PatientController;
@@ -32,6 +33,14 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
             Route::post('/{patient}/diagnoses', 'storeDiagnosis');
             Route::put('/{patient}/diagnoses/{diagnosis}', 'updateDiagnosis');
         });
+    });
+
+    Route::controller(AlertController::class)->prefix('alerts')->middleware($can(Permission::ViewPatients))->group(function () use ($can) {
+        Route::get('/', 'index');
+        Route::get('/summary', 'summary');
+        Route::post('/read', 'read');
+        Route::put('/{alert}/handled', 'handle')->middleware($can(Permission::HandleAlerts));
+        Route::delete('/{alert}/handled', 'reopen')->middleware($can(Permission::HandleAlerts));
     });
 
     Route::middleware($can(Permission::ManageUsers))->group(function () {
