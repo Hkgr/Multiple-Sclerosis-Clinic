@@ -7,6 +7,9 @@ use Laravel\Sanctum\Sanctum;
 
 return [
 
+    // كل مسارات الواجهة تحت /api: ‏GET /api/sanctum/csrf-cookie
+    'prefix' => 'api/sanctum',
+
     /*
     |--------------------------------------------------------------------------
     | Stateful Domains
