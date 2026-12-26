@@ -3,7 +3,7 @@
 return [
     'lab_limit' => ':test :value :unit بتاريخ :date.',
     'lab_limit_on_treatment' => ':test :value :unit بتاريخ :date، على :treatment.',
-    'infusion_stopped' => 'موعد تسريب يوم :date رغم قرار إيقاف الجرعة التالية.',
+    'infusion_stopped' => 'موعد تسريب يوم :date رغم قرار إيقاف العلاج.',
     'infusion_labs_missing' => 'تسريب يوم :date بلا CBC حديث.',
     'mri_overdue' => 'مضى أكثر من :months شهراً على آخر MRI (:date).',
     'mri_overdue_none' => 'لا يوجد MRI مسجّل منذ أكثر من :months شهراً.',

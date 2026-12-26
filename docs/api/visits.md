@@ -58,7 +58,7 @@
 ```json
 {
   "id": 9, "appointment_date": "2026-06-15", "appointment_time": "09:30",
-  "appointment_type": "follow_up", "visit_type": "urgent", "status": "waiting", "visit_id": null, "notes": null,
+  "appointment_type": "follow_up", "visit_type": "urgent", "status": "waiting", "visit_id": null, "infusion_id": null, "infusion": null, "notes": null,
   "patient": {
     "id": 142, "code": "MS-0142", "full_name": "…", "sex": "female", "birth_year": 1992, "phone": "…",
     "diagnosis": { "diagnosis": "ms", "diagnosis_other": null, "phenotype": "rrms" },
@@ -73,5 +73,6 @@
 
 - `completed` تُضبط تلقائياً عند حفظ زيارة للمريض في يوم الموعد، ويظهر رقمها في `visit_id`. بعدها لا يتغير الموعد.
 - مريض حضر بلا موعد: احجز له موعداً لليوم ليظهر في الجدول.
+- مواعيد التسريب: انظر [treatments.md](treatments.md).
 - نقل الموعد إلى يوم آخر يعيده إلى `scheduled`.
 - لا حذف للمواعيد، بل `cancelled`.

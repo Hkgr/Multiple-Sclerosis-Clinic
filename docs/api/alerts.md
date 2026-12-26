@@ -52,7 +52,7 @@
 | `rule` | متى | المستوى |
 |---|---|---|
 | `lab_limit` | آخر نتيجة لتحليل خارج الحد | حسب الإعداد |
-| `infusion_stopped` | موعد تسريب قادم وقرار آخر جرعة «إيقاف» | `critical` |
+| `infusion_stopped` | موعد تسريب قادم وقرار آخر جرعة «إيقاف»، أو أُوقف علاج Rituximab نفسه | `critical` |
 | `infusion_labs_missing` | تسريب خلال 7 أيام بلا CBC في آخر 30 يوماً قبله | `warning` |
 | `mri_overdue` | أكثر من 12 شهراً على آخر MRI، أو على التسجيل لمن لا MRI له | `warning` |
 | `appointment_missed` | موعد مضى ولم يتم، بلا زيارة ولا موعد بعده | `warning` |

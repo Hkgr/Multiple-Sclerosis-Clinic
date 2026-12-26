@@ -5,12 +5,11 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\VisitRequest;
 use App\Http\Resources\VisitResource;
-use App\Models\Appointment;
 use App\Models\AuditLog;
-use App\Models\NeuroAssessment;
 use App\Models\Patient;
 use App\Models\Visit;
 use App\Services\AlertService;
+use App\Services\AppointmentPlanner;
 use App\Support\Assessments;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Response;
@@ -19,7 +18,7 @@ use Illuminate\Support\Facades\DB;
 
 class VisitController extends Controller
 {
-    public function __construct(private AlertService $alerts) {}
+    public function __construct(private AlertService $alerts, private AppointmentPlanner $appointments) {}
 
     public function index(Patient $patient): JsonResponse
     {
@@ -63,8 +62,8 @@ class VisitController extends Controller
     {
         DB::transaction(function () use ($visit) {
             $visit->assessment?->delete();
-            $this->saveNextAppointment($visit, null);
-            $this->unlinkAppointment($visit);
+            $this->appointments->saveNext($visit, null);
+            $this->appointments->release($visit);
             $visit->delete();
         });
         $this->alerts->refreshPatient($patient->id);
@@ -81,77 +80,13 @@ class VisitController extends Controller
                 $visit->replaceList($list, $data[$list] ?? []);
             }
 
-            $this->saveAssessment($visit, $data['assessment'] ?? null);
-            $this->saveNextAppointment($visit, $data['next_appointment'] ?? null);
-            $this->linkAppointment($visit);
+            $date = $visit->visit_date->toDateString();
+            Assessments::save($visit, 'visit', $data['assessment'] ?? null, ['assessment_date' => $date, 'assessed_by' => $visit->doctor_id]);
+            $this->appointments->saveNext($visit, $data['next_appointment'] ?? null);
+            $this->appointments->complete($visit, $date);
         });
         $this->alerts->refreshPatient($visit->patient_id);
 
         return $visit->fresh();
-    }
-
-    private function saveAssessment(Visit $visit, ?array $data): void
-    {
-        $assessment = $visit->assessment()->first();
-
-        if (Assessments::isEmpty($data)) {
-            $assessment?->delete();
-
-            return;
-        }
-
-        $assessment ??= new NeuroAssessment(['patient_id' => $visit->patient_id, 'visit_id' => $visit->id, 'context' => 'visit']);
-        $assessment->fill([
-            ...Assessments::normalize($data),
-            'assessment_date' => $visit->visit_date->toDateString(),
-            'assessed_by' => $visit->doctor_id,
-        ])->save();
-    }
-
-    /** الموعد الذي تم أو فات لا يتغير من هنا. تاريخ جديد بعده = موعد جديد. */
-    private function saveNextAppointment(Visit $visit, ?array $data): void
-    {
-        $current = $visit->nextAppointment()->first();
-        $isOpen = $current && in_array($current->status, Appointment::ACTIVE);
-
-        if (! $data) {
-            if ($isOpen) {
-                $current->update(['status' => 'cancelled']);
-            }
-
-            return;
-        }
-
-        $values = ['appointment_date' => $data['appointment_date'], 'appointment_time' => $data['appointment_time'] ?? null];
-
-        if ($isOpen) {
-            $current->update($values);
-        } elseif ($current?->appointment_date->toDateString() !== $data['appointment_date']) {
-            // إن كان الموعد محجوزاً مسبقاً في اليوم نفسه فلا نكرره
-            $booked = Appointment::where(['patient_id' => $visit->patient_id, 'appointment_type' => 'follow_up', 'appointment_date' => $data['appointment_date']])
-                ->whereIn('status', Appointment::ACTIVE)->first();
-            ($booked ?? new Appointment(['patient_id' => $visit->patient_id, 'appointment_type' => 'follow_up', 'visit_type' => 'follow_up']))
-                ->fill($values + ['source_visit_id' => $visit->id])->save();
-        }
-    }
-
-    /** موعد المتابعة في يوم الزيارة يصبح "تم". */
-    private function linkAppointment(Visit $visit): void
-    {
-        $date = $visit->visit_date->toDateString();
-
-        if (Appointment::where(['visit_id' => $visit->id, 'appointment_date' => $date])->exists()) {
-            return;
-        }
-
-        $this->unlinkAppointment($visit);
-        Appointment::where(['patient_id' => $visit->patient_id, 'appointment_type' => 'follow_up', 'appointment_date' => $date])
-            ->whereNull('visit_id')->where('status', '<>', 'cancelled')->oldest('id')->first()
-            ?->update(['visit_id' => $visit->id, 'status' => 'completed']);
-    }
-
-    private function unlinkAppointment(Visit $visit): void
-    {
-        Appointment::where('visit_id', $visit->id)->first()?->update(['visit_id' => null, 'status' => 'scheduled']);
     }
 }

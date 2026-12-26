@@ -69,6 +69,16 @@ class Patient extends Model
         return $this->hasMany(Visit::class);
     }
 
+    public function treatments(): HasMany
+    {
+        return $this->hasMany(Treatment::class);
+    }
+
+    public function infusions(): HasMany
+    {
+        return $this->hasMany(Infusion::class);
+    }
+
     public function assessments(): HasMany
     {
         return $this->hasMany(NeuroAssessment::class);

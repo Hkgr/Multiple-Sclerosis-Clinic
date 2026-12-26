@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Alert;
 use App\Models\Appointment;
+use App\Models\Medication;
 use App\Support\Clinic;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Query\Builder;
@@ -83,7 +84,8 @@ class AlertService
 
         return collect([
             ...$this->labLimits($patients),
-            ...$this->stoppedInfusions($patients, $today),
+            ...$this->infusionsAfterTreatmentStop($patients, $today),
+            ...$this->stoppedInfusions($patients, $today), // بعد السابق: سببه أدق عند اجتماعهما
             ...$this->infusionsWithoutLabs($patients, $today),
             ...$this->overdueMri($patients, $today),
             ...$this->missedAppointments($patients, $today),
@@ -140,6 +142,22 @@ class AlertService
             yield $this->row($row->id, 'infusion_stopped', $row->appointment_id, 'critical', [
                 'date' => $row->appointment_date, 'reason' => $row->postpone_stop_reason,
             ]);
+        }
+    }
+
+    /** موعد تسريب قادم بعد إيقاف علاج Rituximab نفسه. */
+    private function infusionsAfterTreatmentStop(callable $patients, CarbonInterface $today): iterable
+    {
+        $rituximab = fn (bool $isCurrent) => fn ($q) => $q->from('treatments as t')->join('medications as m', 'm.id', 't.medication_id')
+            ->whereColumn('t.patient_id', 'p.id')->whereNull('t.deleted_at')
+            ->where('m.name_en', Medication::RITUXIMAB)->where('t.is_current', $isCurrent);
+
+        $rows = $this->upcomingInfusions($patients, $today)
+            ->whereExists($rituximab(false))->whereNotExists($rituximab(true))
+            ->get(['p.id', 'a.id as appointment_id', 'a.appointment_date']);
+
+        foreach ($rows as $row) {
+            yield $this->row($row->id, 'infusion_stopped', $row->appointment_id, 'critical', ['date' => $row->appointment_date, 'reason' => null]);
         }
     }
 
