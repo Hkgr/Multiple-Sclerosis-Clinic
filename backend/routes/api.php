@@ -5,8 +5,10 @@ use App\Http\Controllers\Api\AlertController;
 use App\Http\Controllers\Api\AppointmentController;
 use App\Http\Controllers\Api\AssessmentController;
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\InfusionController;
 use App\Http\Controllers\Api\LookupController;
 use App\Http\Controllers\Api\PatientController;
+use App\Http\Controllers\Api\TreatmentController;
 use App\Http\Controllers\Api\UserController;
 use App\Http\Controllers\Api\VisitController;
 use Illuminate\Support\Facades\Route;
@@ -39,9 +41,16 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
     });
 
     Route::prefix('patients/{patient}')->scopeBindings()->group(function () use ($can) {
-        foreach (['visits' => VisitController::class, 'assessments' => AssessmentController::class] as $name => $controller) {
+        $sections = [
+            'visits' => [VisitController::class, Permission::ManageClinical],
+            'assessments' => [AssessmentController::class, Permission::ManageClinical],
+            'treatments' => [TreatmentController::class, Permission::ManageClinical],
+            'infusions' => [InfusionController::class, Permission::ManageCare],
+        ];
+
+        foreach ($sections as $name => [$controller, $manage]) {
             Route::apiResource($name, $controller)->only(['index', 'show'])->middleware($can(Permission::ViewPatients));
-            Route::apiResource($name, $controller)->only(['store', 'update'])->middleware($can(Permission::ManageClinical));
+            Route::apiResource($name, $controller)->only(['store', 'update'])->middleware($can($manage));
             Route::apiResource($name, $controller)->only(['destroy'])->middleware($can(Permission::DeletePatients));
         }
     });

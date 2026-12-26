@@ -6,7 +6,9 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\AppointmentRequest;
 use App\Http\Requests\FormRules;
 use App\Http\Resources\AppointmentResource;
+use App\Models\Alert;
 use App\Models\Appointment;
+use App\Models\Infusion;
 use App\Services\AlertService;
 use App\Support\Clinic;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
@@ -99,7 +101,7 @@ class AppointmentController extends Controller
     private function ensureNotDone(Appointment $appointment): void
     {
         abort_unless($appointment->patient()->exists(), 404); // مريض محذوف
-        abort_if($appointment->visit_id !== null, 409, __('visits.appointment_done'));
+        abort_if($appointment->visit_id || $appointment->infusion_id, 409, __('visits.appointment_done'));
     }
 
     private function saved(Appointment $appointment): AppointmentResource
@@ -121,7 +123,22 @@ class AppointmentController extends Controller
             ->whereIn('t.patient_id', $ids)->where('t.is_current', true)->whereNull('t.deleted_at')
             ->orderBy('t.id')->get(['t.patient_id', DB::raw('COALESCE(t.medication_other, m.name_en) as name')])->groupBy('patient_id');
 
-        return $appointments->each(function (Appointment $appointment) use ($edss, $treatments) {
+        $infusionPatients = $appointments->where('appointment_type', 'infusion')->pluck('patient_id')->unique();
+        $infusions = Infusion::whereIn('patient_id', $infusionPatients)->orderByDesc('infusion_date')->orderByDesc('id')->get()->unique('patient_id')->keyBy('patient_id');
+        $alerts = Alert::whereNull('resolved_at')->whereIn('rule', ['infusion_stopped', 'infusion_labs_missing'])
+            ->whereIn('patient_id', $infusionPatients)->get()->groupBy('subject');
+
+        return $appointments->each(function (Appointment $appointment) use ($edss, $treatments, $infusions, $alerts) {
+            if ($appointment->appointment_type === 'infusion') {
+                $last = $infusions->get($appointment->patient_id);
+                $appointment->infusion = [
+                    'last_date' => $last?->infusion_date->toDateString(),
+                    'last_cycle' => $last?->cycle_number,
+                    'last_dose_mg' => $last?->dose_mg,
+                    'alerts' => $alerts->get((string) $appointment->id, collect())->pluck('rule')->values(),
+                ];
+            }
+
             $values = $edss->get($appointment->patient_id, collect())->pluck('edss')->map(floatval(...));
             $appointment->edss = $values->get(0);
             $appointment->edss_change = $values->count() === 2 ? $values[0] - $values[1] : null;

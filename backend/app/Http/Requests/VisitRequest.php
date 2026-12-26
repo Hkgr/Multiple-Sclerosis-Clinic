@@ -20,7 +20,7 @@ class VisitRequest extends FormRequest
             'visit_type' => ['required', FormRules::lookup('visit_type')],
             ...FormRules::optional($full, [
                 'doctor_id' => ['integer', FormRules::doctor()],
-                'treatment_id' => ['integer', Rule::exists('treatments', 'id')->where('patient_id', $this->route('patient')->id)->whereNull('deleted_at')],
+                'treatment_id' => ['integer', FormRules::ownedBy($this->route('patient')->id, 'treatments')],
                 'adherence' => [FormRules::lookup('visit_adherence')],
                 'weight_kg' => ['numeric', 'between:1,400'],
                 'employment_status' => [FormRules::lookup('employment_status')],
@@ -47,8 +47,7 @@ class VisitRequest extends FormRequest
             'referrals.*.specialty' => ['required', 'distinct', FormRules::lookup('referral_specialty')],
             'referrals.*.details' => ['nullable', 'string', 'max:255'],
             ...FormRules::assessment('assessment.', $full && $this->input('assessment') !== null),
-            'next_appointment.appointment_date' => ['required_with:next_appointment', 'date_format:Y-m-d'],
-            'next_appointment.appointment_time' => ['nullable', 'date_format:H:i'],
+            ...FormRules::nextAppointment(),
         ];
     }
 

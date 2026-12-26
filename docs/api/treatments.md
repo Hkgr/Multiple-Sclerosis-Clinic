@@ -1,0 +1,92 @@
+# API: العلاج والتسريبات
+
+الأخطاء العامة في [auth.md](auth.md)، وقواعد `PUT` و`null` في [patients.md](patients.md). كل المسارات تحت `/api/patients/{id}`.
+
+| المسار | الصلاحية | الوظيفة |
+|---|---|---|
+| `GET /treatments` | `patients.view` | كل العلاجات كاملة: الحالي أولاً ثم الأحدث |
+| `POST /treatments`، `PUT /treatments/{id}` | `clinical.manage` | علاج جديد، تعديل أو إيقاف |
+| `DELETE /treatments/{id}` | `patients.delete` | حذف. مرفوض (409) إذا كانت له تسريبات |
+| `GET /infusions` | `patients.view` | قائمة مختصرة، الأحدث أولاً |
+| `GET /infusions/{id}` | `patients.view` | التسريبة كاملة |
+| `POST /infusions`، `PUT /infusions/{id}` | `care.manage` | تسريبة جديدة، تعديل |
+| `DELETE /infusions/{id}` | `patients.delete` | حذف |
+
+## العلاج (3.1) وملف Rituximab (3.2)
+
+الإلزامي: `medication_id` (من `data.medications` في `/lookups`) و`is_current`.
+
+```json
+{
+  "medication_id": 5, "medication_other": null, "is_current": true,
+  "line_number": 2, "dose_regimen": "…", "start_date": "2026-01-01",
+  "drug_source": "free", "start_reason": "previous_failure",
+  "relapses_1y_before": 1, "relapses_2y_before": 2, "edss_at_start": 2.5, "gd_lesions_before": "no",
+  "adherence": "good", "effectiveness": "effective", "main_side_effect": "none",
+  "stop_date": null, "stop_reason": null, "switch_type": null, "notes": null,
+  "rituximab": {
+    "target_disease": "ms", "previous_treatment_id": 3, "weight_at_start_kg": 60.5,
+    "start_reason": "high_activity", "initial_regimen": "1000x2", "initial_regimen_other": null, "hbv_prophylaxis": "no"
+  }
+}
+```
+
+- `medication_other` إلزامي مع الدواء `Other` فقط.
+- `rituximab` إلزامي مع Rituximab، وفيه `target_disease` على الأقل. مع أي دواء آخر أرسله `null`.
+- العلاج الحالي ليس له `stop_date` ولا `stop_reason`. للإيقاف: `is_current: false` معهما.
+- **تبديل العلاج = طلبان:** أوقف القديم بـ `PUT`، ثم أضف الجديد بـ `POST`. لا يُوقَف القديم تلقائياً.
+- الدواء نفسه لا يُسجَّل حالياً مرتين.
+- لا يمكن تغيير دواء علاج سُجّلت له تسريبة، حتى لو حُذفت. يُحذف العلاج ويُضاف غيره.
+
+القوائم: `gd_lesions_before` من `no_yes_unavailable`، و`target_disease` من `rituximab_target`، و`rituximab.start_reason` من `rituximab_reason`، و`initial_regimen` من `rituximab_regimen`، و`hbv_prophylaxis` من `yes_no_na`، والباقي بنفس الاسم.
+
+## التسريبة (3.3)
+
+الإلزامي: `treatment_id` (علاج Rituximab للمريض نفسه) و`infusion_date`. تسريبة واحدة في اليوم.
+
+```json
+{
+  "treatment_id": 5, "infusion_date": "2026-06-15", "cycle_number": 3, "dose_mg": 1000,
+  "timing": "late", "delay_days": 10, "clinical_response": "stable",
+  "disease_activity_since_last": false, "relapse_since_last": false, "new_mri_activity": "no",
+  "infection_screen": "no_change", "recent_infection": false,
+  "premedications": [{ "premedication": "steroid", "details": null }],
+  "dose_completed": true, "incomplete_reason": null,
+  "had_reaction": true, "reaction_severity": "mild", "was_stopped": true, "was_resumed": true,
+  "reactions": [{ "reaction": "fever", "details": null }], "actions": [{ "action": "slow_rate" }],
+  "post_infusion_effects": false, "post_infusion_effects_details": null,
+  "next_dose_decision": "give", "postpone_stop_reason": null, "notes": null,
+  "assessment": { "edss": 4 },
+  "next_appointment": { "appointment_date": "2026-12-15", "appointment_time": null }
+}
+```
+
+حقول تابعة: أرسلها `null` (أو `[]`) إذا لم ينطبق شرطها، وإلا رُفضت:
+
+| الحقل | فقط مع |
+|---|---|
+| `delay_days` | `timing = late` |
+| `incomplete_reason` | `dose_completed = false` |
+| `reaction_severity`, `was_stopped`, `reactions`, `actions` | `had_reaction = true` |
+| `was_resumed` | `was_stopped = true` |
+| `post_infusion_effects_details` | `post_infusion_effects = true` |
+| `postpone_stop_reason` | `next_dose_decision` = `postpone` أو `stop` |
+| `next_appointment` | أي قرار ما عدا `stop` |
+
+- `dose_mg`: ‏500 أو 1000.
+- `assessment` و`next_appointment` كما في [visits.md](visits.md).
+- حفظ التسريبة يجعل موعد التسريب في ذلك اليوم `completed`، ويظهر رقمها في `infusion_id`.
+
+القوائم: `timing` من `infusion_timing`، و`new_mri_activity` من `no_yes_unavailable`، و`reaction` من `infusion_reaction`، و`action` من `reaction_action`، و`reaction_severity` من `severity`، والباقي بنفس الاسم.
+
+## بطاقة «التسريبات القادمة»
+
+`GET /appointments?type=infusion&from=…&to=…` وفي كل موعد:
+
+```json
+"infusion": { "last_date": "2026-01-01", "last_cycle": 2, "last_dose_mg": 1000, "alerts": ["infusion_labs_missing"] }
+```
+
+- الدورة والجرعة هما **الأخيرتان**، وليستا المخططتين للموعد القادم.
+- `infusion_stopped` في `alerts` = «موقوفة للمراجعة»، و`infusion_labs_missing` = «بانتظار CBC».
+- القائمة الفارغة **لا تعني «جاهزة»**: شروط الجاهزية لم تحددها العيادة بعد. لا تعرض «جاهزة» حتى ذلك.

@@ -95,6 +95,21 @@ class FormRules
         ]);
     }
 
+    /** سجل يخص المريض نفسه وغير محذوف */
+    public static function ownedBy(int $patientId, string $table): object
+    {
+        return Rule::exists($table, 'id')->where('patient_id', $patientId)->whereNull('deleted_at');
+    }
+
+    /** الموعد القادم ضمن زيارة أو تسريبة */
+    public static function nextAppointment(): array
+    {
+        return [
+            'next_appointment.appointment_date' => ['required_with:next_appointment', 'date_format:Y-m-d'],
+            'next_appointment.appointment_time' => ['nullable', 'date_format:H:i'],
+        ];
+    }
+
     /** تاريخ حدث طبي مضى */
     public static function pastDate(): array
     {
@@ -107,7 +122,7 @@ class FormRules
     }
 
     /** 0 ثم من 1 إلى 10 بخطوة 0.5 */
-    private static function edss(): Closure
+    public static function edss(): Closure
     {
         return function (string $attribute, mixed $value, Closure $fail) {
             if (is_numeric($value) && $value != 0 && ($value < 1 || $value > 10 || fmod($value * 2, 1) != 0)) {
