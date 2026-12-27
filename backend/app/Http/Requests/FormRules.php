@@ -65,6 +65,22 @@ class FormRules
         ];
     }
 
+    /** 1.4 نتيجة فحص تشخيصي. التوافق بين الحقول في DiagnosticTest::problems */
+    public static function diagnosticTest(string $p = '', bool $full = false): array
+    {
+        return [
+            "{$p}test_type" => ['required', self::lookup('diagnostic_test')],
+        ] + self::optional($full, [
+            "{$p}test_date" => ['date_format:Y-m-d', 'after:1950-01-01', 'before_or_equal:'.Clinic::today()->toDateString()],
+            "{$p}result" => [self::lookup('diagnostic_test_result')],
+            "{$p}method" => [self::lookup('antibody_method')],
+            "{$p}kflc_index" => ['numeric', 'between:0,99999'],
+            "{$p}rnfl_right_um" => ['numeric', 'between:1,500'],
+            "{$p}rnfl_left_um" => ['numeric', 'between:1,500'],
+            "{$p}notes" => ['string', 'max:500'],
+        ]);
+    }
+
     /** 1.5 التقييم العصبي وEDSS */
     public static function assessment(string $p = '', bool $full = false): array
     {

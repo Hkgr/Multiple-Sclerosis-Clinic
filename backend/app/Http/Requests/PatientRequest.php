@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Models\DiagnosticTest;
 use App\Support\Clinic;
 use App\Support\Digits;
 use Illuminate\Foundation\Http\FormRequest;
@@ -77,6 +78,9 @@ class PatientRequest extends FormRequest
             ...FormRules::diagnosis('diagnosis.'),
             'history' => ['nullable', 'array'],
             ...FormRules::history('history.'),
+            'diagnostic_tests' => ['nullable', 'array'],
+            ...FormRules::diagnosticTest('diagnostic_tests.*.'),
+            'diagnostic_tests.*.test_type' => ['required', 'distinct', FormRules::lookup('diagnostic_test')],
         ];
     }
 
@@ -84,6 +88,14 @@ class PatientRequest extends FormRequest
     {
         return [function (Validator $validator) {
             $patient = $this->route('patient');
+
+            if (! $patient && $validator->errors()->isEmpty()) {
+                foreach ($this->input('diagnostic_tests') ?? [] as $index => $test) {
+                    foreach (DiagnosticTest::problems($test) as $field => $message) {
+                        $validator->errors()->add("diagnostic_tests.$index.$field", __("validation.$message"));
+                    }
+                }
+            }
 
             // القاعدة ترفض ذلك أيضاً، وهنا نعطي رسالة مفهومة
             if ($patient && $this->input('sex') === 'male'

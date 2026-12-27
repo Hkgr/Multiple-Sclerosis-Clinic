@@ -6,7 +6,7 @@ import { useFieldError } from '../../../components/form/useFieldError'
 import { clinicToday } from '../../../lib/format'
 import type { Lookups } from '../../lookups/api'
 import { lookupOptions } from '../../lookups/hooks'
-import { DIS_REGIONS_TOTAL, FINDING_OTHER, type FindingCategory, type PatientFormValues } from './patientValues'
+import { DIAGNOSTIC_TESTS, DIS_REGIONS_TOTAL, FINDING_OTHER, type FindingCategory, type PatientFormValues } from './patientValues'
 
 type SectionProps = { lookups: Lookups }
 
@@ -241,7 +241,7 @@ export function HistorySection({ lookups }: SectionProps) {
   const symptomOptions = options(lookups, 'neuro_system')
   return (
     <div className={grid}>
-      <TextField name="first_symptom_year" label="سنة أول عرض" ltr inputMode="numeric" hint="مطلوبة لحفظ أي معلومة في هذا القسم حالياً." />
+      <TextField name="first_symptom_year" label="سنة أول عرض" ltr inputMode="numeric" />
       <SelectField name="first_symptom_month" label="شهر أول عرض (اختياري)" options={MONTH_OPTIONS} ltrOptions />
       <RadioChips name="prior_dmt" legend="علاج DMT قبل التسجيل" options={options(lookups, 'yes_no_unknown')} allowClear />
       <RadioChips className="sm:col-span-2 lg:col-span-1" name="first_attack_severity" legend="شدة النوبة الأولى" options={options(lookups, 'severity_unknown')} allowClear />
@@ -268,6 +268,39 @@ function FindingGroup({ lookups, category, legend, hint }: SectionProps & { cate
         <TextField className="mt-3 max-w-md" name={`finding_other.${category}`} label="حدّد «أخرى»" />
       )}
     </CheckboxChips>
+  )
+}
+
+/** نتائج 1.4: كل فحص في سطر، كما في النموذج الورقي */
+function DiagnosticTests({ lookups }: SectionProps) {
+  const results = options(lookups, 'diagnostic_test_result')
+  const names = options(lookups, 'diagnostic_test')
+  return (
+    <>
+      <p className={subheading}>1.4 نتائج فحوص التشخيص</p>
+      {DIAGNOSTIC_TESTS.map(({ type, label, results: allowed }) => (
+        <div key={type} className="col-span-full grid grid-cols-1 gap-x-5 gap-y-4 rounded-xl bg-mist-50 p-4 sm:grid-cols-2 lg:grid-cols-3">
+          <RadioChips
+            className={type === 'kflc' || type === 'oct' ? '' : 'sm:col-span-2 lg:col-span-1'}
+            name={`tests.${type}.result`}
+            legend={names.find((name) => name.value === type)?.label ?? label}
+            options={results.filter((option) => (allowed as readonly string[]).includes(option.value))}
+            allowClear
+          />
+          {type === 'kflc' && <TextField name="tests.kflc.kflc_index" label="قيمة مشعر KFLC" ltr inputMode="decimal" />}
+          {type === 'oct' && (
+            <div className="grid grid-cols-2 gap-3">
+              <TextField name="tests.oct.rnfl_right_um" label="RNFL يمين" ltr inputMode="decimal" unit="µm" />
+              <TextField name="tests.oct.rnfl_left_um" label="RNFL يسار" ltr inputMode="decimal" unit="µm" />
+            </div>
+          )}
+          {(type === 'aqp4_igg' || type === 'mog_igg') && (
+            <RadioChips name={`tests.${type}.method`} legend={`طريقة ${label}`} options={options(lookups, 'antibody_method')} allowClear ltrLabels />
+          )}
+          <TextField name={`tests.${type}.test_date`} label={`تاريخ ${label} (اختياري)`} type="date" min="1950-01-02" max={clinicToday()} />
+        </div>
+      ))}
+    </>
   )
 }
 
@@ -325,8 +358,9 @@ export function DiagnosisSection({ lookups }: SectionProps) {
         lookups={lookups}
         category="exclusion_test"
         legend="فحوص الاستبعاد المُجراة"
-        hint="يسجّل أن الفحص أُجري فقط. النتائج المخبرية لها شاشتها الخاصة لاحقاً."
+        hint="يسجّل أن الفحص أُجري فقط. نتائج الدم لها شاشتها الخاصة لاحقاً."
       />
+      <DiagnosticTests lookups={lookups} />
       <div className="col-span-full">
         <FieldError id="findings-error" message={findingsError} />
       </div>
