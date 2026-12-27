@@ -3,6 +3,7 @@
 namespace App\Http\Requests;
 
 use App\Models\Attachment;
+use App\Models\Patient;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Validation\Validator;
@@ -35,6 +36,12 @@ class AttachmentRequest extends FormRequest
     {
         return [function (Validator $validator) {
             $file = $this->file('file');
+            $patient = $this->route('patient');
+
+            // نسخة الموافقة الموقّعة لمريض وافق صراحة فقط. المرفقات السابقة تبقى إن تغيّرت الموافقة لاحقاً
+            if ($this->input('category') === 'research_consent' && $patient instanceof Patient && $patient->research_consent !== true) {
+                $validator->errors()->add('category', __('validation.consent_attachment_without_consent'));
+            }
 
             // ملف فارغ أو صورة تالفة يمرّان من فحص النوع أحياناً
             if ($validator->errors()->isEmpty() && $file instanceof UploadedFile && ! $this->readable($file)) {

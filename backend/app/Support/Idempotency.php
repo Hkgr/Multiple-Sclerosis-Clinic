@@ -67,6 +67,28 @@ class Idempotency
     }
 
     /**
+     * بعد رفض الطلب في التحقق: ربما أُنجز الطلب نفسه بالمفتاح نفسه في طلب متزامن
+     * بعد فحص replay() وقبل التحقق (مثلاً «الرقم الوطني مستخدم» لأن المحاولة نفسها حفظته للتو).
+     * النتيجة الحقيقية لهذه المحاولة هي السجل المحفوظ، لا خطأ التحقق.
+     */
+    public static function replayAfterRejection(Request $request, string $type): ?JsonResponse
+    {
+        $context = $request->attributes->get(self::ATTRIBUTE);
+
+        if ($context === null) {
+            return null;
+        }
+
+        try {
+            $done = self::find($request, $context);
+        } catch (ValidationException) {
+            return null;
+        }
+
+        return $done ? self::respond($type, $done, replayed: true) : null;
+    }
+
+    /**
      * ينشئ السجل في معاملة واحدة مع مفتاحه.
      * طلبان متزامنان بالمفتاح نفسه: الثاني ينتظر قفل المفتاح، ثم يأخذ سجل الأول.
      *
@@ -127,10 +149,20 @@ class Idempotency
         return $row->resource_id;
     }
 
+    /**
+     * السجل الذي أنشأته المحاولة. إن حُذف بعد ذلك فلا يُعاد كأنه أُنشئ للتو، ولا يُنشأ من جديد:
+     * 409 يقول ما حدث فعلاً، والقرار (استعادة أو تسجيل جديد) للمستخدم.
+     */
     private static function respond(string $type, int $id, bool $replayed = false): JsonResponse
     {
         [$model, $resource] = self::TYPES[$type];
-        $record = $model::withTrashed()->findOrFail($id);
+        $record = $model::withTrashed()->find($id);
+
+        if ($record === null || $record->trashed()) {
+            return response()->json(['message' => __('validation.idempotency_deleted'), 'reason' => 'deleted'], 409)
+                ->header(self::REPLAYED_HEADER, 'true');
+        }
+
         $response = (new $resource($record))->response()->setStatusCode(201);
 
         return $replayed ? $response->header(self::REPLAYED_HEADER, 'true') : $response;

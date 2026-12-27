@@ -901,6 +901,269 @@ test('assessment with an ambiguous response resends the same attempt and is not 
   }
 })
 
+test('after saving: «register another» and «later» never discard a modified assessment without confirmation', async () => {
+  const { context, page, calls } = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(DOCTOR) } })
+  try {
+    await openNew(page)
+    await fillMinimum(page)
+    await saveButton(page).click()
+    await page.getByRole('button', { name: 'إضافة التقييم العصبي الأساسي' }).click()
+    const form = page.getByRole('form', { name: /التقييم العصبي الأساسي/ })
+    const sdmt = form.getByRole('textbox', { name: 'SDMT (إجابات صحيحة)' })
+    await sdmt.fill('٤٥')
+
+    // تغيير داخلي في الصفحة: الحماية نفسها التي للتنقل
+    await page.getByRole('button', { name: 'تسجيل مريض آخر' }).click()
+    const dialog = page.getByRole('dialog', { name: 'مغادرة دون حفظ؟' })
+    await dialog.waitFor()
+    assert.match(await dialog.innerText(), /في التقييم العصبي قيم لم تُحفظ/)
+    assert.match(await dialog.innerText(), /المريض نفسه مسجّل/)
+    await dialog.getByRole('button', { name: 'متابعة التعديل' }).click()
+    await dialog.waitFor({ state: 'hidden' })
+    await page.getByRole('heading', { name: 'تم تسجيل المريض' }).waitFor()
+    assert.equal(await sdmt.inputValue(), '٤٥')
+
+    // Esc = البقاء
+    await page.getByRole('button', { name: 'تسجيل مريض آخر' }).click()
+    await dialog.waitFor()
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    assert.equal(await sdmt.inputValue(), '٤٥')
+
+    // التنقل داخل النظام
+    await page.getByRole('navigation', { name: 'القائمة الرئيسية' }).getByRole('link', { name: 'المرضى' }).click()
+    await dialog.waitFor()
+    await dialog.getByRole('button', { name: 'متابعة التعديل' }).click()
+    assert.equal(page.url(), `${base}/patients/new`)
+
+    // «لاحقاً» يمر بالتأكيد نفسه
+    await form.getByRole('button', { name: 'لاحقاً' }).click()
+    await dialog.waitFor()
+    await dialog.getByRole('button', { name: 'متابعة التعديل' }).click()
+    assert.equal(await sdmt.inputValue(), '٤٥')
+    await form.getByRole('button', { name: 'لاحقاً' }).click()
+    await dialog.getByRole('button', { name: 'مغادرة دون حفظ' }).click()
+    await form.waitFor({ state: 'detached' })
+    await page.getByRole('button', { name: 'إضافة التقييم العصبي الأساسي' }).waitFor()
+
+    // لا شيء معلّق بعد الإغلاق: «تسجيل مريض آخر» يفتح نموذجاً فارغاً مباشرة
+    await page.getByRole('button', { name: 'تسجيل مريض آخر' }).click()
+    await saveButton(page).waitFor()
+    assert.equal(await textbox(page, 'الرقم الوطني').inputValue(), '')
+    assert.equal(await page.getByRole('dialog').count(), 0)
+    assert.equal(calls.createAssessment, 0)
+    assert.equal(calls.createPatient, 1)
+  } finally {
+    await context.close()
+  }
+})
+
+test('after saving: an assessment being sent cannot be interrupted, and an uncertain one keeps its attempt key', async () => {
+  let release
+  const held = new Promise((resolve) => {
+    release = resolve
+  })
+  const { context, page, calls } = await pageFor({
+    reducedMotion: 'reduce',
+    api: {
+      user: signedIn(DOCTOR),
+      createAssessment: async (route, count) => {
+        if (count === 1) {
+          await held
+          return 'abort'
+        }
+        return { status: 201, headers: { 'idempotent-replayed': 'true' }, json: { data: { id: 9, context: 'baseline', assessment_date: today } } }
+      },
+    },
+  })
+  try {
+    await openNew(page)
+    await fillMinimum(page)
+    await saveButton(page).click()
+    await page.getByRole('button', { name: 'إضافة التقييم العصبي الأساسي' }).click()
+    const form = page.getByRole('form', { name: /التقييم العصبي الأساسي/ })
+    await form.getByRole('textbox', { name: 'SDMT (إجابات صحيحة)' }).fill('٤٥')
+    await form.getByRole('button', { name: 'حفظ التقييم' }).click()
+
+    // أثناء الإرسال: لا خيار للمغادرة إطلاقاً
+    await page.getByRole('button', { name: 'تسجيل مريض آخر' }).click()
+    const sending = page.getByRole('dialog', { name: 'الحفظ جارٍ الآن' })
+    await sending.waitFor()
+    assert.match(await sending.innerText(), /التقييم العصبي يُحفظ الآن/)
+    assert.deepEqual(await sending.getByRole('button').allInnerTexts(), ['البقاء حتى ينتهي'])
+    await page.keyboard.press('Escape')
+    await sending.waitFor({ state: 'hidden' })
+    await page.getByRole('navigation', { name: 'القائمة الرئيسية' }).getByRole('link', { name: 'لوحة التحكم' }).click()
+    await sending.waitFor()
+    assert.deepEqual(await sending.getByRole('button').allInnerTexts(), ['البقاء حتى ينتهي'])
+
+    // انتهى الإرسال دون تأكيد والنافذة مفتوحة: تتحول إلى تحذير «غير مؤكد» ولا تُنفَّذ المغادرة
+    release()
+    const unsure = page.getByRole('dialog', { name: 'الحفظ غير مؤكد' })
+    await unsure.waitFor()
+    assert.match(await unsure.innerText(), /حفظ التقييم العصبي لم يتأكد بعد/)
+    await unsure.getByRole('button', { name: 'البقاء والتحقق' }).click()
+    assert.equal(page.url(), `${base}/patients/new`)
+    await form.getByText('المريض مسجّل، وحفظ التقييم العصبي غير مؤكد.').waitFor()
+
+    // «لاحقاً» و«تسجيل مريض آخر» يحذّران صراحة قبل التخلي عن المحاولة
+    await form.getByRole('button', { name: 'لاحقاً' }).click()
+    await unsure.getByRole('button', { name: 'البقاء والتحقق' }).click()
+    await page.getByRole('button', { name: 'تسجيل مريض آخر' }).click()
+    assert.deepEqual(await unsure.getByRole('button').allInnerTexts(), ['البقاء والتحقق', 'المغادرة دون تحقق'])
+    await unsure.getByRole('button', { name: 'البقاء والتحقق' }).click()
+
+    await form.getByRole('button', { name: 'التحقق وإكمال الحفظ' }).click()
+    await page.getByText('وتبيّن أن التقييم العصبي الأساسي حُفظ في المحاولة السابقة.').waitFor()
+    const [first, second] = requestsOf(calls, 'createAssessment')
+    assert.equal(first.headers['idempotency-key'], second.headers['idempotency-key'])
+    assert.equal(first.body, second.body)
+
+    // بعد الحفظ لا تأكيد
+    await page.getByRole('button', { name: 'تسجيل مريض آخر' }).click()
+    await saveButton(page).waitFor()
+    assert.equal(calls.createAssessment, 2)
+  } finally {
+    await context.close()
+  }
+})
+
+test('after saving: a consent upload in progress or unconfirmed is protected and keeps its attempt key', async () => {
+  let release
+  const held = new Promise((resolve) => {
+    release = resolve
+  })
+  const { context, page, calls } = await pageFor({
+    reducedMotion: 'reduce',
+    api: {
+      user: signedIn(DOCTOR),
+      uploadAttachment: async (route, count) => {
+        if (count === 1) {
+          await held
+          return 'abort'
+        }
+        return { status: 201, headers: { 'idempotent-replayed': 'true' }, json: { data: attachment(31, route.request().postDataBuffer()) } }
+      },
+    },
+  })
+  try {
+    await openNew(page)
+    await fillMinimum(page)
+    await group(page, 'موافقة المريض على استخدام بياناته في البحث العلمي').getByRole('radio', { name: 'نعم' }).check()
+    await page.getByLabel('نسخة الموافقة الموقّعة (اختياري)').setInputFiles(pdf())
+    await saveButton(page).click()
+    const panel = page.getByRole('region', { name: 'الموافقة البحثية الموقّعة' })
+    await panel.getByText('جارٍ الرفع…', { exact: false }).waitFor()
+
+    await page.getByRole('button', { name: 'تسجيل مريض آخر' }).click()
+    const sending = page.getByRole('dialog', { name: 'الحفظ جارٍ الآن' })
+    await sending.waitFor()
+    assert.match(await sending.innerText(), /ملف الموافقة البحثية يُرفع الآن/)
+    assert.deepEqual(await sending.getByRole('button').allInnerTexts(), ['البقاء حتى ينتهي'])
+
+    release()
+    const unsure = page.getByRole('dialog', { name: 'الحفظ غير مؤكد' })
+    await unsure.waitFor()
+    assert.match(await unsure.innerText(), /رفع الموافقة البحثية لم يتأكد بعد/)
+    await unsure.getByRole('button', { name: 'البقاء والتحقق' }).click()
+    await panel.getByText('انقطع الاتصال قبل تأكيد الرفع.', { exact: false }).waitFor()
+    // الملف مربوط بمفتاحه حتى يُحسم: لا يُستبدل
+    assert.equal(await panel.getByRole('button', { name: 'إزالة الملف consent.pdf' }).isDisabled(), true)
+
+    await panel.getByRole('button', { name: 'إعادة المحاولة' }).click()
+    await panel.getByText('تبيّن أن الملف رُفع في المحاولة السابقة، ولم يُكرَّر.').waitFor()
+    const [first, second] = requestsOf(calls, 'uploadAttachment')
+    assert.equal(first.headers['idempotency-key'], second.headers['idempotency-key'])
+    await page.getByRole('button', { name: 'تسجيل مريض آخر' }).click()
+    await saveButton(page).waitFor()
+  } finally {
+    await context.close()
+  }
+})
+
+test('a replayed attempt whose record was deleted since (409) is reported as such: no success, nothing recreated silently', async () => {
+  const deleted = { status: 409, headers: { 'idempotent-replayed': 'true' }, json: { message: 'x', reason: 'deleted' } }
+
+  // 1) المريض: لا نجاح، والنموذج يبقى بقيمه، ولا إعادة تلقائية
+  const first = await pageFor({
+    reducedMotion: 'reduce',
+    api: {
+      user: signedIn(DOCTOR),
+      createPatient: (route, count) => (count === 1 ? 'abort' : deleted),
+    },
+  })
+  try {
+    const { page, calls, errors } = first
+    await openNew(page)
+    await fillMinimum(page)
+    await saveButton(page).click()
+    await page.getByRole('button', { name: 'التحقق وإكمال الحفظ' }).click()
+    await page.getByText('تبيّن أن هذه المحاولة سجّلت المريض، ثم حُذف سجله بعد ذلك، فلم يُسجَّل من جديد.', { exact: false }).waitFor()
+    await page.getByText('يستطيع من يملك صلاحية الحذف استعادته', { exact: false }).waitFor()
+    assert.equal(await page.getByRole('heading', { name: 'تم تسجيل المريض' }).count(), 0)
+    assert.equal(await textbox(page, 'الاسم الكامل').inputValue(), 'مريضة اختبار اصطناعية')
+    assert.equal(await page.getByRole('button', { name: 'التحقق وإكمال الحفظ' }).count(), 0)
+    const [sent, replay] = requestsOf(calls, 'createPatient')
+    assert.equal(sent.headers['idempotency-key'], replay.headers['idempotency-key'])
+    assert.equal(calls.createPatient, 2)
+    // جواب نهائي: يمكن مغادرة النموذج المعدّل بالتأكيد المعتاد
+    await page.getByRole('link', { name: 'إلغاء' }).click()
+    await page.getByRole('dialog', { name: 'مغادرة دون حفظ؟' }).waitFor()
+    assert.deepEqual(errors, [])
+  } finally {
+    await first.context.close()
+  }
+
+  // 2) الموافقة الموقّعة والتقييم العصبي: رسالة الحذف، ثم الحفظ مجدداً قرار المستخدم بمفتاح جديد
+  const second = await pageFor({
+    reducedMotion: 'reduce',
+    api: {
+      user: signedIn(DOCTOR),
+      createAssessment: (route, count) =>
+        count === 1 ? 'abort' : count === 2 ? deleted : { status: 201, json: { data: { id: 9, context: 'baseline', assessment_date: today } } },
+      uploadAttachment: (route, count) =>
+        count === 1 ? 'abort' : count === 2 ? deleted : { status: 201, json: { data: attachment(32, route.request().postDataBuffer()) } },
+    },
+  })
+  try {
+    const { page, calls, errors } = second
+    await openNew(page)
+    await fillMinimum(page)
+    await group(page, 'موافقة المريض على استخدام بياناته في البحث العلمي').getByRole('radio', { name: 'نعم' }).check()
+    await page.getByLabel('نسخة الموافقة الموقّعة (اختياري)').setInputFiles(pdf())
+    await saveButton(page).click()
+    await page.getByRole('heading', { name: 'تم تسجيل المريض' }).waitFor()
+
+    const panel = page.getByRole('region', { name: 'الموافقة البحثية الموقّعة' })
+    await panel.getByRole('button', { name: 'إعادة المحاولة' }).click()
+    await panel.getByText('تبيّن أن هذا الملف رُفع في المحاولة السابقة ثم حُذف بعد ذلك، فلم يُرفع من جديد.', { exact: false }).waitFor()
+    assert.equal(await panel.getByText('رُفع الملف.').count(), 0)
+    await panel.getByRole('button', { name: 'إعادة المحاولة' }).click()
+    await panel.getByText('رُفع الملف.').waitFor()
+    const uploads = requestsOf(calls, 'uploadAttachment')
+    assert.equal(uploads[0].headers['idempotency-key'], uploads[1].headers['idempotency-key'])
+    assert.notEqual(uploads[1].headers['idempotency-key'], uploads[2].headers['idempotency-key'])
+
+    await page.getByRole('button', { name: 'إضافة التقييم العصبي الأساسي' }).click()
+    const form = page.getByRole('form', { name: /التقييم العصبي الأساسي/ })
+    await form.getByRole('textbox', { name: 'SDMT (إجابات صحيحة)' }).fill('٤٥')
+    await form.getByRole('button', { name: 'حفظ التقييم' }).click()
+    await form.getByRole('button', { name: 'التحقق وإكمال الحفظ' }).click()
+    await form.getByText('تبيّن أن هذا التقييم حُفظ في المحاولة السابقة ثم حُذف بعد ذلك، فلم يُحفظ من جديد.', { exact: false }).waitFor()
+    assert.equal(await page.getByText('وحُفظ التقييم العصبي الأساسي.').count(), 0)
+    assert.equal(await form.getByRole('textbox', { name: 'SDMT (إجابات صحيحة)' }).inputValue(), '٤٥')
+    await form.getByRole('button', { name: 'حفظ التقييم' }).click()
+    await page.getByText('وحُفظ التقييم العصبي الأساسي.').waitFor()
+    const assessments = requestsOf(calls, 'createAssessment')
+    assert.equal(assessments[0].headers['idempotency-key'], assessments[1].headers['idempotency-key'])
+    assert.notEqual(assessments[1].headers['idempotency-key'], assessments[2].headers['idempotency-key'])
+    assert.equal(calls.createPatient, 1)
+    assert.deepEqual(errors, [])
+  } finally {
+    await second.context.close()
+  }
+})
+
 test('lookups: loading state, failure with retry, then the form', async () => {
   let release
   const pending = new Promise((resolve) => {
@@ -1067,6 +1330,12 @@ test('live local Laravel: registration end to end with attempt keys, tests, cons
     await form.getByRole('radiogroup', { name: 'EDSS (درجة واحدة، يحددها الفاحص)' }).getByRole('radio', { name: '2.5' }).check()
     await form.getByRole('checkbox', { name: 'غير قادر على إجراء T25FW' }).check()
     await form.getByRole('combobox', { name: 'PHQ-9: شدة الأعراض (إن أُجري)' }).selectOption('moderate')
+    // تقييم معدّل لم يُحفظ: «تسجيل مريض آخر» يسأل أولاً، والبقاء يحفظ القيم
+    await page.getByRole('button', { name: 'تسجيل مريض آخر' }).click()
+    const guardDialog = page.getByRole('dialog', { name: 'مغادرة دون حفظ؟' })
+    await guardDialog.getByRole('button', { name: 'متابعة التعديل' }).click()
+    await guardDialog.waitFor({ state: 'hidden' })
+    assert.equal(await form.getByRole('combobox', { name: 'PHQ-9: شدة الأعراض (إن أُجري)' }).inputValue(), 'moderate')
     await form.getByRole('button', { name: 'حفظ التقييم' }).click()
     await page.getByText('وحُفظ التقييم العصبي الأساسي.').waitFor()
     const assessments = await direct('GET', `/patients/${patientId}/assessments`)
@@ -1182,6 +1451,30 @@ test('live local Laravel: registration end to end with attempt keys, tests, cons
       multipart: { category: 'research_consent', file: { name: 'script.pdf', mimeType: 'application/pdf', buffer: Buffer.from('<?php echo 1;') } },
     })
     assert.equal(disguised.status, 422, 'a script renamed to .pdf is refused')
+    // الموافقة الموقّعة تتطلب «نعم» مسجّلة على المريض (المريض الأول بلا موافقة)
+    const noConsent = await direct('POST', `/patients/${patientId}/attachments`, {
+      headers: { 'Idempotency-Key': key() },
+      multipart: { category: 'research_consent', file: pdf() },
+    })
+    assert.equal(noConsent.status, 422)
+    assert.match(noConsent.body.errors.category[0], /لم تُسجَّل موافقته/)
+    assert.equal((await direct('GET', `/patients/${patientId}/attachments`)).body.data.length, 0)
+    // إعادة محاولة رفعٍ حُذف ملفه بعد ذلك: 409 لا نجاح، ولا يُرفع من جديد
+    const uploadKey = key()
+    const firstUpload = await direct('POST', `/patients/${extendedId}/attachments`, {
+      headers: { 'Idempotency-Key': uploadKey },
+      multipart: { category: 'research_consent', file: pdf('نسخة ثانية.pdf') },
+    })
+    assert.equal(firstUpload.status, 201)
+    assert.equal((await direct('DELETE', `/patients/${extendedId}/attachments/${firstUpload.body.data.id}`)).status, 204)
+    const replayDeleted = await direct('POST', `/patients/${extendedId}/attachments`, {
+      headers: { 'Idempotency-Key': uploadKey },
+      multipart: { category: 'research_consent', file: pdf('نسخة ثانية.pdf') },
+    })
+    assert.equal(replayDeleted.status, 409)
+    assert.equal(replayDeleted.body.reason, 'deleted')
+    assert.equal(replayDeleted.headers['idempotent-replayed'], 'true')
+    assert.equal((await direct('GET', `/patients/${extendedId}/attachments`)).body.data.length, 1, 'nothing was recreated')
     const otherPatient = await direct('GET', `/patients/${patientId}/attachments/${files[0].id}/file`)
     assert.equal(otherPatient.status, 404, 'an attachment is only reachable through its own patient')
 

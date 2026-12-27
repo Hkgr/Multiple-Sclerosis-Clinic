@@ -92,9 +92,10 @@ class PatientRegistrationTest extends TestCase
             ->assertJsonPath('errors.national_id.0', __('validation.national_id_deleted', ['code' => $patient->code]));
     }
 
-    public function test_two_simultaneous_registrations_of_one_national_id_keep_one_patient(): void
+    public function test_simulated_duplicate_inserted_after_validation_is_refused_by_the_database_constraint(): void
     {
-        // الطلب الثاني تجاوز التحقق قبل أن يُحفظ الأول: القيد في قاعدة البيانات هو من يرفضه
+        // محاكاة في عملية واحدة (التزامن الحقيقي في RealConcurrencyTest):
+        // الطلب تجاوز التحقق ثم حُفظ مريض بالرقم نفسه قبل حفظه، فالقيد في قاعدة البيانات هو من يرفضه
         $this->app->afterResolving(PatientRequest::class, function () {
             DB::table('patients')->insert($this->payload(['national_id' => '555', 'diagnosis' => null]));
         });
@@ -195,8 +196,9 @@ class PatientRegistrationTest extends TestCase
         $this->postJson('/api/patients', $this->payload(), [Idempotency::HEADER => $key])->assertJsonValidationErrors('national_id');
     }
 
-    public function test_a_concurrent_request_with_the_same_key_gets_the_first_record(): void
+    public function test_simulated_same_key_saved_first_by_another_request_returns_that_record(): void
     {
+        // محاكاة في عملية واحدة (التزامن الحقيقي في RealConcurrencyTest):
         // الطلب الأول حُفظ بينما كان الثاني ينتظر قفل المفتاح
         $patient = Patient::find($this->register()['id']);
         $key = (string) Str::uuid();
@@ -309,7 +311,7 @@ class PatientRegistrationTest extends TestCase
 
     public function test_images_are_accepted_and_disguised_or_broken_files_are_refused(): void
     {
-        $patient = $this->register();
+        $patient = $this->register(['research_consent' => true]);
         $url = "/api/patients/$patient[id]/attachments";
 
         $this->postJson($url, ['category' => 'research_consent', 'file' => UploadedFile::fake()->image('scan.png', 40, 40)])->assertCreated()->assertJsonPath('data.mime_type', 'image/png');
@@ -329,7 +331,7 @@ class PatientRegistrationTest extends TestCase
 
     public function test_a_retried_upload_keeps_one_record_and_one_file(): void
     {
-        $patient = $this->register();
+        $patient = $this->register(['research_consent' => true]);
         $url = "/api/patients/$patient[id]/attachments";
         $file = $this->pdf();
         $key = (string) Str::uuid();
@@ -345,8 +347,8 @@ class PatientRegistrationTest extends TestCase
 
     public function test_attachment_permissions_and_ownership(): void
     {
-        $patient = $this->register();
-        $other = $this->register(['national_id' => '2']);
+        $patient = $this->register(['research_consent' => true]);
+        $other = $this->register(['national_id' => '2', 'research_consent' => true]);
         $url = "/api/patients/$patient[id]/attachments";
         $id = $this->postJson($url, ['category' => 'research_consent', 'file' => $this->pdf()])->assertCreated()->json('data.id');
 
@@ -369,6 +371,111 @@ class PatientRegistrationTest extends TestCase
         $this->getJson($url)->assertJsonCount(0, 'data');
         $this->get("$url/$id/file")->assertNotFound();
         $this->assertDatabaseHas('audit_logs', ['action' => 'delete', 'table_name' => 'attachments', 'record_id' => $id]);
+    }
+
+    public function test_a_signed_consent_needs_an_explicit_yes_on_the_patient(): void
+    {
+        $unrecorded = $this->register();
+        $refused = $this->register(['national_id' => '2', 'research_consent' => false]);
+        $agreed = $this->register(['national_id' => '3', 'research_consent' => true]);
+
+        foreach ([$unrecorded, $refused] as $patient) {
+            $this->postJson("/api/patients/$patient[id]/attachments", ['category' => 'research_consent', 'file' => $this->pdf()])
+                ->assertUnprocessable()
+                ->assertJsonValidationErrors(['category' => 'validation.consent_attachment_without_consent']);
+        }
+        $this->assertSame(0, Attachment::count());
+        $this->assertCount(0, Storage::disk(Attachment::DISK)->allFiles(), 'a refused upload leaves no file');
+
+        // القاعدة تخص الموافقة وحدها: مرفق MRI لا يتوقف عليها
+        $this->postJson("/api/patients/$unrecorded[id]/attachments", ['category' => 'mri', 'file' => $this->pdf('mri.pdf')])->assertCreated();
+
+        // تغيّر الموافقة لاحقاً لا يحذف الوثيقة السابقة، لكنه يمنع رفع موافقة جديدة
+        $url = "/api/patients/$agreed[id]/attachments";
+        $kept = $this->postJson($url, ['category' => 'research_consent', 'file' => $this->pdf()])->assertCreated()->json('data');
+        Patient::find($agreed['id'])->update(['research_consent' => false, 'consent_date' => null]);
+
+        $this->getJson("$url?category=research_consent")->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $kept['id']);
+        $this->get("$url/$kept[id]/file")->assertOk();
+        $this->postJson($url, ['category' => 'research_consent', 'file' => $this->pdf('second.pdf')])
+            ->assertJsonValidationErrors(['category' => 'validation.consent_attachment_without_consent']);
+        $this->assertCount(2, Storage::disk(Attachment::DISK)->allFiles());
+    }
+
+    /* ───────────── إعادة محاولة لسجل حُذف بعد إنشائه ───────────── */
+
+    public function test_replaying_a_patient_that_was_deleted_since_returns_a_conflict_and_recreates_nothing(): void
+    {
+        $key = (string) Str::uuid();
+        $id = $this->postJson('/api/patients', $this->payload(), [Idempotency::HEADER => $key])->assertCreated()->json('data.id');
+        Patient::find($id)->delete();
+
+        $this->postJson('/api/patients', $this->payload(), [Idempotency::HEADER => $key])
+            ->assertStatus(409)
+            ->assertHeader(Idempotency::REPLAYED_HEADER, 'true')
+            ->assertJsonPath('reason', 'deleted')
+            ->assertJsonPath('message', 'validation.idempotency_deleted')
+            ->assertJsonMissingPath('data');
+
+        $this->assertSame(0, Patient::count());
+        $this->assertSame(1, Patient::withTrashed()->count());
+    }
+
+    public function test_replaying_an_assessment_that_was_deleted_since_returns_a_conflict(): void
+    {
+        $patient = $this->register();
+        $url = "/api/patients/$patient[id]/assessments";
+        $body = ['context' => 'baseline', 'assessment_date' => '2026-12-28', 'edss' => 3];
+        $key = (string) Str::uuid();
+        $creator = auth()->user();
+        $id = $this->postJson($url, $body, [Idempotency::HEADER => $key])->assertCreated()->json('data.id');
+
+        // الحذف يحتاج patients.delete، والمفتاح يخص من أنشأ التقييم
+        $this->actingAsRole('admin');
+        $this->deleteJson("$url/$id")->assertSuccessful();
+        $this->actingAs($creator);
+        $this->postJson($url, $body, [Idempotency::HEADER => $key])->assertStatus(409)->assertJsonPath('reason', 'deleted');
+        $this->assertSame(0, DB::table('neuro_assessments')->whereNull('deleted_at')->count());
+        $this->assertSame(1, DB::table('neuro_assessments')->count());
+    }
+
+    public function test_replaying_an_attachment_that_was_deleted_since_returns_a_conflict_and_stores_no_file(): void
+    {
+        $patient = $this->register(['research_consent' => true]);
+        $url = "/api/patients/$patient[id]/attachments";
+        $file = $this->pdf();
+        $key = (string) Str::uuid();
+        $creator = auth()->user();
+        $id = $this->postJson($url, ['category' => 'research_consent', 'file' => $file], [Idempotency::HEADER => $key])->assertCreated()->json('data.id');
+        $this->deleteJson("$url/$id")->assertNoContent();
+
+        $this->actingAs($creator);
+        $this->postJson($url, ['category' => 'research_consent', 'file' => $file], [Idempotency::HEADER => $key])
+            ->assertStatus(409)->assertJsonPath('reason', 'deleted');
+        $this->assertSame(1, Attachment::withTrashed()->count());
+        $this->assertCount(1, Storage::disk(Attachment::DISK)->allFiles(), 'the replay stores no second file');
+    }
+
+    public function test_simulated_same_attempt_completing_before_validation_returns_that_record(): void
+    {
+        // محاكاة في عملية واحدة لنافذة ضيقة يصعب إصابتها بعمليات حقيقية:
+        // نسخة من الطلب نفسه تُكمل الحفظ بعد فحص replay() وقبل التحقق، فيرى التحقق الرقم الوطني مستخدماً
+        $key = (string) Str::uuid();
+        $twin = null;
+        $this->app->resolving(PatientRequest::class, function () use (&$twin) {
+            $context = request()->attributes->get('idempotency');
+            $twin = Patient::create(['national_id' => '1', 'hospital_id' => DB::table('hospitals')->value('id'), 'registration_date' => '2026-12-10', 'full_name' => 'نسخة متزامنة', 'sex' => 'female']);
+            IdempotencyKey::create([
+                'user_id' => auth()->id(), 'scope' => $context['scope'], 'idempotency_key' => $context['key'],
+                'request_hash' => $context['hash'], 'resource_type' => 'patients', 'resource_id' => $twin->id,
+            ]);
+        });
+
+        $this->postJson('/api/patients', $this->payload(), [Idempotency::HEADER => $key])
+            ->assertCreated()
+            ->assertHeader(Idempotency::REPLAYED_HEADER, 'true')
+            ->assertJsonPath('data.id', $twin->id);
+        $this->assertSame(1, Patient::count());
     }
 
     public function test_lookups_carry_the_test_rules_and_upload_limit(): void

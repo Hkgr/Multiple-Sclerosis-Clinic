@@ -7,12 +7,12 @@ import { FormProvider, useForm, type FieldErrors } from 'react-hook-form'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { focusFirstInvalid } from '../../../components/form/formUtils'
-import { LeaveDialog } from '../../../components/form/LeaveDialog'
+import { GuardDialog } from '../../../components/form/LeaveDialog'
 import { Section } from '../../../components/form/Section'
 import { SectionNav, type NavSection } from '../../../components/form/SectionNav'
 import { toApiError } from '../../../lib/apiError'
 import { localizeServerMessage } from '../../../lib/serverMessages'
-import { useLeaveGuard } from '../../../lib/useLeaveGuard'
+import { useWorkGuard } from '../../../lib/useWorkGuard'
 import type { Lookups } from '../../lookups/api'
 import { createPatient, isUncertain, newAttemptKey, patientKeys, type JsonBody, type SavedPatient } from '../api'
 import {
@@ -94,7 +94,10 @@ export function PatientForm({ lookups, onSaved, cancelTo }: PatientFormProps) {
   const uncertain = banner?.kind === 'uncertain'
   const busy = mutation.isPending || (uncertain && banner.checking)
 
-  const blocker = useLeaveGuard(formState.isDirty && !mutation.isSuccess)
+  // أثناء الإرسال لا مغادرة، والحفظ غير المؤكد يحتاج تحذيراً لأن المغادرة تُضيّع مفتاح المحاولة
+  const { dialog } = useWorkGuard({
+    page: busy ? 'pending' : uncertain ? 'uncertain' : formState.isDirty && !mutation.isSuccess ? 'dirty' : 'clean',
+  })
 
   const paths = errorPaths(formState.errors)
   const sectionErrors = paths.reduce<Record<SectionId, number>>(
@@ -198,12 +201,22 @@ export function PatientForm({ lookups, onSaved, cancelTo }: PatientFormProps) {
           return
         }
         if (apiError.kind === 'unauthenticated') {
-          // آلية المشروع: إفراغ الجلسة يعيد إلى /login. الطلب رُفض فلم يُحفظ شيء
+          // آلية المشروع: إفراغ الجلسة يعيد إلى /login. الطلب رُفض فلم يُحفظ شيء، فلا يبقى التحقق معلّقاً
+          setBanner(null)
           toast.error('انتهت الجلسة ولم يُحفظ المريض. سجّل الدخول ثم أعد التسجيل.')
           return
         }
         if (apiError.kind === 'forbidden') {
           setBanner({ kind: 'error', message: 'لم يُحفظ المريض: حسابك لا يملك صلاحية تسجيل المرضى والتشخيص.' })
+          return
+        }
+        if (apiError.kind === 'conflict') {
+          // المحاولة سجّلت المريض فعلاً، ثم حُذف سجله: لا يُعرض نجاح، ولا يُنشأ من جديد تلقائياً
+          setBanner({
+            kind: 'error',
+            message:
+              'تبيّن أن هذه المحاولة سجّلت المريض، ثم حُذف سجله بعد ذلك، فلم يُسجَّل من جديد. الرقم الوطني ما زال محجوزاً للسجل المحذوف: يستطيع من يملك صلاحية الحذف استعادته.',
+          })
           return
         }
         setBanner({ kind: 'error', message: `لم يُحفظ المريض. ${apiError.message}` })
@@ -353,7 +366,17 @@ export function PatientForm({ lookups, onSaved, cancelTo }: PatientFormProps) {
           </div>
         </form>
       </div>
-      <LeaveDialog blocker={blocker} message="بيانات المريض التي أدخلتها لم تُحفظ بعد، وستُفقد عند المغادرة." />
+      <GuardDialog
+        open={dialog.open}
+        work={dialog.work}
+        onStay={dialog.stay}
+        onLeave={dialog.leave}
+        messages={{
+          dirty: 'بيانات المريض التي أدخلتها لم تُحفظ بعد، وستُفقد عند المغادرة.',
+          uncertain: 'قد يكون المريض حُفظ. إن غادرت الآن فلن يمكن التأكد من هذه الصفحة، وقد يتكرر التسجيل إن أُعيد يدوياً. «التحقق وإكمال الحفظ» يحسم الأمر دون تكرار.',
+          pending: 'بيانات المريض قيد الإرسال الآن. انتظر حتى يصل رد الخادم، فالمغادرة في هذه اللحظة تترك الحفظ غير مؤكد.',
+        }}
+      />
     </FormProvider>
   )
 }

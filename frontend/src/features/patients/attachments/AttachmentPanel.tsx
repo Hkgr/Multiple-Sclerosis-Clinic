@@ -5,6 +5,7 @@ import { FilePicker } from '../../../components/attachments/FilePicker'
 import { formatSize } from '../../../components/attachments/fileRules'
 import { toApiError } from '../../../lib/apiError'
 import { localizeServerMessage } from '../../../lib/serverMessages'
+import type { Work } from '../../../lib/useWorkGuard'
 import type { AttachmentLimits } from '../../lookups/api'
 import { attachmentKeys, deleteAttachment, downloadAttachment, fetchAttachments, isUncertain, newAttemptKey, uploadAttachment, type Attachment } from '../api'
 
@@ -25,13 +26,15 @@ type AttachmentPanelProps = {
   initialFile?: File | null
   canManage: boolean
   hint?: string
+  /** حالة العمل لحماية الصفحة: ملف اختير ولم يُرفع، أو رفع جارٍ، أو رفع غير مؤكد */
+  onWorkChange?: (work: Work) => void
 }
 
 /**
  * مرفقات المريض من نوع واحد: رفع مع تقدم، وإعادة محاولة آمنة بالمفتاح نفسه، وتنزيل وحذف.
  * مكوّن عام: يُستخدم لاحقاً لتقارير MRI والتحاليل بتغيير category فقط.
  */
-export function AttachmentPanel({ patientId, category, title, limits, initialFile = null, canManage, hint }: AttachmentPanelProps) {
+export function AttachmentPanel({ patientId, category, title, limits, initialFile = null, canManage, hint, onWorkChange }: AttachmentPanelProps) {
   const queryClient = useQueryClient()
   const [file, setFile] = useState<File | null>(initialFile)
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
@@ -70,6 +73,10 @@ export function AttachmentPanel({ patientId, category, title, limits, initialFil
       } else if (apiError.kind === 'too-large') {
         attempt.current = null
         setStatus({ kind: 'error', message: 'الملف أكبر مما يقبله الخادم. اختر ملفاً أصغر.' })
+      } else if (apiError.kind === 'conflict') {
+        // المحاولة رفعت الملف فعلاً ثم حُذف: لا يُعرض نجاح ولا يُرفع من جديد بالمفتاح نفسه
+        attempt.current = null
+        setStatus({ kind: 'error', message: 'تبيّن أن هذا الملف رُفع في المحاولة السابقة ثم حُذف بعد ذلك، فلم يُرفع من جديد. ارفعه مجدداً إن كان مطلوباً.' })
       } else if (apiError.kind === 'throttled') {
         setStatus({ kind: 'error', message: 'رُفعت ملفات كثيرة خلال وقت قصير. انتظر دقيقة ثم أعد المحاولة.' })
       } else {
@@ -110,6 +117,10 @@ export function AttachmentPanel({ patientId, category, title, limits, initialFil
 
   const uploading = status.kind === 'uploading'
   const attachments = list.data ?? []
+  const work: Work = uploading ? 'pending' : status.kind === 'uncertain' ? 'uncertain' : file ? 'dirty' : 'clean'
+
+  useEffect(() => onWorkChange?.(work), [work, onWorkChange])
+  useEffect(() => () => onWorkChange?.('clean'), [onWorkChange])
 
   return (
     <section aria-labelledby={`attachments-${category}`} className="space-y-4 rounded-2xl bg-white p-5 ring-1 ring-navy-800/[0.07]">
@@ -164,7 +175,8 @@ export function AttachmentPanel({ patientId, category, title, limits, initialFil
             label={attachments.length > 0 ? 'إرفاق ملف آخر' : 'الملف'}
             limits={limits}
             file={file}
-            disabled={uploading}
+            // رفع غير مؤكد مرتبط بملفه ومفتاحه: لا يُستبدل الملف قبل التحقق
+            disabled={uploading || status.kind === 'uncertain'}
             onChange={(picked) => {
               setFile(picked)
               setStatus({ kind: 'idle' })

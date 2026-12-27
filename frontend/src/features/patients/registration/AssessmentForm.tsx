@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { CircleAlert, LoaderCircle, RotateCcw, TriangleAlert } from 'lucide-react'
@@ -6,11 +6,10 @@ import { FormProvider, useForm, useWatch, type FieldPath } from 'react-hook-form
 import { toast } from 'sonner'
 import { CheckboxField, RadioChips, SelectField, TextField, type Option } from '../../../components/form/fields'
 import { focusFirstInvalid } from '../../../components/form/formUtils'
-import { LeaveDialog } from '../../../components/form/LeaveDialog'
 import { toApiError } from '../../../lib/apiError'
 import { clinicToday } from '../../../lib/format'
 import { localizeServerMessage } from '../../../lib/serverMessages'
-import { useLeaveGuard } from '../../../lib/useLeaveGuard'
+import type { Work } from '../../../lib/useWorkGuard'
 import type { Lookups } from '../../lookups/api'
 import { lookupOptions } from '../../lookups/hooks'
 import { assessmentKeys, createAssessment, isUncertain, newAttemptKey, type JsonBody, type SavedPatient } from '../api'
@@ -38,15 +37,22 @@ type Status =
 
 type Attempt = { key: string; payload: JsonBody }
 
-type AssessmentFormProps = { patient: SavedPatient; lookups: Lookups; onSaved: (replayed: boolean) => void; onSkip: () => void }
+type AssessmentFormProps = {
+  patient: SavedPatient
+  lookups: Lookups
+  onSaved: (replayed: boolean) => void
+  /** «لاحقاً»: الصفحة تقرر هل يحتاج الإغلاق تأكيداً، حسب onWorkChange */
+  onSkip: () => void
+  /** حالة العمل لحماية الصفحة: قيم لم تُحفظ، أو إرسال جارٍ، أو حفظ غير مؤكد */
+  onWorkChange: (work: Work) => void
+}
 
-export function AssessmentForm({ patient, lookups, onSaved, onSkip }: AssessmentFormProps) {
+export function AssessmentForm({ patient, lookups, onSaved, onSkip, onWorkChange }: AssessmentFormProps) {
   const queryClient = useQueryClient()
   const formRef = useRef<HTMLFormElement>(null)
   const submitting = useRef(false)
   const attempt = useRef<Attempt | null>(null)
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
-  const [confirmSkip, setConfirmSkip] = useState(false)
   const options = (category: string): Option[] => lookupOptions(lookups, category).map((option) => ({ value: option.code, label: option.label_ar }))
   const doctors: Option[] = lookups.doctors.map((doctor) => ({ value: String(doctor.id), label: doctor.name }))
 
@@ -57,8 +63,13 @@ export function AssessmentForm({ patient, lookups, onSaved, onSkip }: Assessment
   })
   const unable = useWatch({ control: form.control, name: 't25fw_unable' })
   const mutation = useMutation({ mutationFn: (current: Attempt) => createAssessment(patient.id, current.payload, current.key), retry: false })
-  const blocker = useLeaveGuard(form.formState.isDirty && !mutation.isSuccess)
   const uncertain = status.kind === 'uncertain'
+  const pending = mutation.isPending || (status.kind === 'uncertain' && status.checking)
+  const work: Work = pending ? 'pending' : uncertain ? 'uncertain' : form.formState.isDirty && !mutation.isSuccess ? 'dirty' : 'clean'
+
+  useEffect(() => onWorkChange(work), [work, onWorkChange])
+  // عند إغلاق النموذج لا يبقى شيء يحتاج حماية
+  useEffect(() => () => onWorkChange('clean'), [onWorkChange])
 
   function send(current: Attempt) {
     if (submitting.current) return
@@ -90,7 +101,16 @@ export function AssessmentForm({ patient, lookups, onSaved, onSkip }: Assessment
           return
         }
         if (apiError.kind === 'unauthenticated') {
+          // لا يبقى التحقق معلّقاً: الطلب رُفض قبل الحفظ
+          setStatus({ kind: 'idle' })
           toast.error('انتهت الجلسة. المريض مسجّل، لكن التقييم العصبي لم يُحفظ.')
+          return
+        }
+        if (apiError.kind === 'conflict') {
+          setStatus({
+            kind: 'error',
+            message: 'تبيّن أن هذا التقييم حُفظ في المحاولة السابقة ثم حُذف بعد ذلك، فلم يُحفظ من جديد. احفظه مجدداً إن كان مطلوباً.',
+          })
           return
         }
         setStatus({ kind: 'error', message: `المريض مسجّل، وتعذّر حفظ التقييم العصبي. ${apiError.message}` })
@@ -209,15 +229,13 @@ export function AssessmentForm({ patient, lookups, onSaved, onSkip }: Assessment
         </fieldset>
 
         <div className="flex flex-wrap justify-end gap-3 border-t border-navy-800/[0.06] pt-5">
-          {/* إغلاق تقييم فيه قيم يحتاج تأكيداً: لا تُمسح بيانات الطبيب بصمت */}
+          {/* إغلاق تقييم فيه قيم أو حفظ لم يكتمل يمر بتأكيد الصفحة: لا تُمسح بيانات الطبيب بصمت */}
           <button
             type="button"
-            onClick={() => (form.formState.isDirty && !confirmSkip ? setConfirmSkip(true) : onSkip())}
-            className={`inline-flex min-h-11 items-center rounded-xl px-4 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500 ${
-              confirmSkip ? 'text-crimson-600 ring-1 ring-crimson-500/30 hover:bg-crimson-500/5' : 'text-navy-800/80 hover:bg-navy-800/5'
-            }`}
+            onClick={onSkip}
+            className="inline-flex min-h-11 items-center rounded-xl px-4 text-sm font-medium text-navy-800/80 hover:bg-navy-800/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500"
           >
-            {confirmSkip ? 'تأكيد الإغلاق دون حفظ التقييم' : 'لاحقاً'}
+            لاحقاً
           </button>
           <button
             type="submit"
@@ -229,7 +247,6 @@ export function AssessmentForm({ patient, lookups, onSaved, onSkip }: Assessment
           </button>
         </div>
       </form>
-      <LeaveDialog blocker={blocker} message="التقييم العصبي لم يُحفظ بعد. المريض نفسه مسجّل ولن يتأثر." />
     </FormProvider>
   )
 }

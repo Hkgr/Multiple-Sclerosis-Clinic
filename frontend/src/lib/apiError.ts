@@ -6,6 +6,7 @@ export type ApiErrorKind =
   | 'forbidden'
   | 'csrf'
   | 'validation'
+  | 'conflict'
   | 'throttled'
   | 'too-large'
   | 'server'
@@ -19,6 +20,7 @@ const MESSAGES: Record<ApiErrorKind, string> = {
   forbidden: 'المستخدم لا يمتلك الصلاحية المطلوبة.',
   csrf: 'انتهت صلاحية رمز الحماية، يرجى إعادة تحميل الصفحة والمحاولة مجدداً.',
   validation: 'تحقق من البيانات المدخلة ثم حاول مجدداً.',
+  conflict: 'تعارض الطلب مع حالة السجل على الخادم.',
   throttled: 'تم تجاوز عدد محاولات تسجيل الدخول، يرجى المحاولة لاحقاً.',
   'too-large': 'حجم الطلب أكبر مما يقبله الخادم.',
   server: 'حدث خطأ في الخادم، يرجى المحاولة لاحقاً.',
@@ -49,6 +51,8 @@ function kindFromStatus(status: number): ApiErrorKind {
   if (status === 403) return 'forbidden'
   if (status === 419) return 'csrf'
   if (status === 422) return 'validation'
+  // 409 جواب نهائي: مثلاً محاولة حُفظت ثم حُذف سجلها
+  if (status === 409) return 'conflict'
   if (status === 413) return 'too-large'
   if (status === 429) return 'throttled'
   if (status >= 500) return 'server'
