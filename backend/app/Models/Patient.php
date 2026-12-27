@@ -64,6 +64,12 @@ class Patient extends Model
         return $this->hasMany(Diagnosis::class)->latest('id');
     }
 
+    /** 1.4 فحوص التشخيص، والأحدث أولاً */
+    public function diagnosticTests(): HasMany
+    {
+        return $this->hasMany(DiagnosticTest::class)->latest('test_date')->latest('id');
+    }
+
     public function visits(): HasMany
     {
         return $this->hasMany(Visit::class);

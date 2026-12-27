@@ -14,7 +14,7 @@ class PatientResource extends JsonResource
 
     public function toArray(Request $request): array
     {
-        $this->resource->loadMissing(['comorbidities', 'allergies', 'medications', 'history.symptoms', 'diagnoses.findings']);
+        $this->resource->loadMissing(['comorbidities', 'allergies', 'medications', 'history.symptoms', 'diagnoses.findings', 'diagnosticTests']);
 
         return [
             'code' => $this->code,
@@ -30,6 +30,7 @@ class PatientResource extends JsonResource
                 ...$this->rows([$diagnosis])[0],
                 'findings' => $this->rows($diagnosis->findings),
             ]),
+            'diagnostic_tests' => $this->rows($this->diagnosticTests),
         ];
     }
 

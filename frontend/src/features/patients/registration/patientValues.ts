@@ -13,6 +13,32 @@ export type FindingCategory = (typeof FINDING_CATEGORIES)[number]
 /** القوائم التي فيها خيار «أخرى» يحتاج تفصيلاً */
 export const FINDING_OTHER: Partial<Record<FindingCategory, true>> = { dx_evidence: true, dit_evidence: true, exclusion_test: true }
 
+/** 1.4 فحوص التشخيص بترتيب النموذج الورقي، ونتائج كل فحص كما يقبلها الخادم */
+export const DIAGNOSTIC_TESTS = [
+  { type: 'csf_ocb', label: 'OCB', results: ['present', 'absent', 'not_done'] },
+  { type: 'kflc', label: 'KFLC', results: ['not_done'] },
+  { type: 'aqp4_igg', label: 'AQP4-IgG', results: ['negative', 'positive', 'not_done'] },
+  { type: 'mog_igg', label: 'MOG-IgG', results: ['negative', 'positive', 'not_done'] },
+  { type: 'vep', label: 'VEP', results: ['normal', 'abnormal', 'not_done'] },
+  { type: 'oct', label: 'OCT', results: ['not_done'] },
+] as const
+export type DiagnosticTestType = (typeof DIAGNOSTIC_TESTS)[number]['type']
+export type DiagnosticTestValues = {
+  result: string
+  method: string
+  test_date: string
+  kflc_index: string
+  rnfl_right_um: string
+  rnfl_left_um: string
+}
+const NUMERIC_TEST_FIELDS = {
+  kflc_index: { min: 0, max: 99999, integer: false },
+  rnfl_right_um: { min: 1, max: 500, integer: false },
+  rnfl_left_um: { min: 1, max: 500, integer: false },
+} as const
+
+const emptyTest = (): DiagnosticTestValues => ({ result: '', method: '', test_date: '', kflc_index: '', rnfl_right_um: '', rnfl_left_um: '' })
+
 export type DatePrecision = '' | 'day' | 'month' | 'year'
 export type YesNo = '' | 'yes' | 'no'
 
@@ -80,6 +106,7 @@ export type PatientFormValues = {
   diagnosis_notes: string
   findings: Record<FindingCategory, string[]>
   finding_other: Partial<Record<FindingCategory, string>>
+  tests: Record<DiagnosticTestType, DiagnosticTestValues>
 }
 
 export function emptyPatientForm(): PatientFormValues {
@@ -142,6 +169,7 @@ export function emptyPatientForm(): PatientFormValues {
     diagnosis_notes: '',
     findings: { dx_evidence: [], dis_region: [], dit_evidence: [], dx_supportive: [], exclusion_test: [] },
     finding_other: {},
+    tests: { csf_ocb: emptyTest(), kflc: emptyTest(), aqp4_igg: emptyTest(), mog_igg: emptyTest(), vep: emptyTest(), oct: emptyTest() },
   }
 }
 
@@ -164,7 +192,7 @@ const SECTION_FIELDS: Record<Exclude<SectionId, 'core'>, string[]> = {
   diagnosis: [
     'disease_activity', 'date_precision', 'date_day', 'date_month', 'date_year', 'mcdonald_2024_met',
     'diagnostic_pathway', 'dis_met', 'dit_met', 'alternatives_excluded', 'diagnosis_notes', 'findings', 'finding_other',
-    'findings_error',
+    'findings_error', 'tests',
   ],
 }
 
@@ -311,15 +339,6 @@ function validate(values: PatientFormValues): Issue[] {
   for (const code of values.symptom_codes) {
     if (clean(values.symptom_details[code] ?? '').length > 255) add(['symptom_details', code], 'الحد الأقصى 255 محرفاً.')
   }
-  // قيد ck_history_symptom_month في قاعدة البيانات يرفض سجل تاريخ المرض بلا سنة أول عرض (خطأ 500)،
-  // فنطلب السنة هنا بدلاً من إرسال طلب سيفشل حتماً. موثّق كفجوة في الخادم.
-  const historyFilled =
-    [values.first_symptom_month, values.first_attack_severity, values.first_attack_recovery, values.prior_dmt, total, recent].some(
-      (value) => clean(value) !== '',
-    ) || values.symptom_codes.length > 0
-  if (historyFilled && isBlank(values.first_symptom_year)) {
-    add('first_symptom_year', 'أدخل سنة أول عرض: الخادم لا يحفظ تاريخ المرض دونها حالياً.')
-  }
 
   // 1.3 و 1.4
   if (values.date_precision === 'day' && !isBlank(values.date_day)) {
@@ -338,6 +357,25 @@ function validate(values: PatientFormValues): Issue[] {
   text('diagnosis_notes', 5000)
   for (const category of FINDING_CATEGORIES) {
     if (clean(values.finding_other[category] ?? '').length > 255) add(['finding_other', category], 'الحد الأقصى 255 محرفاً.')
+  }
+
+  // فحوص التشخيص: التاريخ أو الطريقة وحدهما لا يكفيان، والفحص الذي لم يُجرَ بلا قيمة
+  for (const { type } of DIAGNOSTIC_TESTS) {
+    const test = values.tests[type]
+    let hasValue = false
+    for (const [field, limits] of Object.entries(NUMERIC_TEST_FIELDS)) {
+      const value = test[field as keyof typeof NUMERIC_TEST_FIELDS]
+      if (isBlank(value)) continue
+      hasValue = true
+      const issue = test.result === 'not_done' ? 'لا تُدخل قيمة لفحص لم يُجرَ.' : rangeIssue(value, limits)
+      if (issue) add(['tests', type, field], issue)
+    }
+    if (!isBlank(test.test_date)) {
+      const issue = pastDateIssue(clean(test.test_date), '1950-01-01')
+      if (issue) add(['tests', type, 'test_date'], issue)
+    }
+    if (test.method && test.result === 'not_done') add(['tests', type, 'method'], 'لا تُدخل طريقة لفحص لم يُجرَ.')
+    if (!test.result && !hasValue && (test.method || !isBlank(test.test_date))) add(['tests', type, 'result'], 'أدخل نتيجة الفحص.')
   }
 
   return issues
@@ -438,6 +476,9 @@ export function toPayload(values: PatientFormValues): JsonBody {
   if (findings.length > 0) diagnosis.findings = findings
   body.diagnosis = diagnosis
 
+  const tests = diagnosticTestRows(values)
+  if (tests.length > 0) body.diagnostic_tests = tests
+
   // تاريخ المرض: لا يُرسل إن كان فارغاً كله
   const history: JsonBody = {}
   putNumber(history, 'first_symptom_year', values.first_symptom_year)
@@ -472,6 +513,21 @@ export function findingRows(values: PatientFormValues): JsonBody[] {
   return rows
 }
 
+/** الفحوص التي أُدخل فيها شيء فقط. الترتيب يُستخدم أيضاً لأخطاء diagnostic_tests.N */
+export function diagnosticTestRows(values: PatientFormValues): JsonBody[] {
+  return DIAGNOSTIC_TESTS.flatMap(({ type }) => {
+    const test = values.tests[type]
+    const row: JsonBody = {}
+    put(row, 'result', test.result)
+    put(row, 'method', test.method)
+    put(row, 'test_date', test.test_date)
+    putNumber(row, 'kflc_index', test.kflc_index)
+    putNumber(row, 'rnfl_right_um', test.rnfl_right_um)
+    putNumber(row, 'rnfl_left_um', test.rnfl_left_um)
+    return Object.keys(row).length > 0 ? [{ test_type: type, ...row }] : []
+  })
+}
+
 /** عدد مناطق DIS المحددة من خمس: قيمة مشتقة للعرض فقط، لا تستنتج استيفاء DIS */
 export const DIS_REGIONS_TOTAL = 5
 
@@ -500,6 +556,11 @@ export function formPathForServerKey(key: string, values: PatientFormValues): st
     if (second === undefined) return 'first_symptom_year'
     if (second === 'symptoms') return 'symptom_codes'
     return HISTORY_FIELDS.has(second) ? second : null
+  }
+  if (root === 'diagnostic_tests') {
+    const row = second === undefined ? undefined : diagnosticTestRows(values)[Number(second)]
+    if (!row) return 'findings_error'
+    return `tests.${String(row.test_type)}.${third && third in emptyTest() ? third : 'result'}`
   }
   if (root === 'comorbidities') return second === undefined ? 'no_comorbidities' : 'comorbidity_codes'
   if (root === 'allergies' || root === 'medications') {
@@ -576,10 +637,19 @@ export const FIELD_LABELS: Record<string, string> = {
   'findings.exclusion_test': 'فحوص الاستبعاد',
 }
 
+const TEST_FIELD_LABELS: Record<string, string> = {
+  method: 'طريقة الفحص',
+  test_date: 'تاريخ الفحص',
+  kflc_index: 'مشعر KFLC',
+  rnfl_right_um: 'سماكة RNFL يمين',
+  rnfl_left_um: 'سماكة RNFL يسار',
+}
+
 export function labelForPath(path: string): string {
   if (FIELD_LABELS[path]) return FIELD_LABELS[path]
   const [root, , field] = path.split('.')
   if (root === 'allergies') return field === 'reaction' ? 'رد الفعل التحسسي' : 'مادة الحساسية'
+  if (root === 'tests') return TEST_FIELD_LABELS[field] ?? 'نتيجة الفحص'
   if (root === 'medications') return field === 'dose' ? 'الجرعة' : 'اسم الدواء'
   return FIELD_LABELS[root] ?? 'الحقل'
 }

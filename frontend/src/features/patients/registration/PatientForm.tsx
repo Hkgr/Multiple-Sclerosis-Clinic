@@ -33,7 +33,7 @@ const SECTIONS: { id: OptionalSection; title: string; description: string }[] = 
   { id: 'personal', title: '1.1 بيانات المريض', description: 'التواصل والسكن والعمل والقياسات وحالة المتابعة والموافقة.' },
   { id: 'lists', title: '1.1 الأمراض المرافقة والحساسية والأدوية', description: '«لم يُسجّل» يبقى مختلفاً عن «لا يوجد».' },
   { id: 'history', title: '1.2 تاريخ المرض', description: 'أول عرض والنوبة الأولى والانتكاسات قبل التسجيل.' },
-  { id: 'diagnosis', title: '1.3 و1.4 تفاصيل التشخيص وأساسه', description: 'نشاط المرض وتاريخ التشخيص وأسس McDonald 2024.' },
+  { id: 'diagnosis', title: '1.3 و1.4 تفاصيل التشخيص وأساسه', description: 'نشاط المرض وتاريخ التشخيص وأسس McDonald 2024 ونتائج الفحوص.' },
 ]
 
 const SECTION_BODY: Record<OptionalSection, typeof PersonalSection> = {
@@ -66,7 +66,7 @@ export function PatientForm({ lookups, onSaved, cancelTo }: PatientFormProps) {
   const { can } = usePermissions()
   const formRef = useRef<HTMLFormElement>(null)
   const submitting = useRef(false)
-  const [open, setOpen] = useState<Record<OptionalSection, boolean>>({ personal: false, lists: false, history: false, diagnosis: false })
+  const [open, setOpen] = useState<Record<OptionalSection, boolean>>({ personal: true, lists: true, history: true, diagnosis: true })
   const [banner, setBanner] = useState<Banner | null>(null)
   const [generalErrors, setGeneralErrors] = useState<string[]>([])
 
@@ -242,7 +242,7 @@ export function PatientForm({ lookups, onSaved, cancelTo }: PatientFormProps) {
         </section>
 
         <div className="space-y-3">
-          <p className="px-1 text-sm text-navy-800/65">أقسام اختيارية: أضف ما يتوفر الآن، وتبقى القيم محفوظة عند طي القسم.</p>
+          <p className="px-1 text-sm text-navy-800/65">بقية حقول سجل العيادة: كلها اختيارية، فأدخل ما يتوفر الآن. يمكن طي أي قسم دون فقدان قيمه.</p>
           {SECTIONS.map(({ id, title, description }) => {
             const Body = SECTION_BODY[id]
             return (

@@ -82,13 +82,15 @@ class PatientController extends Controller
         $data = $request->validated();
 
         $patient = DB::transaction(function () use ($data) {
-            $patient = Patient::create(Arr::except($data, [...self::LISTS, 'diagnosis', 'history']));
+            $patient = Patient::create(Arr::except($data, [...self::LISTS, 'diagnosis', 'history', 'diagnostic_tests']));
             $this->saveLists($patient, $data);
             $this->saveDiagnosis(new Diagnosis(['patient_id' => $patient->id, 'is_current' => true]), $data['diagnosis']);
 
             if (! empty($data['history'])) {
                 $this->saveHistory($patient, $data['history']);
             }
+
+            $patient->diagnosticTests()->createMany($data['diagnostic_tests'] ?? []);
 
             return $patient;
         });

@@ -91,6 +91,77 @@ class PatientTest extends TestCase
         ];
     }
 
+    public function test_history_is_saved_without_the_first_symptom_year(): void
+    {
+        $patient = $this->register(['history' => ['first_attack_severity' => 'mild', 'prior_dmt' => 'no']]);
+        $this->assertSame(['mild', null], [$patient['history']['first_attack_severity'], $patient['history']['first_symptom_year']]);
+    }
+
+    public function test_diagnostic_tests_are_registered_with_the_patient(): void
+    {
+        $patient = $this->register(['diagnostic_tests' => [
+            ['test_type' => 'csf_ocb', 'result' => 'present', 'test_date' => '2025-05-01'],
+            ['test_type' => 'kflc', 'kflc_index' => 8.25],
+            ['test_type' => 'aqp4_igg', 'result' => 'negative', 'method' => 'cba'],
+            ['test_type' => 'mog_igg', 'result' => 'not_done'],
+            ['test_type' => 'vep', 'result' => 'abnormal'],
+            ['test_type' => 'oct', 'rnfl_right_um' => 92, 'rnfl_left_um' => 88.5],
+        ]]);
+
+        $tests = collect($patient['diagnostic_tests'])->keyBy('test_type');
+        $this->assertCount(6, $tests);
+        $this->assertSame(['present', '2025-05-01'], [$tests['csf_ocb']['result'], $tests['csf_ocb']['test_date']]);
+        $this->assertEquals([8.25, 'cba', 92, 88.5], [$tests['kflc']['kflc_index'], $tests['aqp4_igg']['method'], $tests['oct']['rnfl_right_um'], $tests['oct']['rnfl_left_um']]);
+        $this->assertDatabaseHas('audit_logs', ['action' => 'create', 'table_name' => 'diagnostic_tests']);
+    }
+
+    #[DataProvider('invalidTests')]
+    public function test_invalid_diagnostic_test(array $test, string $field): void
+    {
+        $this->postJson('/api/patients', $this->payload(['diagnostic_tests' => [$test]]))->assertJsonValidationErrors("diagnostic_tests.0.$field");
+        $this->assertSame(0, Patient::count());
+
+        $patient = $this->register();
+        $this->postJson("/api/patients/$patient[id]/diagnostic-tests", $test)->assertJsonValidationErrors($field);
+    }
+
+    public static function invalidTests(): array
+    {
+        return [
+            'unknown type' => [['test_type' => 'x', 'result' => 'positive'], 'test_type'],
+            'result of another test' => [['test_type' => 'csf_ocb', 'result' => 'positive'], 'result'],
+            'result for a numeric test' => [['test_type' => 'oct', 'result' => 'normal'], 'result'],
+            'method without antibody' => [['test_type' => 'vep', 'result' => 'normal', 'method' => 'cba'], 'method'],
+            'only a method' => [['test_type' => 'mog_igg', 'method' => 'cba'], 'result'],
+            'value for a test not done' => [['test_type' => 'kflc', 'result' => 'not_done', 'kflc_index' => 5], 'kflc_index'],
+            'empty' => [['test_type' => 'kflc'], 'result'],
+            'future' => [['test_type' => 'vep', 'result' => 'normal', 'test_date' => '2999-01-01'], 'test_date'],
+        ];
+    }
+
+    public function test_repeating_a_positive_test_needs_confirmation(): void
+    {
+        $patient = $this->register(['diagnostic_tests' => [['test_type' => 'csf_ocb', 'result' => 'present'], ['test_type' => 'mog_igg', 'result' => 'negative']]]);
+        $url = "/api/patients/$patient[id]/diagnostic-tests";
+
+        $this->postJson($url, ['test_type' => 'mog_igg', 'result' => 'positive'])->assertCreated();
+        $this->postJson($url, ['test_type' => 'csf_ocb', 'result' => 'absent'])->assertJsonValidationErrors('confirm_repeat');
+        $test = $this->postJson($url, ['test_type' => 'csf_ocb', 'result' => 'absent', 'confirm_repeat' => true])->assertCreated()->json('data');
+        $this->getJson($url)->assertJsonCount(4, 'data');
+
+        $this->putJson("$url/$test[id]", ['result' => 'not_done'] + Arr::except($test, 'id'))->assertOk()->assertJsonPath('data.result', 'not_done');
+        $this->putJson("$url/$test[id]", ['test_type' => 'csf_ocb', 'result' => 'absent'])->assertJsonValidationErrors('test_date');
+        $this->deleteJson("$url/$test[id]")->assertForbidden();
+        $other = $this->register(['national_id' => '2']);
+        $this->getJson("/api/patients/$other[id]/diagnostic-tests/$test[id]")->assertNotFound();
+
+        $this->actingAsRole('nurse');
+        $this->postJson($url, ['test_type' => 'vep', 'result' => 'normal'])->assertForbidden();
+        $this->actingAsRole('admin');
+        $this->deleteJson("$url/$test[id]")->assertNoContent();
+        $this->getJson($url)->assertJsonCount(3, 'data');
+    }
+
     public function test_national_id_is_unique_whatever_the_digits(): void
     {
         $this->register(['national_id' => '123']);

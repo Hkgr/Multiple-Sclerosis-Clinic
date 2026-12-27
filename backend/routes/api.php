@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\AlertController;
 use App\Http\Controllers\Api\AppointmentController;
 use App\Http\Controllers\Api\AssessmentController;
 use App\Http\Controllers\Api\AuthController;
+use App\Http\Controllers\Api\DiagnosticTestController;
 use App\Http\Controllers\Api\InfusionController;
 use App\Http\Controllers\Api\LookupController;
 use App\Http\Controllers\Api\PatientController;
@@ -44,6 +45,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         $sections = [
             'visits' => [VisitController::class, Permission::ManageClinical],
             'assessments' => [AssessmentController::class, Permission::ManageClinical],
+            'diagnostic-tests' => [DiagnosticTestController::class, Permission::ManageClinical],
             'treatments' => [TreatmentController::class, Permission::ManageClinical],
             'infusions' => [InfusionController::class, Permission::ManageCare],
         ];

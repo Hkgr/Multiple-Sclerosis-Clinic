@@ -12,6 +12,8 @@
 | `PUT /patients/{id}/history` | `clinical.manage` | تاريخ المرض (1.2) |
 | `POST /patients/{id}/diagnoses` | `clinical.manage` | تشخيص جديد، والقديم يبقى بـ `is_current: false` |
 | `PUT /patients/{id}/diagnoses/{id}` | `clinical.manage` | تصحيح خطأ إدخال في تشخيص موجود |
+| `GET`, `POST /patients/{id}/diagnostic-tests` | `patients.view`, `clinical.manage` | فحوص التشخيص (1.4) |
+| `PUT /patients/{id}/diagnostic-tests/{id}` | `clinical.manage` | تعديل فحص. الحذف `DELETE` يحتاج `patients.delete` |
 | `DELETE /patients/{id}` | `patients.delete` | حذف قابل للاستعادة |
 | `POST /patients/{id}/restore` | `patients.delete` | استعادة مريض محذوف |
 
@@ -57,6 +59,29 @@
 ```
 
 الإلزامي: `national_id`, `hospital_id`, `registration_date`, `full_name`, `sex`, `diagnosis.diagnosis`. الباقي اختياري. أسماء كل الحقول كما ترجع من `GET /patients/{id}`.
+
+## فحوص التشخيص (1.4)
+
+تُرسل مع التسجيل في `diagnostic_tests` (فحص واحد من كل نوع)، أو لاحقاً على مسارها الخاص:
+
+```json
+"diagnostic_tests": [
+  { "test_type": "csf_ocb", "test_date": "2026-01-05", "result": "present" },
+  { "test_type": "aqp4_igg", "result": "negative", "method": "cba" },
+  { "test_type": "kflc", "kflc_index": 8.2 },
+  { "test_type": "oct", "rnfl_right_um": 92, "rnfl_left_um": 88.5 }
+]
+```
+
+| `test_type` | `result` | حقول خاصة |
+|---|---|---|
+| `csf_ocb` | `present`, `absent`, `not_done` | |
+| `aqp4_igg`, `mog_igg` | `negative`, `positive`, `not_done` | `method` من `antibody_method` |
+| `vep` | `normal`, `abnormal`, `not_done` | |
+| `kflc` | `not_done` فقط | `kflc_index` |
+| `oct` | `not_done` فقط | `rnfl_right_um`, `rnfl_left_um` |
+
+`test_date` و`notes` اختياريان. إعادة فحص كانت نتيجته `present` أو `positive` ترجع 422 على `confirm_repeat`: اعرض الرسالة، وبعد موافقة الطبيب أعد الطلب مع `confirm_repeat: true`.
 
 ## التعديل (`PUT`)
 

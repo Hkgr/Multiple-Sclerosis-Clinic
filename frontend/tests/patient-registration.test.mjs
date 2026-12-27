@@ -249,6 +249,67 @@ test('extended registration: every section, collapsed values kept, partial dates
   }
 })
 
+test('1.4 diagnostic results: every test of the paper register, incomplete rows refused, server errors mapped', async () => {
+  let refuse = true
+  const { context, page, calls, errors } = await pageFor({
+    reducedMotion: 'reduce',
+    api: {
+      user: signedIn(DOCTOR),
+      createPatient: () => {
+        if (!refuse) return { status: 201, json: { data: { id: 503, code: 'MS-0503', full_name: 'x' } } }
+        refuse = false
+        return { status: 422, json: { message: 'x', errors: { 'diagnostic_tests.1.kflc_index': ['رسالة تجريبية من الخادم.'] } } }
+      },
+    },
+  })
+  try {
+    await openNew(page)
+    // الأقسام مفتوحة من البداية، فتظهر كل حقول السجل
+    for (const title of ['1.1 بيانات المريض', 'الأمراض المرافقة والحساسية', '1.2 تاريخ المرض', 'تفاصيل التشخيص وأساسه']) {
+      assert.equal(await section(page, title).getAttribute('aria-expanded'), 'true')
+    }
+    await fillMinimum(page)
+    // تاريخ المرض يُحفظ دون سنة أول عرض
+    await group(page, 'شدة النوبة الأولى').getByRole('radio', { name: 'خفيف' }).check()
+
+    await group(page, 'AQP4-IgG').getByRole('radio', { name: 'سلبي' }).check()
+    await group(page, 'طريقة AQP4-IgG').getByRole('radio', { name: 'CBA' }).check()
+    await group(page, 'طريقة MOG-IgG').getByRole('radio', { name: 'ELISA' }).check()
+    await saveButton(page).click()
+    await page.getByText('أدخل نتيجة الفحص.').waitFor()
+    assert.equal(calls.createPatient, 0)
+
+    await group(page, 'MOG-IgG').getByRole('radio', { name: 'إيجابي' }).check()
+    await group(page, 'OCB في CSF').getByRole('radio', { name: 'موجودة' }).check()
+    await page.getByLabel('تاريخ OCB (اختياري)').fill('2025-05-01')
+    await textbox(page, 'قيمة مشعر KFLC').fill('٨.٢')
+    await group(page, 'VEP').getByRole('radio', { name: 'غير طبيعي' }).check()
+    await textbox(page, 'RNFL يمين').fill('92')
+    await textbox(page, 'RNFL يسار').fill('88.5')
+    await page.screenshot({ path: 'test-results/patient-new-tests-1440.png', fullPage: true })
+    await saveButton(page).click()
+    await page.getByText('رسالة تجريبية من الخادم.').waitFor()
+    assert.equal(await textbox(page, 'قيمة مشعر KFLC').evaluate((el) => document.activeElement === el), true)
+
+    await textbox(page, 'قيمة مشعر KFLC').fill('8.3')
+    await saveButton(page).click()
+    await page.getByRole('heading', { name: 'تم تسجيل المريض' }).waitFor()
+    const body = createBody(calls)[1]
+    assert.deepEqual(body.history, { first_attack_severity: 'mild' })
+    assert.deepEqual(body.diagnostic_tests, [
+      { test_type: 'csf_ocb', result: 'present', test_date: '2025-05-01' },
+      { test_type: 'kflc', kflc_index: 8.3 },
+      { test_type: 'aqp4_igg', result: 'negative', method: 'cba' },
+      { test_type: 'mog_igg', result: 'positive', method: 'elisa' },
+      { test_type: 'vep', result: 'abnormal' },
+      { test_type: 'oct', rnfl_right_um: 92, rnfl_left_um: 88.5 },
+    ])
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
 test('diagnosis switching clears the phenotype; «other» is required only when chosen; male drops reproductive status', async () => {
   const { context, page, calls } = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(DOCTOR) } })
   try {
@@ -297,7 +358,6 @@ test('client validation: allergy conflict and relapse counts open the right sect
     await section(page, 'الأمراض المرافقة والحساسية').click() // طي القسم قبل الحفظ
 
     await expand(page, '1.2 تاريخ المرض')
-    // بلا سنة أول عرض: الخادم يرفض تاريخ المرض حالياً (قيد قاعدة البيانات)
     await textbox(page, 'عدد الانتكاسات الكلي قبل التسجيل').fill('1')
     await textbox(page, 'الانتكاسات في آخر 12 شهراً').fill('2')
     await section(page, '1.2 تاريخ المرض').click()
@@ -305,7 +365,6 @@ test('client validation: allergy conflict and relapse counts open the right sect
     await saveButton(page).click()
     await page.getByText('اخترت «لا توجد حساسية دوائية معروفة» مع حساسية مسجّلة.', { exact: false }).waitFor()
     await page.getByText('انتكاسات آخر 12 شهراً لا يمكن أن تتجاوز العدد الكلي.').waitFor()
-    await page.getByText('أدخل سنة أول عرض: الخادم لا يحفظ تاريخ المرض دونها حالياً.').waitFor()
     assert.equal(await section(page, 'الأمراض المرافقة والحساسية').getAttribute('aria-expanded'), 'true')
     assert.equal(await section(page, '1.2 تاريخ المرض').getAttribute('aria-expanded'), 'true')
     await section(page, 'الأمراض المرافقة والحساسية').getByText('خطأ واحد').waitFor()
@@ -315,7 +374,7 @@ test('client validation: allergy conflict and relapse counts open the right sect
       await page.getByRole('checkbox', { name: 'لا توجد حساسية دوائية معروفة (سُئل المريض)' }).evaluate((el) => document.activeElement === el),
       true,
     )
-    await page.getByText('3 حقول تحتاج مراجعة').waitFor()
+    await page.getByText('2 حقول تحتاج مراجعة').waitFor()
     assert.equal(calls.createPatient, 0)
   } finally {
     await context.close()
