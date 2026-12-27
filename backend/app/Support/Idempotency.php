@@ -1,0 +1,158 @@
+<?php
+
+namespace App\Support;
+
+use App\Http\Resources\AssessmentResource;
+use App\Http\Resources\AttachmentResource;
+use App\Http\Resources\PatientResource;
+use App\Models\Attachment;
+use App\Models\IdempotencyKey;
+use App\Models\NeuroAssessment;
+use App\Models\Patient;
+use Closure;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * طلبات الإنشاء التي قد تُعاد بعد انقطاع الاتصال: المريض والتقييم الأساسي والمرفق.
+ *
+ * المتصفح يرسل Idempotency-Key ثابتاً للمحاولة نفسها. إن وصل الطلب الأول وحُفظ، فإعادته
+ * بالمفتاح نفسه تعيد السجل نفسه (Idempotent-Replayed: true) ولا تُنشئ نسخة ثانية.
+ * المفتاح يُحفظ في معاملة السجل نفسها، فلا يوجد مفتاح بلا سجل ولا سجل بلا مفتاح.
+ */
+class Idempotency
+{
+    public const HEADER = 'Idempotency-Key';
+
+    public const REPLAYED_HEADER = 'Idempotent-Replayed';
+
+    /** النوع => [النموذج، المورد] */
+    private const TYPES = [
+        'patients' => [Patient::class, PatientResource::class],
+        'assessments' => [NeuroAssessment::class, AssessmentResource::class],
+        'attachments' => [Attachment::class, AttachmentResource::class],
+    ];
+
+    private const ATTRIBUTE = 'idempotency';
+
+    /** من الـ middleware قبل التحقق من البيانات: طلب أُنجز سابقاً يُعاد جوابه كما هو. */
+    public static function replay(Request $request, string $type): ?JsonResponse
+    {
+        $key = $request->header(self::HEADER);
+
+        if ($key === null || $request->user() === null) {
+            return null;
+        }
+
+        if (! preg_match('/^[A-Za-z0-9_-]{16,100}$/', $key)) {
+            throw ValidationException::withMessages(['idempotency_key' => __('validation.idempotency_key')]);
+        }
+
+        $context = [
+            'type' => $type,
+            'scope' => self::scope($request, $type),
+            'key' => $key,
+            'hash' => self::hash($request),
+        ];
+        $request->attributes->set(self::ATTRIBUTE, $context);
+
+        $done = self::find($request, $context);
+
+        return $done ? self::respond($type, $done, replayed: true) : null;
+    }
+
+    /**
+     * ينشئ السجل في معاملة واحدة مع مفتاحه.
+     * طلبان متزامنان بالمفتاح نفسه: الثاني ينتظر قفل المفتاح، ثم يأخذ سجل الأول.
+     *
+     * @param  Closure(): Model  $create
+     */
+    public static function create(Request $request, string $type, Closure $create): JsonResponse
+    {
+        $context = $request->attributes->get(self::ATTRIBUTE);
+
+        if ($context === null) {
+            return self::respond($type, DB::transaction($create)->getKey());
+        }
+
+        try {
+            $model = DB::transaction(function () use ($request, $context, $create) {
+                $row = IdempotencyKey::create([
+                    'user_id' => $request->user()->id,
+                    'scope' => $context['scope'],
+                    'idempotency_key' => $context['key'],
+                    'request_hash' => $context['hash'],
+                    'resource_type' => $context['type'],
+                ]);
+                $model = $create();
+                $row->update(['resource_id' => $model->getKey()]);
+
+                return $model;
+            });
+        } catch (UniqueConstraintViolationException $exception) {
+            $done = str_contains($exception->getMessage(), 'uq_idempotency_key') ? self::find($request, $context) : null;
+
+            if ($done === null) {
+                throw $exception;
+            }
+
+            return self::respond($type, $done, replayed: true);
+        }
+
+        return self::respond($type, $model->getKey());
+    }
+
+    private static function find(Request $request, array $context): ?int
+    {
+        $row = IdempotencyKey::where([
+            'user_id' => $request->user()->id,
+            'scope' => $context['scope'],
+            'idempotency_key' => $context['key'],
+        ])->first();
+
+        if ($row === null) {
+            return null;
+        }
+
+        // المفتاح نفسه لبيانات مختلفة: خطأ في الواجهة، ولا يُعاد سجل لا يطابق ما أُرسل
+        if (! hash_equals($row->request_hash, $context['hash'])) {
+            throw ValidationException::withMessages(['idempotency_key' => __('validation.idempotency_mismatch')]);
+        }
+
+        return $row->resource_id;
+    }
+
+    private static function respond(string $type, int $id, bool $replayed = false): JsonResponse
+    {
+        [$model, $resource] = self::TYPES[$type];
+        $record = $model::withTrashed()->findOrFail($id);
+        $response = (new $resource($record))->response()->setStatusCode(201);
+
+        return $replayed ? $response->header(self::REPLAYED_HEADER, 'true') : $response;
+    }
+
+    /** المريض جزء من النطاق: المفتاح نفسه لمريضين مختلفين طلبان مختلفان */
+    private static function scope(Request $request, string $type): string
+    {
+        $patient = $request->route('patient');
+
+        return $patient ? $type.':'.($patient instanceof Model ? $patient->getKey() : $patient) : $type;
+    }
+
+    /** بصمة المحتوى: الحقول مرتبة، والملف بمحتواه لا باسمه المؤقت */
+    private static function hash(Request $request): string
+    {
+        $files = $request->allFiles();
+        $fields = Arr::sortRecursive($request->except(array_keys($files)));
+        $fileHashes = collect(Arr::dot($files))
+            ->map(fn ($file) => hash_file('sha256', $file->getRealPath()).':'.$file->getClientOriginalName())
+            ->sortKeys()->all();
+
+        return hash('sha256', json_encode([$fields, $fileHashes], JSON_UNESCAPED_UNICODE));
+    }
+}

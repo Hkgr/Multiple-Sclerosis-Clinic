@@ -178,14 +178,24 @@ class AlertService
         }
     }
 
-    /** من لا MRI له إطلاقاً تُحسب مدته من تاريخ التسجيل. */
+    /**
+     * من لا MRI له إطلاقاً تُحسب مدته من تاريخ التسجيل. إن عُرف بالشهر أو السنة فقط،
+     * تُحسب من آخر يوم فيهما: الرسالة تقول «أكثر من N شهراً»، فيجب أن يكون ذلك مؤكداً.
+     */
     private function overdueMri(callable $patients, CarbonInterface $today): iterable
     {
         $months = config('alerts.mri_months');
+        $registered = <<<'SQL'
+            CASE p.registration_date_precision
+              WHEN 'year' THEN DATE_ADD(MAKEDATE(YEAR(p.registration_date), 1), INTERVAL 1 YEAR) - INTERVAL 1 DAY
+              WHEN 'month' THEN LAST_DAY(p.registration_date)
+              ELSE p.registration_date
+            END
+            SQL;
         $rows = $patients()
             ->leftJoin('mri_scans as s', fn ($j) => $j->on('s.patient_id', 'p.id')->whereNull('s.deleted_at'))
-            ->groupBy('p.id', 'p.registration_date')
-            ->havingRaw('COALESCE(MAX(s.scan_date), p.registration_date) < ?', [$today->copy()->subMonthsNoOverflow($months)->toDateString()])
+            ->groupBy('p.id', 'p.registration_date', 'p.registration_date_precision')
+            ->havingRaw("COALESCE(MAX(s.scan_date), $registered) < ?", [$today->copy()->subMonthsNoOverflow($months)->toDateString()])
             ->get(['p.id', DB::raw('MAX(s.scan_date) as last_scan')]);
 
         foreach ($rows as $row) {

@@ -74,10 +74,16 @@ const ROUTES = {
   'POST /api/patients': 'createPatient',
   'GET /api/patients/:id/assessments': 'assessments',
   'POST /api/patients/:id/assessments': 'createAssessment',
+  'GET /api/patients/:id/attachments': 'attachments',
+  'POST /api/patients/:id/attachments': 'uploadAttachment',
+  'GET /api/patients/:id/attachments/:file/file': 'downloadAttachment',
+  'DELETE /api/patients/:id/attachments/:file': 'deleteAttachment',
 }
 
 function routeName(method, pathname) {
-  const path = pathname.replace(/^\/api\/patients\/\d+\//, '/api/patients/:id/')
+  const path = pathname
+    .replace(/^\/api\/patients\/\d+\//, '/api/patients/:id/')
+    .replace(/^(\/api\/patients\/:id\/attachments\/)\d+/, '$1:file')
   return ROUTES[`${method} ${path}`]
 }
 
@@ -118,13 +124,20 @@ export async function pageFor({ api = {}, ...options } = {}) {
     patients: () => ({ status: 200, json: fixtures.patients }),
     createPatient: (route) => {
       const body = route.request().postDataJSON()
-      return { status: 201, json: { data: { id: 501, code: 'MS-0501', full_name: body.full_name, national_id: body.national_id, diagnoses: [] } } }
+      return {
+        status: 201,
+        json: { data: { id: 501, code: 'MS-0501', full_name: body.full_name, national_id: body.national_id, research_consent: body.research_consent ?? null, diagnoses: [] } },
+      }
     },
     assessments: () => ({ status: 200, json: { data: [] } }),
     createAssessment: (route) => {
       const body = route.request().postDataJSON()
       return { status: 201, json: { data: { id: 9, context: body.context, assessment_date: body.assessment_date } } }
     },
+    attachments: () => ({ status: 200, json: { data: [] } }),
+    uploadAttachment: (route) => ({ status: 201, json: { data: attachment(31, route.request().postDataBuffer()) } }),
+    downloadAttachment: () => ({ status: 200, body: '%PDF-1.4 synthetic', headers: { 'content-type': 'application/pdf' } }),
+    deleteAttachment: () => ({ status: 204 }),
     ...api,
   }
 
@@ -139,10 +152,25 @@ export async function pageFor({ api = {}, ...options } = {}) {
     calls.requests.push({ name, url, method: route.request().method(), headers: route.request().headers(), body: route.request().postData(), json: safeJson(route.request()) })
     const result = await handlers[name](route, calls[name])
     if (result === 'abort') return route.abort('failed')
-    const { status, json, headers = {} } = result
-    return route.fulfill({ status, headers, ...(json === undefined ? { body: '' } : { json }) })
+    const { status, json, body = '', headers = {} } = result
+    return route.fulfill({ status, headers, ...(json === undefined ? { body } : { json }) })
   })
   return { context, page, calls, errors }
+}
+
+/** مرفق اصطناعي كما يعيده الخادم (دون مسار الملف) */
+export function attachment(id, multipart, overrides = {}) {
+  const name = multipart ? (/filename="([^"]+)"/.exec(multipart.toString('latin1'))?.[1] ?? 'file.pdf') : 'consent.pdf'
+  return {
+    id,
+    category: 'research_consent',
+    original_name: Buffer.from(name, 'latin1').toString('utf8'),
+    mime_type: 'application/pdf',
+    size_bytes: 2048,
+    created_at: '2026-12-28T10:00:00+03:00',
+    created_by: { id: 7, name: 'مستخدم الاختبار' },
+    ...overrides,
+  }
 }
 
 function safeJson(request) {

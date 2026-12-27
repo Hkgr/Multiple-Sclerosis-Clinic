@@ -1,23 +1,38 @@
-// اختبارات تسجيل مريض جديد (3B) والتقييم العصبي الأساسي.
+// اختبارات تسجيل مريض جديد (3B): النموذج بأقسامه الثمانية، والحفظ بمفتاح المحاولة، والموافقة والمرفقات، والتقييم الأساسي.
 // تتطلب خادم Vite محلياً: npm run dev ، ثم: npm run test:ui
 // كل البيانات اصطناعية، وطلبات /api مُحاكاة داخل المتصفح.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { base, fixtures, getBrowser, pageFor, signedIn } from './helpers.mjs'
+import { attachment, base, fixtures, getBrowser, pageFor, signedIn } from './helpers.mjs'
 
 const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Damascus', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
 const thisYear = Number(today.slice(0, 4))
 
 const DOCTOR = ['patients.view', 'patients.manage', 'clinical.manage', 'care.manage', 'alerts.handle', 'reports.view', 'data.export']
 const NURSE = ['patients.view', 'care.manage']
+const KEY_PATTERN = /^[A-Za-z0-9_-]{16,100}$/
 
 const textbox = (page, name) => page.getByRole('textbox', { name, exact: true })
 const combo = (page, name) => page.getByRole('combobox', { name, exact: true })
 const group = (page, name) => page.getByRole('radiogroup', { name, exact: true })
 const checks = (page, name) => page.getByRole('group', { name, exact: true })
-const section = (page, title) => page.getByRole('button', { name: new RegExp(title) })
+const registration = (page) => page.getByRole('form', { name: 'تسجيل مريض جديد' })
+const section = (page, title) => registration(page).getByRole('button', { name: new RegExp(title) })
+const registrationDay = (page) => page.getByLabel(/^تاريخ التسجيل/).and(page.locator('input[type="date"]'))
 const saveButton = (page) => page.getByRole('button', { name: 'حفظ المريض', exact: true })
-const createBody = (calls) => calls.requests.filter((r) => r.name === 'createPatient').map((r) => r.json)
+const requestsOf = (calls, name) => calls.requests.filter((r) => r.name === name)
+const createBody = (calls) => requestsOf(calls, 'createPatient').map((r) => r.json)
+const focused = (locator) => locator.evaluate((el) => document.activeElement === el)
+const pdf = (name = 'consent.pdf') => ({ name, mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n% synthetic consent\n') })
+
+const SECTION_TITLES = [
+  'المعلومات الشخصية والاجتماعية',
+  'السوابق المرضية والحساسية والأدوية',
+  'تاريخ المرض',
+  'التشخيص ونمط المرض',
+  'أساس التشخيص والفحوص التشخيصية',
+  'الموافقة البحثية والمرفقات',
+]
 
 async function openNew(page) {
   // Laravel يضع XSRF-TOKEN مع كل رد لجلسة قائمة؛ هنا الجلسة مُحاكاة دون تسجيل دخول
@@ -93,7 +108,39 @@ test('entry point, permissions and the direct route', async () => {
   }
 })
 
-test('minimum registration: one POST, exact payload, Arabic digits, no national ID on success', async () => {
+test('layout: eight numbered sections, all open, required vs optional marked, navigation moves focus', async () => {
+  const { context, page, errors } = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(DOCTOR) } })
+  try {
+    await openNew(page)
+    const nav = page.getByRole('navigation', { name: 'أقسام النموذج' })
+    const items = await nav.getByRole('link').allInnerTexts()
+    assert.equal(items.length, 8)
+    assert.match(items[0], /01\s*البيانات الأساسية/)
+    assert.match(items[7], /08\s*التقييم العصبي الأساسي/)
+
+    // 01 مفتوح دائماً ومعلّم إلزامياً، والبقية مفتوحة من البداية وقابلة للطي
+    const core = page.locator('#section-core')
+    await core.getByText('إلزامي', { exact: true }).waitFor()
+    assert.equal(await core.getByRole('button', { name: /البيانات الأساسية/ }).count(), 0)
+    for (const title of SECTION_TITLES) {
+      assert.equal(await section(page, title).getAttribute('aria-expanded'), 'true', title)
+      await section(page, title).getByText('اختياري', { exact: true }).waitFor()
+    }
+
+    // الانتقال من القائمة يفتح القسم المطوي وينقل التركيز إلى عنوانه
+    await section(page, 'تاريخ المرض').click()
+    assert.equal(await section(page, 'تاريخ المرض').getAttribute('aria-expanded'), 'false')
+    await nav.getByRole('link', { name: /تاريخ المرض/ }).click()
+    assert.equal(await section(page, 'تاريخ المرض').getAttribute('aria-expanded'), 'true')
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'section-history-heading')
+    await page.locator('#section-assessment').getByText('يُضاف بعد حفظ المريض، وهو اختياري.').waitFor()
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('minimum registration: one POST with an attempt key, exact payload, Arabic digits, no national ID on success', async () => {
   let release
   const pending = new Promise((resolve) => {
     release = resolve
@@ -104,20 +151,23 @@ test('minimum registration: one POST, exact payload, Arabic digits, no national 
       user: signedIn(DOCTOR),
       createPatient: async (route) => {
         await pending
-        return { status: 201, json: { data: { id: 501, code: 'MS-0501', full_name: route.request().postDataJSON().full_name, diagnoses: [] } } }
+        return { status: 201, json: { data: { id: 501, code: 'MS-0501', full_name: route.request().postDataJSON().full_name, research_consent: null, diagnoses: [] } } }
       },
     },
   })
   try {
     await openNew(page)
-    assert.equal(await page.getByLabel('تاريخ التسجيل').inputValue(), today)
+    assert.equal(await registrationDay(page).inputValue(), today)
+    assert.equal(await group(page, 'تاريخ التسجيل: ما المعروف منه؟').getByRole('radio', { name: 'اليوم معروف' }).isChecked(), true)
     assert.equal(await textbox(page, 'الرقم الوطني').evaluate((el) => getComputedStyle(el).direction), 'ltr')
     await fillMinimum(page)
     await saveButton(page).click()
     const saving = page.getByRole('button', { name: 'جارٍ الحفظ…' })
     await saving.waitFor()
     assert.equal(await saving.isDisabled(), true)
-    await textbox(page, 'الاسم الكامل').press('Enter')
+    // القيم مقفلة أثناء الحفظ، والنقر المتكرر لا يرسل طلباً ثانياً
+    assert.equal(await textbox(page, 'الاسم الكامل').isDisabled(), true)
+    await saving.click({ force: true })
     await saving.click({ force: true })
     release()
 
@@ -129,71 +179,91 @@ test('minimum registration: one POST, exact payload, Arabic digits, no national 
       sex: 'female',
       hospital_id: 1,
       registration_date: today,
+      registration_date_precision: 'day',
       diagnosis: { diagnosis: 'ms' },
     })
-    const request = calls.requests.find((r) => r.name === 'createPatient')
+    const request = requestsOf(calls, 'createPatient')[0]
     assert.equal(request.url.pathname, '/api/patients')
+    assert.equal(request.url.search, '')
     assert.equal(request.headers['x-xsrf-token'], 'test-xsrf')
+    assert.match(request.headers['idempotency-key'], KEY_PATTERN)
 
     const panel = page.locator('main')
     await panel.getByText('MS-0501').waitFor()
     assert.doesNotMatch(await panel.innerText(), /0000123456|٠٠٠٠١٢٣٤٥٦/)
+    assert.equal(page.url(), `${base}/patients/new`)
     await page.getByRole('button', { name: 'إضافة التقييم العصبي الأساسي' }).waitFor()
+    await page.getByRole('button', { name: 'تسجيل مريض آخر' }).waitFor()
     await page.getByRole('link', { name: 'العودة إلى المرضى' }).waitFor()
+    // الموافقة لم تُسجّل: لا زر إرفاق، ولا أزرار لا تعمل
+    assert.equal(await page.getByRole('button', { name: 'إرفاق الموافقة البحثية' }).count(), 0)
     assert.equal(await page.getByRole('link', { name: /فتح الملف/ }).count(), 0)
+    assert.equal(calls.uploadAttachment + calls.attachments, 0)
 
     const stored = await page.evaluate(() =>
       [localStorage, sessionStorage].flatMap((store) => Object.keys(store).filter((key) => !key.startsWith('devframes-'))),
     )
     assert.deepEqual(stored, [])
     assert.deepEqual(errors, [])
+
+    // «تسجيل مريض آخر» يفتح نموذجاً فارغاً بمحاولة جديدة
+    await page.getByRole('button', { name: 'تسجيل مريض آخر' }).click()
+    assert.equal(await textbox(page, 'الرقم الوطني').inputValue(), '')
   } finally {
     await context.close()
   }
 })
 
-test('extended registration: every section, collapsed values kept, partial dates, zeros and findings', async () => {
+test('extended registration: sections 02–06, collapsed values kept, partial dates, zeros, lists and findings', async () => {
   const { context, page, calls, errors } = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(DOCTOR) } })
   try {
     await openNew(page)
     await fillMinimum(page, { nationalId: '0001234' })
-    await group(page, 'نمط التصلب المتعدد (Lublin)').getByRole('radio', { name: /RRMS/ }).check()
+    // تاريخ التسجيل بالشهر فقط (جواب المشفى)
+    await group(page, 'تاريخ التسجيل: ما المعروف منه؟').getByRole('radio', { name: 'الشهر فقط' }).check()
+    await textbox(page, 'سنة التسجيل').fill('٢٠٢٤')
+    await combo(page, 'شهر التسجيل').selectOption('3')
 
-    await expand(page, '1.1 بيانات المريض')
     await textbox(page, 'رقم الهاتف').fill('٠٩٣٣١٢٣٤٥٦')
+    await textbox(page, 'هاتف قريب للتواصل').fill('۰۹۴۴۱۱۱۲۲۲')
+    await combo(page, 'المحافظة').selectOption({ index: 1 })
+    await group(page, 'مدينة أو ريف').getByRole('radio', { name: 'ريف' }).check()
     await textbox(page, 'سنة الميلاد').fill('1990')
     await combo(page, 'شهر الميلاد (اختياري مع السنة)').selectOption('4')
     await group(page, 'التدخين').getByRole('radio', { name: 'سابق' }).check()
     await textbox(page, 'علب-سنة (Pack-years)').fill('0')
     await textbox(page, 'الطول').fill('165.5')
+    await group(page, 'قصة عائلية للتصلب المتعدد').getByRole('radio', { name: 'غير معروف' }).check()
     await group(page, 'الحالة الإنجابية الحالية').getByRole('radio', { name: 'تخطيط للحمل' }).check()
-    await group(page, 'موافقة المريض على استخدام بياناته في البحث العلمي').getByRole('radio', { name: 'لا' }).check()
+    await combo(page, 'حالة المتابعة').selectOption('active')
     // طي القسم لا يمسح القيم
-    await section(page, '1.1 بيانات المريض').click()
-    await expand(page, '1.1 بيانات المريض')
+    await section(page, 'المعلومات الشخصية والاجتماعية').click()
+    await expand(page, 'المعلومات الشخصية والاجتماعية')
     assert.equal(await textbox(page, 'رقم الهاتف').inputValue(), '٠٩٣٣١٢٣٤٥٦')
 
-    await expand(page, 'الأمراض المرافقة والحساسية')
     await checks(page, 'الأمراض المرافقة الموجودة').getByRole('checkbox', { name: 'سكري' }).check()
     await textbox(page, 'تفاصيل: سكري').fill('نوع 2')
     await page.getByRole('button', { name: 'إضافة حساسية' }).click()
     await textbox(page, 'مادة الحساسية').fill('Penicillin')
+    await textbox(page, 'رد الفعل').fill('طفح جلدي')
     await page.getByRole('button', { name: 'إضافة دواء' }).click()
     await textbox(page, 'اسم الدواء').fill('Metformin')
+    await textbox(page, 'الجرعة').fill('500 mg')
     await page.getByRole('checkbox', { name: 'يتناوله حالياً' }).uncheck()
 
-    await expand(page, '1.2 تاريخ المرض')
-    await textbox(page, 'سنة أول عرض').fill('2019')
+    // 04: الصفر قيمة، وأكثر من عرض أول، ودون اشتراط السنة
     await textbox(page, 'عدد الانتكاسات الكلي قبل التسجيل').fill('3')
     await textbox(page, 'الانتكاسات في آخر 12 شهراً').fill('0')
-    await checks(page, 'نوع العرض الأول (يمكن اختيار أكثر من نوع)').getByRole('checkbox', { name: 'بصري' }).check()
-    await checks(page, 'نوع العرض الأول (يمكن اختيار أكثر من نوع)').getByRole('checkbox', { name: 'حسي' }).check()
+    await group(page, 'علاج DMT قبل التسجيل').getByRole('radio', { name: 'لا' }).check()
+    const symptoms = checks(page, 'نوع العرض الأول (يمكن اختيار أكثر من نوع)')
+    await symptoms.getByRole('checkbox', { name: 'بصري' }).check()
+    await symptoms.getByRole('checkbox', { name: 'حسي' }).check()
     await textbox(page, 'تفاصيل: بصري').fill('التهاب عصب بصري')
 
-    await expand(page, 'تفاصيل التشخيص وأساسه')
-    await group(page, 'تاريخ التشخيص: ما المعروف منه؟').getByRole('radio', { name: 'الشهر فقط' }).check()
+    await group(page, 'نمط التصلب المتعدد (Lublin)').getByRole('radio', { name: /RRMS/ }).check()
+    await group(page, 'تاريخ التشخيص: ما المعروف منه؟').getByRole('radio', { name: 'السنة فقط' }).check()
     await textbox(page, 'سنة التشخيص').fill('2021')
-    await combo(page, 'شهر التشخيص').selectOption('5')
+
     await group(page, 'الانتشار في المكان (DIS)').getByRole('radio', { name: 'نعم' }).check()
     const regions = checks(page, 'المناطق النموذجية المصابة')
     await regions.getByRole('checkbox', { name: 'العصب البصري' }).check()
@@ -203,27 +273,35 @@ test('extended registration: every section, collapsed values kept, partial dates
     await checks(page, 'الأدلة المتوفرة').getByRole('checkbox', { name: 'أخرى' }).check()
     await page.getByRole('group', { name: 'الأدلة المتوفرة' }).getByRole('textbox', { name: 'حدّد «أخرى»' }).fill('فحص سريري إضافي')
     await checks(page, 'فحوص الاستبعاد المُجراة').getByRole('checkbox', { name: 'B12' }).check()
+    await group(page, 'موافقة المريض على استخدام بياناته في البحث العلمي').getByRole('radio', { name: 'لا' }).check()
     await page.screenshot({ path: 'test-results/patient-new-extended-1440.png', fullPage: true })
 
     await saveButton(page).click()
     await page.getByRole('heading', { name: 'تم تسجيل المريض' }).waitFor()
     assert.equal(calls.createPatient, 1)
     const body = createBody(calls)[0]
+    assert.equal(body.national_id, '0001234')
+    assert.equal(body.registration_date, '2024-03-01')
+    assert.equal(body.registration_date_precision, 'month')
     assert.equal(body.phone, '0933123456')
+    assert.equal(body.relative_phone, '0944111222')
+    assert.equal(body.area_type, 'countryside')
     assert.equal(body.birth_year, 1990)
     assert.equal(body.birth_month, 4)
     assert.equal(body.pack_years, 0)
     assert.equal(body.height_cm, 165.5)
+    assert.equal(body.family_history_ms, 'unknown')
     assert.equal(body.reproductive_status, 'planning')
+    assert.equal(body.follow_up_status, 'active')
     assert.equal(body.research_consent, false)
-    assert.equal('follow_up_status' in body, false)
+    assert.equal('consent_date' in body, false)
     assert.equal('no_comorbidities' in body, false)
     assert.equal('no_known_allergies' in body, false)
     assert.deepEqual(body.comorbidities, [{ comorbidity: 'diabetes', details: 'نوع 2' }])
-    assert.deepEqual(body.allergies, [{ allergen: 'Penicillin' }])
-    assert.deepEqual(body.medications, [{ drug_name: 'Metformin', is_current: false }])
+    assert.deepEqual(body.allergies, [{ allergen: 'Penicillin', reaction: 'طفح جلدي' }])
+    assert.deepEqual(body.medications, [{ drug_name: 'Metformin', dose: '500 mg', is_current: false }])
     assert.deepEqual(body.history, {
-      first_symptom_year: 2019,
+      prior_dmt: 'no',
       relapses_before_registration: 3,
       relapses_12m_before_registration: 0,
       symptoms: [{ neuro_system: 'visual', details: 'التهاب عصب بصري' }, { neuro_system: 'sensory' }],
@@ -231,8 +309,8 @@ test('extended registration: every section, collapsed values kept, partial dates
     assert.deepEqual(body.diagnosis, {
       diagnosis: 'ms',
       phenotype: 'rrms',
-      diagnosis_date: '2021-05-01',
-      diagnosis_date_precision: 'month',
+      diagnosis_date: '2021-01-01',
+      diagnosis_date_precision: 'year',
       dis_met: true,
       findings: [
         { category: 'dx_evidence', code: 'mri' },
@@ -249,7 +327,7 @@ test('extended registration: every section, collapsed values kept, partial dates
   }
 })
 
-test('1.4 diagnostic results: every test of the paper register, incomplete rows refused, server errors mapped', async () => {
+test('06 diagnostic tests: all six, «not done» hides values, no-repeat rule shown, incomplete rows refused, server errors mapped', async () => {
   let refuse = true
   const { context, page, calls, errors } = await pageFor({
     reducedMotion: 'reduce',
@@ -262,46 +340,55 @@ test('1.4 diagnostic results: every test of the paper register, incomplete rows 
       },
     },
   })
+  const card = (name) => page.getByRole('group', { name, exact: true })
   try {
     await openNew(page)
-    // الأقسام مفتوحة من البداية، فتظهر كل حقول السجل
-    for (const title of ['1.1 بيانات المريض', 'الأمراض المرافقة والحساسية', '1.2 تاريخ المرض', 'تفاصيل التشخيص وأساسه']) {
-      assert.equal(await section(page, title).getAttribute('aria-expanded'), 'true')
-    }
     await fillMinimum(page)
     // تاريخ المرض يُحفظ دون سنة أول عرض
     await group(page, 'شدة النوبة الأولى').getByRole('radio', { name: 'خفيف' }).check()
 
-    await group(page, 'AQP4-IgG').getByRole('radio', { name: 'سلبي' }).check()
-    await group(page, 'طريقة AQP4-IgG').getByRole('radio', { name: 'CBA' }).check()
-    await group(page, 'طريقة MOG-IgG').getByRole('radio', { name: 'ELISA' }).check()
+    // القاعدة من الخادم: لا يُعاد الفحص الإيجابي
+    await card('OCB في CSF').getByText('لا يُعاد إذا كانت النتيجة: موجودة.').waitFor()
+    await card('AQP4-IgG').getByText('لا يُعاد إذا كانت النتيجة: إيجابي.').waitFor()
+    assert.equal(await card('مشعر KFLC').getByText(/لا يُعاد/).count(), 0)
+
+    // الطريقة والتاريخ وحدهما لا يكفيان
+    await card('AQP4-IgG').getByRole('radiogroup', { name: 'النتيجة' }).getByRole('radio', { name: 'سلبي' }).check()
+    await card('AQP4-IgG').getByRole('radiogroup', { name: 'الطريقة' }).getByRole('radio', { name: 'CBA' }).check()
+    await card('MOG-IgG').getByRole('radiogroup', { name: 'الطريقة' }).getByRole('radio', { name: 'ELISA' }).check()
     await saveButton(page).click()
-    await page.getByText('أدخل نتيجة الفحص.').waitFor()
+    await page.getByText('أدخل نتيجة الفحص، أو امسح التاريخ والملاحظات.').waitFor()
     assert.equal(calls.createPatient, 0)
 
-    await group(page, 'MOG-IgG').getByRole('radio', { name: 'إيجابي' }).check()
-    await group(page, 'OCB في CSF').getByRole('radio', { name: 'موجودة' }).check()
-    await page.getByLabel('تاريخ OCB (اختياري)').fill('2025-05-01')
+    await card('MOG-IgG').getByRole('radiogroup', { name: 'النتيجة' }).getByRole('radio', { name: 'إيجابي' }).check()
+    await card('OCB في CSF').getByRole('radiogroup', { name: 'النتيجة' }).getByRole('radio', { name: 'موجودة' }).check()
+    await card('OCB في CSF').getByLabel('تاريخ الفحص').fill('2025-05-01')
     await textbox(page, 'قيمة مشعر KFLC').fill('٨.٢')
-    await group(page, 'VEP').getByRole('radio', { name: 'غير طبيعي' }).check()
+    // VEP لم يُجرَ: يختفي التاريخ، وتبقى الملاحظات
+    await card('VEP').getByLabel('تاريخ الفحص').fill('2025-06-01')
+    await card('VEP').getByRole('radiogroup', { name: 'النتيجة' }).getByRole('radio', { name: 'لم يُجرَ / غير متوفر' }).check()
+    assert.equal(await card('VEP').getByLabel('تاريخ الفحص').count(), 0)
+    await card('VEP').getByRole('textbox', { name: 'ملاحظات الفحص' }).fill('الجهاز معطل')
     await textbox(page, 'RNFL يمين').fill('92')
     await textbox(page, 'RNFL يسار').fill('88.5')
     await page.screenshot({ path: 'test-results/patient-new-tests-1440.png', fullPage: true })
     await saveButton(page).click()
     await page.getByText('رسالة تجريبية من الخادم.').waitFor()
-    assert.equal(await textbox(page, 'قيمة مشعر KFLC').evaluate((el) => document.activeElement === el), true)
+    assert.equal(await focused(textbox(page, 'قيمة مشعر KFLC')), true)
 
     await textbox(page, 'قيمة مشعر KFLC').fill('8.3')
     await saveButton(page).click()
     await page.getByRole('heading', { name: 'تم تسجيل المريض' }).waitFor()
-    const body = createBody(calls)[1]
-    assert.deepEqual(body.history, { first_attack_severity: 'mild' })
-    assert.deepEqual(body.diagnostic_tests, [
+    const [first, second] = requestsOf(calls, 'createPatient')
+    // الجواب 422 نهائي: الحفظ التالي محاولة جديدة بمفتاح جديد
+    assert.notEqual(first.headers['idempotency-key'], second.headers['idempotency-key'])
+    assert.deepEqual(second.json.history, { first_attack_severity: 'mild' })
+    assert.deepEqual(second.json.diagnostic_tests, [
       { test_type: 'csf_ocb', result: 'present', test_date: '2025-05-01' },
       { test_type: 'kflc', kflc_index: 8.3 },
       { test_type: 'aqp4_igg', result: 'negative', method: 'cba' },
       { test_type: 'mog_igg', result: 'positive', method: 'elisa' },
-      { test_type: 'vep', result: 'abnormal' },
+      { test_type: 'vep', result: 'not_done', notes: 'الجهاز معطل' },
       { test_type: 'oct', rnfl_right_um: 92, rnfl_left_um: 88.5 },
     ])
     assert.deepEqual(errors, [])
@@ -315,15 +402,15 @@ test('diagnosis switching clears the phenotype; «other» is required only when 
   try {
     await openNew(page)
     await fillMinimum(page)
-    await expand(page, '1.1 بيانات المريض')
     await group(page, 'الحالة الإنجابية الحالية').getByRole('radio', { name: 'حمل حالي' }).check()
     await group(page, 'نمط التصلب المتعدد (Lublin)').getByRole('radio', { name: /SPMS/ }).check()
 
     await combo(page, 'التشخيص').selectOption('other')
     assert.equal(await group(page, 'نمط التصلب المتعدد (Lublin)').count(), 0)
+    await page.getByText('يظهر عند اختيار التشخيص', { exact: false }).waitFor()
     await saveButton(page).click()
     await page.getByText('أدخل التشخيص الآخر.').waitFor()
-    assert.equal(await textbox(page, 'التشخيص الآخر').evaluate((el) => document.activeElement === el), true)
+    assert.equal(await focused(textbox(page, 'التشخيص الآخر')), true)
     assert.equal(calls.createPatient, 0)
     await textbox(page, 'التشخيص الآخر').fill('التهاب أوعية مركزي')
 
@@ -345,36 +432,44 @@ test('diagnosis switching clears the phenotype; «other» is required only when 
   }
 })
 
-test('client validation: allergy conflict and relapse counts open the right section, focus the field and send nothing', async () => {
+test('client validation: collapsed sections open, error summary lists and focuses fields, nothing is sent', async () => {
   const { context, page, calls } = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(DOCTOR) } })
   try {
     await openNew(page)
     await fillMinimum(page)
-    await expand(page, 'الأمراض المرافقة والحساسية')
     await page.getByRole('button', { name: 'إضافة حساسية' }).click()
     await textbox(page, 'مادة الحساسية').fill('Sulfa')
     await page.getByRole('checkbox', { name: 'لا توجد حساسية دوائية معروفة (سُئل المريض)' }).check()
     assert.equal(await page.getByRole('button', { name: 'إضافة حساسية' }).isDisabled(), true)
-    await section(page, 'الأمراض المرافقة والحساسية').click() // طي القسم قبل الحفظ
+    await section(page, 'السوابق المرضية والحساسية والأدوية').click() // طي القسم قبل الحفظ
 
-    await expand(page, '1.2 تاريخ المرض')
     await textbox(page, 'عدد الانتكاسات الكلي قبل التسجيل').fill('1')
     await textbox(page, 'الانتكاسات في آخر 12 شهراً').fill('2')
-    await section(page, '1.2 تاريخ المرض').click()
+    await section(page, 'تاريخ المرض').click()
+
+    // الموافقة: التاريخ لا يسبق القيم المسموحة
+    await group(page, 'موافقة المريض على استخدام بياناته في البحث العلمي').getByRole('radio', { name: 'نعم' }).check()
+    await page.getByLabel('تاريخ الموافقة').fill(`${thisYear + 1}-01-01`)
 
     await saveButton(page).click()
     await page.getByText('اخترت «لا توجد حساسية دوائية معروفة» مع حساسية مسجّلة.', { exact: false }).waitFor()
     await page.getByText('انتكاسات آخر 12 شهراً لا يمكن أن تتجاوز العدد الكلي.').waitFor()
-    assert.equal(await section(page, 'الأمراض المرافقة والحساسية').getAttribute('aria-expanded'), 'true')
-    assert.equal(await section(page, '1.2 تاريخ المرض').getAttribute('aria-expanded'), 'true')
-    await section(page, 'الأمراض المرافقة والحساسية').getByText('خطأ واحد').waitFor()
-    // لا شيء يُمسح تلقائياً
+    await page.locator('#section-consent').getByText('التاريخ لا يمكن أن يكون في المستقبل.').waitFor()
+    assert.equal(await section(page, 'السوابق المرضية والحساسية والأدوية').getAttribute('aria-expanded'), 'true')
+    assert.equal(await section(page, 'تاريخ المرض').getAttribute('aria-expanded'), 'true')
+    await section(page, 'السوابق المرضية والحساسية والأدوية').getByText('خطأ واحد').waitFor()
+    // لا شيء يُمسح تلقائياً، والتركيز على أول خطأ
     assert.equal(await textbox(page, 'مادة الحساسية').inputValue(), 'Sulfa')
-    assert.equal(
-      await page.getByRole('checkbox', { name: 'لا توجد حساسية دوائية معروفة (سُئل المريض)' }).evaluate((el) => document.activeElement === el),
-      true,
-    )
-    await page.getByText('2 حقول تحتاج مراجعة').waitFor()
+    assert.equal(await focused(page.getByRole('checkbox', { name: 'لا توجد حساسية دوائية معروفة (سُئل المريض)' })), true)
+    await page.getByText('3 حقول تحتاج مراجعة', { exact: true }).waitFor()
+    await page.getByRole('navigation', { name: 'أقسام النموذج' }).getByRole('link', { name: /تاريخ المرض.*1 خطأ/ }).waitFor()
+
+    // ملخص الأخطاء: الزر يفتح القسم وينقل التركيز إلى الحقل
+    const summary = page.getByRole('navigation', { name: 'ملخص الأخطاء' })
+    await section(page, 'تاريخ المرض').click()
+    await summary.getByRole('button', { name: /انتكاسات/ }).click()
+    assert.equal(await section(page, 'تاريخ المرض').getAttribute('aria-expanded'), 'true')
+    assert.equal(await focused(textbox(page, 'الانتكاسات في آخر 12 شهراً')), true)
     assert.equal(calls.createPatient, 0)
   } finally {
     await context.close()
@@ -391,7 +486,7 @@ test('server 422: duplicate national ID and nested errors in Arabic, inputs kept
         json: {
           message: 'The given data was invalid.',
           errors: {
-            national_id: ['الرقم الوطني مستخدم من قبل.'],
+            national_id: ['الرقم الوطني مسجّل لمريض آخر (MS-0042). افتح ملفه بدل تسجيله مرة ثانية.'],
             'history.symptoms.0.neuro_system': ['حقل history.symptoms.0.neuro_system مطلوب.'],
             'diagnosis.findings': ['أسس التشخيص فيها خيار غير صحيح أو مكرر.'],
             something_new: ['The something new field is invalid.'],
@@ -403,21 +498,22 @@ test('server 422: duplicate national ID and nested errors in Arabic, inputs kept
   try {
     await openNew(page)
     await fillMinimum(page, { nationalId: '0000999' })
-    await expand(page, '1.2 تاريخ المرض')
     await textbox(page, 'سنة أول عرض').fill('2020')
     await checks(page, 'نوع العرض الأول (يمكن اختيار أكثر من نوع)').getByRole('checkbox', { name: 'بصري' }).check()
-    await section(page, '1.2 تاريخ المرض').click()
+    await section(page, 'تاريخ المرض').click()
+    await section(page, 'أساس التشخيص والفحوص التشخيصية').click()
     await saveButton(page).click()
 
-    await page.getByRole('alert').filter({ hasText: 'لم يُحفظ المريض. راجع الحقول المعلّمة.' }).waitFor()
-    await page.getByText('الرقم الوطني مستخدم من قبل.').waitFor()
+    await page.getByRole('alert').filter({ hasText: 'لم يُحفظ المريض. راجع الحقول المعلّمة' }).waitFor()
+    await page.getByText('الرقم الوطني مسجّل لمريض آخر (MS-0042).', { exact: false }).waitFor()
     await page.getByText('حقل نوع العرض الأول مطلوب.').waitFor()
     await page.getByText('أسس التشخيص فيها خيار غير صحيح أو مكرر.').waitFor()
     await page.getByText('رفض الخادم قيمة لا تظهر في هذا النموذج. راجع البيانات أو أبلغ مسؤول النظام.').waitFor()
-    assert.equal(await section(page, '1.2 تاريخ المرض').getAttribute('aria-expanded'), 'true')
-    assert.equal(await section(page, 'تفاصيل التشخيص وأساسه').getAttribute('aria-expanded'), 'true')
+    assert.equal(await section(page, 'تاريخ المرض').getAttribute('aria-expanded'), 'true')
+    assert.equal(await section(page, 'أساس التشخيص والفحوص التشخيصية').getAttribute('aria-expanded'), 'true')
+    await page.getByRole('navigation', { name: 'ملخص الأخطاء' }).waitFor()
     assert.doesNotMatch(await page.locator('main').innerText(), /history\.symptoms|neuro_system|something new/)
-    assert.equal(await textbox(page, 'الرقم الوطني').evaluate((el) => document.activeElement === el), true)
+    assert.equal(await focused(textbox(page, 'الرقم الوطني')), true)
     assert.equal(await textbox(page, 'الاسم الكامل').inputValue(), 'مريضة اختبار اصطناعية')
     assert.equal(calls.createPatient, 1)
     await page.screenshot({ path: 'test-results/patient-new-422.png', fullPage: true })
@@ -427,81 +523,255 @@ test('server 422: duplicate national ID and nested errors in Arabic, inputs kept
   }
 })
 
-test('uncertain save: network failure after sending blocks resubmission until the record is checked', async () => {
-  // الحالة 1: المريض حُفظ فعلاً قبل انقطاع الاتصال
-  const found = await pageFor({
+test('uncertain save: the form locks and «verify» resends the same attempt; the server replays instead of duplicating', async () => {
+  // 1) انقطاع بعد الإرسال، ثم الخادم يعيد المريض المحفوظ في المحاولة الأولى
+  const cut = await pageFor({
     reducedMotion: 'reduce',
     api: {
       user: signedIn(DOCTOR),
-      createPatient: () => 'abort',
-      patients: (route) => {
-        const search = new URL(route.request().url()).searchParams.get('search')
-        // البحث بالبادئة قد يعيد أكثر من مريض: المطابقة الكاملة وحدها تُعتمد
-        return {
-          status: 200,
-          json: {
-            data: [
-              { id: 77, code: 'MS-0077', full_name: 'مريض آخر', national_id: `${search}9` },
-              { id: 78, code: 'MS-0078', full_name: 'مريضة اختبار اصطناعية', national_id: search },
-            ],
-            links: {},
-            meta: { total: 2 },
-          },
-        }
-      },
+      createPatient: (route, count) =>
+        count === 1
+          ? 'abort'
+          : { status: 201, headers: { 'idempotent-replayed': 'true' }, json: { data: { id: 78, code: 'MS-0078', full_name: 'مريضة اختبار اصطناعية', research_consent: null } } },
     },
   })
   try {
-    await openNew(found.page)
-    await fillMinimum(found.page, { nationalId: '٠٠٠٤٤٤' })
-    await saveButton(found.page).click()
-    await found.page.getByText('الحفظ غير مؤكد.').waitFor()
-    assert.equal(await saveButton(found.page).isDisabled(), true)
-    await found.page.getByRole('button', { name: 'التحقق من السجل' }).click()
-    await found.page.getByRole('heading', { name: 'تم تسجيل المريض' }).waitFor()
-    await found.page.locator('main').getByText('MS-0078').waitFor()
-    assert.equal(found.calls.createPatient, 1)
-    assert.equal(found.calls.requests.find((r) => r.name === 'patients').url.searchParams.get('search'), '000444')
+    await openNew(cut.page)
+    await fillMinimum(cut.page, { nationalId: '٠٠٠٤٤٤' })
+    await saveButton(cut.page).click()
+    await cut.page.getByText('الحفظ غير مؤكد.').waitFor()
+    assert.equal(await saveButton(cut.page).isDisabled(), true)
+    assert.equal(await textbox(cut.page, 'الاسم الكامل').isDisabled(), true)
+    // لا بحث بالرقم الوطني: التحقق يكون بإعادة المحاولة نفسها
+    await cut.page.getByRole('button', { name: 'التحقق وإكمال الحفظ' }).click()
+    await cut.page.getByRole('heading', { name: 'تم تسجيل المريض' }).waitFor()
+    await cut.page.locator('main').getByText('MS-0078').waitFor()
+    await cut.page.getByText('تبيّن أن الحفظ نجح في المحاولة الأولى، ولم يُسجَّل المريض مرة ثانية.').waitFor()
+    const [first, second] = requestsOf(cut.calls, 'createPatient')
+    assert.equal(cut.calls.createPatient, 2)
+    assert.equal(cut.calls.patients, 0)
+    assert.equal(first.headers['idempotency-key'], second.headers['idempotency-key'])
+    assert.equal(first.body, second.body)
   } finally {
-    await found.context.close()
+    await cut.context.close()
   }
 
-  // الحالة 2: لم يُحفظ، فيُسمح بالحفظ مجدداً
-  const missing = await pageFor({
+  // 2) الاتصال ما زال مقطوعاً: يبقى القفل والرسالة، ثم ينجح
+  const down = await pageFor({
     reducedMotion: 'reduce',
     api: {
       user: signedIn(DOCTOR),
-      createPatient: (route, count) => (count === 1 ? 'abort' : { status: 201, json: { data: { id: 502, code: 'MS-0502', full_name: 'x' } } }),
-      patients: () => ({ status: 200, json: { data: [], links: {}, meta: { total: 0 } } }),
+      createPatient: (route, count) => (count < 3 ? 'abort' : { status: 201, json: { data: { id: 502, code: 'MS-0502', full_name: 'x' } } }),
     },
   })
   try {
-    await openNew(missing.page)
-    await fillMinimum(missing.page)
-    await saveButton(missing.page).click()
-    await missing.page.getByRole('button', { name: 'التحقق من السجل' }).click()
-    await missing.page.getByText('لم يُعثر على مريض بهذا الرقم الوطني في السجل', { exact: false }).waitFor()
-    await saveButton(missing.page).click()
-    await missing.page.getByRole('heading', { name: 'تم تسجيل المريض' }).waitFor()
-    assert.equal(missing.calls.createPatient, 2)
+    await openNew(down.page)
+    await fillMinimum(down.page)
+    await saveButton(down.page).click()
+    await down.page.getByRole('button', { name: 'التحقق وإكمال الحفظ' }).click()
+    await down.page.getByText('ما زال الاتصال متعذراً. أعد المحاولة بعد قليل.').waitFor()
+    assert.equal(await saveButton(down.page).isDisabled(), true)
+    await down.page.getByRole('button', { name: 'التحقق وإكمال الحفظ' }).click()
+    await down.page.getByRole('heading', { name: 'تم تسجيل المريض' }).waitFor()
+    assert.equal(new Set(requestsOf(down.calls, 'createPatient').map((r) => r.headers['idempotency-key'])).size, 1)
+    assert.equal(await down.page.getByText('تبيّن أن الحفظ نجح في المحاولة الأولى', { exact: false }).count(), 0)
   } finally {
-    await missing.context.close()
+    await down.context.close()
   }
 
-  // 500 قد يحدث بعد الحفظ (تحديث التنبيهات بعد المعاملة): غير مؤكد أيضاً، ولا تظهر تفاصيل تقنية
+  // 3) 500 قد يحدث بعد الحفظ: غير مؤكد أيضاً، ولا تظهر تفاصيل تقنية
   const server = await pageFor({
     reducedMotion: 'reduce',
-    api: { user: signedIn(DOCTOR), createPatient: () => ({ status: 500, json: { message: 'Server Error', exception: 'QueryException', trace: ['secret-frame'] } }) },
+    api: {
+      user: signedIn(DOCTOR),
+      createPatient: (route, count) =>
+        count === 1
+          ? { status: 500, json: { message: 'Server Error', exception: 'QueryException', trace: ['secret-frame'] } }
+          : { status: 201, headers: { 'idempotent-replayed': 'true' }, json: { data: { id: 504, code: 'MS-0504', full_name: 'x' } } },
+    },
   })
   try {
     await openNew(server.page)
     await fillMinimum(server.page)
     await saveButton(server.page).click()
     await server.page.getByText('الحفظ غير مؤكد.').waitFor()
-    assert.doesNotMatch(await server.page.locator('body').innerText(), /secret-frame|QueryException/)
-    assert.equal(server.calls.createPatient, 1)
+    assert.doesNotMatch(await server.page.locator('body').innerText(), /secret-frame|QueryException|SQLSTATE/)
+    await server.page.getByRole('button', { name: 'التحقق وإكمال الحفظ' }).click()
+    await server.page.getByRole('heading', { name: 'تم تسجيل المريض' }).waitFor()
+    assert.equal(server.calls.createPatient, 2)
   } finally {
     await server.context.close()
+  }
+})
+
+test('final refusals: no permission and expired session are explained and nothing is retried', async () => {
+  const forbidden = await pageFor({
+    reducedMotion: 'reduce',
+    api: { user: signedIn(DOCTOR), createPatient: () => ({ status: 403, json: { message: 'This action is unauthorized.' } }) },
+  })
+  try {
+    await openNew(forbidden.page)
+    await fillMinimum(forbidden.page)
+    await saveButton(forbidden.page).click()
+    await forbidden.page.getByText('لم يُحفظ المريض: حسابك لا يملك صلاحية تسجيل المرضى والتشخيص.').waitFor()
+    assert.equal(await saveButton(forbidden.page).isDisabled(), false)
+    assert.equal(await textbox(forbidden.page, 'الاسم الكامل').inputValue(), 'مريضة اختبار اصطناعية')
+    assert.equal(forbidden.calls.createPatient, 1)
+  } finally {
+    await forbidden.context.close()
+  }
+
+  const expired = await pageFor({
+    reducedMotion: 'reduce',
+    api: { user: signedIn(DOCTOR), createPatient: () => ({ status: 401, json: { message: 'Unauthenticated.' } }) },
+  })
+  try {
+    await openNew(expired.page)
+    await fillMinimum(expired.page)
+    await saveButton(expired.page).click()
+    await expired.page.getByText('انتهت الجلسة ولم يُحفظ المريض. سجّل الدخول ثم أعد التسجيل.').waitFor()
+    assert.equal(expired.calls.createPatient, 1)
+  } finally {
+    await expired.context.close()
+  }
+})
+
+test('07 research consent: explicit only, date and signed copy with «yes», upload after the patient is saved', async () => {
+  let release
+  const pending = new Promise((resolve) => {
+    release = resolve
+  })
+  const { context, page, calls, errors } = await pageFor({
+    reducedMotion: 'reduce',
+    api: {
+      user: signedIn(DOCTOR),
+      uploadAttachment: async (route, count) => {
+        if (count === 1) return 'abort'
+        await pending
+        return { status: 201, headers: { 'idempotent-replayed': 'true' }, json: { data: attachment(31, route.request().postDataBuffer()) } }
+      },
+      attachments: (route, count) => ({ status: 200, json: { data: count === 1 ? [] : [attachment(31, null, { original_name: 'موافقة موقعة.pdf' })] } }),
+    },
+  })
+  try {
+    await openNew(page)
+    await fillMinimum(page)
+    const consent = group(page, 'موافقة المريض على استخدام بياناته في البحث العلمي')
+    assert.equal(await consent.getByRole('radio', { name: 'غير محدد' }).isChecked(), true)
+    assert.equal(await page.getByLabel('تاريخ الموافقة').count(), 0)
+    await consent.getByRole('radio', { name: 'نعم' }).check()
+    await page.getByLabel('تاريخ الموافقة').fill('2026-12-01')
+
+    // نوع غير مقبول يُرفض قبل الرفع
+    const picker = page.getByLabel('نسخة الموافقة الموقّعة (اختياري)')
+    await picker.setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('x') })
+    await page.getByText('نوع الملف غير مقبول.', { exact: false }).waitFor()
+    await picker.setInputFiles({ name: 'empty.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(0) })
+    await page.getByText('الملف فارغ.').waitFor()
+    await picker.setInputFiles(pdf('موافقة موقعة.pdf'))
+    await page.locator('#section-consent').getByText('موافقة موقعة.pdf').waitFor()
+    await page.screenshot({ path: 'test-results/patient-new-consent-1440.png', fullPage: false })
+
+    await saveButton(page).click()
+    await page.getByRole('heading', { name: 'تم تسجيل المريض' }).waitFor()
+    const body = createBody(calls)[0]
+    assert.equal(body.research_consent, true)
+    assert.equal(body.consent_date, '2026-12-01')
+    // الملف لا يُرسل مع المريض: طلب مستقل بعد الإنشاء
+    assert.equal(JSON.stringify(body).includes('consent_file'), false)
+
+    // الرفع الأول ينقطع: إعادة المحاولة بالمفتاح نفسه
+    const panel = page.getByRole('region', { name: 'الموافقة البحثية الموقّعة' })
+    await panel.getByText('انقطع الاتصال قبل تأكيد الرفع.', { exact: false }).waitFor()
+    await panel.getByRole('button', { name: 'إعادة المحاولة' }).click()
+    await panel.getByText('جارٍ الرفع…', { exact: false }).waitFor()
+    release()
+    await panel.getByText('تبيّن أن الملف رُفع في المحاولة السابقة، ولم يُكرَّر.').waitFor()
+    const uploads = requestsOf(calls, 'uploadAttachment')
+    assert.equal(uploads.length, 2)
+    assert.equal(uploads[0].url.pathname, '/api/patients/501/attachments')
+    assert.equal(uploads[0].headers['idempotency-key'], uploads[1].headers['idempotency-key'])
+    assert.match(uploads[0].headers['content-type'], /^multipart\/form-data/)
+    assert.match(uploads[0].body, /name="category"\r\n\r\nresearch_consent/)
+    // الملف في القائمة، والتنزيل عبر طلب موثّق لا رابط عام
+    await panel.getByText('موافقة موقعة.pdf').waitFor()
+    const download = page.waitForEvent('download')
+    await panel.getByRole('button', { name: 'تنزيل' }).click()
+    assert.equal((await download).suggestedFilename(), 'موافقة موقعة.pdf')
+    assert.equal(requestsOf(calls, 'downloadAttachment')[0].url.pathname, '/api/patients/501/attachments/31/file')
+    assert.equal(await page.locator('a[href*="/attachments/"]').count(), 0)
+
+    await panel.getByRole('button', { name: 'حذف المرفق موافقة موقعة.pdf' }).click()
+    await page.waitForFunction(() => true)
+    assert.equal(requestsOf(calls, 'deleteAttachment')[0].url.pathname, '/api/patients/501/attachments/31')
+    assert.equal(calls.createPatient, 1)
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('consent: switching back from «yes» drops the date and the file; «yes» without a file offers the attachment later', async () => {
+  const no = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(DOCTOR) } })
+  try {
+    await openNew(no.page)
+    await fillMinimum(no.page)
+    const consent = group(no.page, 'موافقة المريض على استخدام بياناته في البحث العلمي')
+    await consent.getByRole('radio', { name: 'نعم' }).check()
+    await no.page.getByLabel('تاريخ الموافقة').fill('2026-12-01')
+    await no.page.getByLabel('نسخة الموافقة الموقّعة (اختياري)').setInputFiles(pdf())
+    await consent.getByRole('radio', { name: 'لا' }).check()
+    await saveButton(no.page).click()
+    await no.page.getByRole('heading', { name: 'تم تسجيل المريض' }).waitFor()
+    const body = createBody(no.calls)[0]
+    assert.equal(body.research_consent, false)
+    assert.equal('consent_date' in body, false)
+    assert.equal(no.calls.uploadAttachment, 0)
+    assert.equal(await no.page.getByRole('button', { name: 'إرفاق الموافقة البحثية' }).count(), 0)
+  } finally {
+    await no.context.close()
+  }
+
+  const later = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(DOCTOR) } })
+  try {
+    await openNew(later.page)
+    await fillMinimum(later.page)
+    await group(later.page, 'موافقة المريض على استخدام بياناته في البحث العلمي').getByRole('radio', { name: 'نعم' }).check()
+    await saveButton(later.page).click()
+    await later.page.getByRole('heading', { name: 'تم تسجيل المريض' }).waitFor()
+    assert.equal(later.calls.uploadAttachment, 0)
+    await later.page.getByRole('button', { name: 'إرفاق الموافقة البحثية' }).click()
+    const panel = later.page.getByRole('region', { name: 'الموافقة البحثية الموقّعة' })
+    await panel.getByLabel('الملف').setInputFiles(pdf())
+    await panel.getByRole('button', { name: 'رفع الملف' }).click()
+    await panel.getByText('رُفع الملف.').waitFor()
+    assert.equal(later.calls.uploadAttachment, 1)
+  } finally {
+    await later.context.close()
+  }
+})
+
+test('upload refused by the server: Arabic message, the patient stays saved, a new file can be chosen', async () => {
+  const { context, page, calls } = await pageFor({
+    reducedMotion: 'reduce',
+    api: {
+      user: signedIn(DOCTOR),
+      uploadAttachment: () => ({ status: 422, json: { message: 'x', errors: { file: ['تعذّرت قراءة الملف. تأكد أنه PDF أو صورة سليمة.'] } } }),
+    },
+  })
+  try {
+    await openNew(page)
+    await fillMinimum(page)
+    await group(page, 'موافقة المريض على استخدام بياناته في البحث العلمي').getByRole('radio', { name: 'نعم' }).check()
+    await page.getByLabel('نسخة الموافقة الموقّعة (اختياري)').setInputFiles(pdf())
+    await saveButton(page).click()
+    const panel = page.getByRole('region', { name: 'الموافقة البحثية الموقّعة' })
+    await panel.getByText('تعذّرت قراءة الملف. تأكد أنه PDF أو صورة سليمة.').waitFor()
+    await page.getByRole('heading', { name: 'تم تسجيل المريض' }).waitFor()
+    assert.equal(calls.createPatient, 1)
+    assert.equal(calls.uploadAttachment, 1)
+  } finally {
+    await context.close()
   }
 })
 
@@ -530,7 +800,7 @@ test('leaving a modified form asks first; a clean form leaves freely', async () 
   }
 })
 
-test('baseline assessment: optional, needs a result, EDSS scale, T25FW «unable», failure keeps patient and values', async () => {
+test('08 baseline assessment: optional, needs a result, EDSS scale, T25FW «unable», PHQ-9 severity, failure keeps patient and values', async () => {
   const { context, page, calls, errors } = await pageFor({
     reducedMotion: 'reduce',
     api: {
@@ -554,50 +824,58 @@ test('baseline assessment: optional, needs a result, EDSS scale, T25FW «unable�
     assert.deepEqual(labels.slice(0, 4), ['', '0', '1', '1.5'])
     assert.equal(labels.length, 21)
     assert.equal(labels.includes('0.5'), false)
+    const phq9 = await form.getByRole('combobox', { name: 'PHQ-9: شدة الأعراض (إن أُجري)' }).locator('option').allInnerTexts()
+    assert.deepEqual(phq9.slice(1).map((text) => text.slice(0, 5)), ['0–4 ل', '5–9 ا', '10–14', '15–19', '20–27'])
 
-    // التاريخ والفاحص وحدهما لا يكفيان
+    // التاريخ والفاحص والملاحظات وحدها لا تكفي
     await form.getByRole('combobox', { name: 'الفاحص' }).selectOption('3')
+    await form.getByRole('textbox', { name: 'ملاحظات' }).fill('ملاحظة فقط')
     await form.getByRole('button', { name: 'حفظ التقييم' }).click()
     await form.getByText('أدخل نتيجة واحدة على الأقل', { exact: false }).waitFor()
     assert.equal(calls.createAssessment, 0)
 
     await edss.getByRole('radio', { name: '2.5' }).check()
     await form.getByRole('combobox', { name: 'الهرمي (0–6)' }).selectOption('2')
+    await form.getByRole('combobox', { name: 'PHQ-9: شدة الأعراض (إن أُجري)' }).selectOption('mild')
     await form.getByRole('textbox', { name: 'عدد الخطوات' }).fill('12')
     await form.getByRole('checkbox', { name: 'غير قادر على إجراء T25FW' }).check()
     assert.equal(await form.getByRole('textbox', { name: 'عدد الخطوات' }).count(), 0)
     await form.getByRole('button', { name: 'حفظ التقييم' }).click()
-    await form.getByRole('alert').filter({ hasText: 'تم تسجيل المريض، وتعذّر حفظ التقييم العصبي.' }).waitFor()
+    await form.getByRole('alert').filter({ hasText: 'المريض مسجّل، وتعذّر حفظ التقييم العصبي.' }).waitFor()
     await form.getByText('قيمة EDSS غير صحيحة', { exact: false }).waitFor()
     assert.equal(await edss.getByRole('radio', { name: '2.5' }).isChecked(), true)
 
     await form.getByRole('button', { name: 'حفظ التقييم' }).click()
     await page.getByText('وحُفظ التقييم العصبي الأساسي.').waitFor()
-    assert.equal(calls.createPatient, 1)
+    assert.equal(calls.createPatient, 1, 'a failed assessment never re-registers the patient')
     assert.equal(calls.createAssessment, 2)
-    const request = calls.requests.filter((r) => r.name === 'createAssessment').at(-1)
-    assert.equal(request.url.pathname, '/api/patients/501/assessments')
-    assert.deepEqual(request.json, {
+    const [first, second] = requestsOf(calls, 'createAssessment')
+    assert.notEqual(first.headers['idempotency-key'], second.headers['idempotency-key'])
+    assert.equal(second.url.pathname, '/api/patients/501/assessments')
+    assert.deepEqual(second.json, {
       context: 'baseline',
       assessment_date: today,
       assessed_by: 3,
       fs_pyramidal: 2,
       edss: 2.5,
       t25fw_unable: true,
+      phq9_severity: 'mild',
+      notes: 'ملاحظة فقط',
     })
+    assert.equal(await page.getByRole('button', { name: 'إضافة التقييم العصبي الأساسي' }).count(), 0)
     assert.deepEqual(errors, [])
   } finally {
     await context.close()
   }
 })
 
-test('assessment with an ambiguous response is checked against recorded assessments before retrying', async () => {
+test('assessment with an ambiguous response resends the same attempt and is not saved twice', async () => {
   const { context, page, calls } = await pageFor({
     reducedMotion: 'reduce',
     api: {
       user: signedIn(DOCTOR),
-      createAssessment: () => 'abort',
-      assessments: () => ({ status: 200, json: { data: [{ id: 9, context: 'baseline', assessment_date: today }] } }),
+      createAssessment: (route, count) =>
+        count === 1 ? 'abort' : { status: 201, headers: { 'idempotent-replayed': 'true' }, json: { data: { id: 9, context: 'baseline', assessment_date: today } } },
     },
   })
   try {
@@ -608,12 +886,16 @@ test('assessment with an ambiguous response is checked against recorded assessme
     const form = page.getByRole('form', { name: /التقييم العصبي الأساسي/ })
     await form.getByRole('textbox', { name: 'SDMT (إجابات صحيحة)' }).fill('٤٥')
     await form.getByRole('button', { name: 'حفظ التقييم' }).click()
-    await form.getByText('تم تسجيل المريض، وحفظ التقييم العصبي غير مؤكد.').waitFor()
+    await form.getByText('المريض مسجّل، وحفظ التقييم العصبي غير مؤكد.').waitFor()
     assert.equal(await form.getByRole('button', { name: 'حفظ التقييم' }).isDisabled(), true)
-    await form.getByRole('button', { name: 'التحقق من التقييمات المسجلة' }).click()
-    await page.getByText('وحُفظ التقييم العصبي الأساسي.').waitFor()
-    assert.equal(calls.createAssessment, 1)
-    assert.equal(calls.requests.find((r) => r.name === 'createAssessment').json.sdmt_correct, 45)
+    assert.equal(await form.getByRole('textbox', { name: 'SDMT (إجابات صحيحة)' }).isDisabled(), true)
+    await form.getByRole('button', { name: 'التحقق وإكمال الحفظ' }).click()
+    await page.getByText('وتبيّن أن التقييم العصبي الأساسي حُفظ في المحاولة السابقة.').waitFor()
+    const [first, second] = requestsOf(calls, 'createAssessment')
+    assert.equal(first.headers['idempotency-key'], second.headers['idempotency-key'])
+    assert.equal(first.json.sdmt_correct, 45)
+    assert.equal(calls.createPatient, 1)
+    assert.equal(calls.assessments, 0)
   } finally {
     await context.close()
   }
@@ -650,7 +932,7 @@ test('lookups: loading state, failure with retry, then the form', async () => {
   }
 })
 
-test('responsive: one column on phones, no horizontal overflow, save always reachable', async () => {
+test('responsive: one column on phones, 2–3 on wider screens, no horizontal overflow, save always reachable', async () => {
   for (const [width, height] of [
     [1440, 900],
     [1024, 768],
@@ -661,16 +943,15 @@ test('responsive: one column on phones, no horizontal overflow, save always reac
     const { context, page, errors } = await pageFor({ viewport: { width, height }, reducedMotion: 'reduce', api: { user: signedIn(DOCTOR) } })
     try {
       await openNew(page)
-      for (const title of ['1.1 بيانات المريض', 'الأمراض المرافقة والحساسية', '1.2 تاريخ المرض', 'تفاصيل التشخيص وأساسه']) await expand(page, title)
       await page.getByRole('button', { name: 'إضافة حساسية' }).click()
+      await group(page, 'موافقة المريض على استخدام بياناته في البحث العلمي').getByRole('radio', { name: 'نعم' }).check()
       const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth)
       assert.ok(scrollWidth <= width, `${width}: overflow ${scrollWidth}`)
       const save = await saveButton(page).boundingBox()
       assert.ok(save.y + save.height <= height, `${width}: save button visible without scrolling`)
-      if (width < 640) {
-        const [a, b] = await Promise.all([textbox(page, 'الرقم الوطني').boundingBox(), textbox(page, 'الاسم الكامل').boundingBox()])
-        assert.ok(b.y > a.y + a.height - 1, 'single column on phones')
-      }
+      const [a, b] = await Promise.all([textbox(page, 'رقم الهاتف').boundingBox(), textbox(page, 'هاتف قريب للتواصل').boundingBox()])
+      if (width < 640) assert.ok(b.y > a.y + a.height - 1, 'single column on phones')
+      else assert.ok(Math.abs(a.y - b.y) < 2, `${width}: fields side by side`)
       await page.screenshot({ path: `test-results/patient-new-${width}x${height}.png` })
       assert.deepEqual(errors, [])
     } finally {
@@ -679,41 +960,79 @@ test('responsive: one column on phones, no horizontal overflow, save always reac
   }
 })
 
-test('registration date range follows the clinic day', async () => {
+test('registration date: range follows the clinic day; month and year precision need a year', async () => {
   const { context, page, calls } = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(DOCTOR) } })
   try {
     await openNew(page)
     await fillMinimum(page)
-    await page.getByLabel('تاريخ التسجيل').fill(`${thisYear + 1}-01-01`)
+    await registrationDay(page).fill(`${thisYear + 1}-01-01`)
     await saveButton(page).click()
     await page.getByText('التاريخ لا يمكن أن يكون في المستقبل.').waitFor()
-    await page.getByLabel('تاريخ التسجيل').fill('1950-01-01')
+    await registrationDay(page).fill('1950-01-01')
     await page.getByText('التاريخ قديم جداً.').waitFor()
+
+    const precision = group(page, 'تاريخ التسجيل: ما المعروف منه؟')
+    await precision.getByRole('radio', { name: 'الشهر فقط' }).check()
+    await saveButton(page).click()
+    await page.getByText('أدخل السنة مع الشهر.').waitFor()
+    await page.getByText('اختر الشهر، أو اختر «السنة فقط».').waitFor()
+    await precision.getByRole('radio', { name: 'السنة فقط' }).check()
+    await textbox(page, 'سنة التسجيل').fill(String(thisYear + 1))
+    await page.getByText(`القيمة بين 1951 و${thisYear}.`).waitFor()
     assert.equal(calls.createPatient, 0)
+
+    await textbox(page, 'سنة التسجيل').fill('2023')
+    await saveButton(page).click()
+    await page.getByRole('heading', { name: 'تم تسجيل المريض' }).waitFor()
+    const body = createBody(calls)[0]
+    assert.equal(body.registration_date, '2023-01-01')
+    assert.equal(body.registration_date_precision, 'year')
   } finally {
     await context.close()
   }
 })
 
-// اختبار حقيقي اختياري على Laravel محلي وقاعدة تطوير فارغة (لا بيانات مرضى ولا حسابات إنتاج):
+// اختبار حقيقي اختياري على Laravel محلي وقاعدة تطوير معزولة (بيانات اصطناعية فقط، لا بيانات مرضى ولا حسابات إنتاج):
 // PATIENT_LIVE_TEST=1 مع TEST_EMAIL وTEST_PASSWORD لطبيب تطوير، والخادم خلف وكيل Vite (/api).
-test('live local Laravel: registration, duplicate national ID, partial dates, baseline assessment', { skip: process.env.PATIENT_LIVE_TEST !== '1' }, async () => {
+test('live local Laravel: registration end to end with attempt keys, tests, consent upload and baseline assessment', { skip: process.env.PATIENT_LIVE_TEST !== '1' }, async () => {
   const email = process.env.TEST_EMAIL
   const password = process.env.TEST_PASSWORD
   assert.ok(email && password, 'Set TEST_EMAIL and TEST_PASSWORD for a local development doctor')
   const context = await getBrowser().newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
   const page = await context.newPage()
   const serial = String(Date.now()).slice(-8)
+  const consoleLines = []
+  page.on('console', (message) => consoleLines.push(message.text()))
+  let attempt = 0
+  const key = () => `live-${serial}-${String(++attempt).padStart(4, '0')}`
+
   // طلبات مباشرة للتحقق من سلوك الخادم نفسه (بنفس جلسة المتصفح)
-  const direct = async (method, url, data) => {
+  const direct = async (method, url, { data, multipart, headers = {} } = {}) => {
     const xsrf = (await context.cookies()).find((cookie) => cookie.name === 'XSRF-TOKEN')?.value ?? ''
     const response = await page.request.fetch(`${base}/api${url}`, {
       method,
       data,
-      headers: { Accept: 'application/json', Origin: base, Referer: `${base}/`, 'X-XSRF-TOKEN': decodeURIComponent(xsrf) },
+      multipart,
+      headers: { Accept: 'application/json', Origin: base, Referer: `${base}/`, 'X-XSRF-TOKEN': decodeURIComponent(xsrf), ...headers },
     })
-    return { status: response.status(), body: await response.json().catch(() => null) }
+    const text = await response.text()
+    let body = null
+    try {
+      body = JSON.parse(text)
+    } catch {
+      body = text
+    }
+    return { status: response.status(), headers: response.headers(), body }
   }
+  const minimal = (nationalId, extra = {}) => ({
+    national_id: nationalId,
+    full_name: 'مريض اختبار اصطناعي',
+    sex: 'male',
+    hospital_id: 1,
+    registration_date: today,
+    diagnosis: { diagnosis: 'ms' },
+    ...extra,
+  })
 
   try {
     await page.goto(`${base}/login`)
@@ -722,7 +1041,7 @@ test('live local Laravel: registration, duplicate national ID, partial dates, ba
     await page.getByRole('button', { name: 'دخول', exact: true }).click()
     await page.waitForURL(`${base}/dashboard`)
 
-    // 1) الحد الأدنى بأرقام عربية وأصفار في البداية
+    // 1 و3 و4) الحد الأدنى بأرقام عربية وأصفار في البداية، عبر الواجهة
     await page.goto(`${base}/patients`)
     await page.getByRole('link', { name: 'إضافة مريض' }).click()
     await textbox(page, 'الرقم الوطني').waitFor()
@@ -732,60 +1051,101 @@ test('live local Laravel: registration, duplicate national ID, partial dates, ba
     await saveButton(page).click()
     const createdResponse = await created
     assert.equal(createdResponse.status(), 201)
+    assert.match(createdResponse.request().headers()['idempotency-key'], KEY_PATTERN)
     const patientId = (await createdResponse.json()).data.id
     await page.getByRole('heading', { name: 'تم تسجيل المريض' }).waitFor()
+    // 20) القراءة بعد الإنشاء
     const stored = await direct('GET', `/patients/${patientId}`)
     assert.equal(stored.body.data.national_id, minimumId)
+    assert.equal(stored.body.data.registration_date_precision, 'day')
     assert.equal(stored.body.data.diagnoses[0].diagnosis, 'ms')
     assert.equal(stored.body.data.history, null)
 
-    // 2) التقييم الأساسي: EDSS و«غير قادر» على T25FW
+    // 15) التقييم الأساسي عبر الواجهة: EDSS و«غير قادر» وPHQ-9
     await page.getByRole('button', { name: 'إضافة التقييم العصبي الأساسي' }).click()
     const form = page.getByRole('form', { name: /التقييم العصبي الأساسي/ })
     await form.getByRole('radiogroup', { name: 'EDSS (درجة واحدة، يحددها الفاحص)' }).getByRole('radio', { name: '2.5' }).check()
     await form.getByRole('checkbox', { name: 'غير قادر على إجراء T25FW' }).check()
+    await form.getByRole('combobox', { name: 'PHQ-9: شدة الأعراض (إن أُجري)' }).selectOption('moderate')
     await form.getByRole('button', { name: 'حفظ التقييم' }).click()
     await page.getByText('وحُفظ التقييم العصبي الأساسي.').waitFor()
     const assessments = await direct('GET', `/patients/${patientId}/assessments`)
+    assert.equal(assessments.body.data.length, 1)
     assert.equal(assessments.body.data[0].context, 'baseline')
     assert.equal(assessments.body.data[0].edss, 2.5)
     assert.equal(assessments.body.data[0].t25fw_unable, true)
     assert.equal(assessments.body.data[0].t25fw_steps, null)
+    assert.equal(assessments.body.data[0].phq9_severity, 'moderate')
 
-    // 3) تكرار الرقم الوطني: يرفضه الخادم وتظهر الرسالة على الحقل
+    // 5) تكرار الرقم الوطني عبر الواجهة: رسالة على الحقل برمز المريض الموجود
     await page.getByRole('button', { name: 'تسجيل مريض آخر' }).click()
     await fillMinimum(page, { nationalId: minimumId })
     await saveButton(page).click()
-    await page.getByText('الرقم الوطني مستخدم من قبل.').waitFor()
+    await page.getByText(/الرقم الوطني مسجّل لمريض آخر \(MS-\d+\)/).waitFor()
 
-    // 4) نموذج موسّع: تاريخ بالشهر، أصفار، قوائم، أسس التشخيص
+    // 2 و7 و8 و10 و12 و13 و14) نموذج موسّع عبر الواجهة
     await textbox(page, 'الرقم الوطني').fill(`01${serial}`)
-    await expand(page, '1.2 تاريخ المرض')
-    await textbox(page, 'سنة أول عرض').fill('2018')
-    await textbox(page, 'عدد الانتكاسات الكلي قبل التسجيل').fill('2')
-    await textbox(page, 'الانتكاسات في آخر 12 شهراً').fill('0')
-    await checks(page, 'نوع العرض الأول (يمكن اختيار أكثر من نوع)').getByRole('checkbox', { name: 'بصري' }).check()
-    await expand(page, 'الأمراض المرافقة والحساسية')
+    await group(page, 'تاريخ التسجيل: ما المعروف منه؟').getByRole('radio', { name: 'الشهر فقط' }).check()
+    await textbox(page, 'سنة التسجيل').fill('2024')
+    await combo(page, 'شهر التسجيل').selectOption('3')
+    await textbox(page, 'رقم الهاتف').fill('۰۹۳۳۱۱۱۲۲۲')
+    await group(page, 'التدخين').getByRole('radio', { name: 'سابق' }).check()
+    await textbox(page, 'علب-سنة (Pack-years)').fill('0')
     await page.getByRole('checkbox', { name: 'لا توجد أمراض مرافقة (سُئل المريض)' }).check()
+    await page.getByRole('button', { name: 'إضافة حساسية' }).click()
+    await textbox(page, 'مادة الحساسية').fill('Penicillin')
+    await textbox(page, 'رد الفعل').fill('طفح')
     await page.getByRole('button', { name: 'إضافة دواء' }).click()
     await textbox(page, 'اسم الدواء').fill('Vitamin D')
-    await expand(page, 'تفاصيل التشخيص وأساسه')
+    await textbox(page, 'الجرعة').fill('50000 IU')
+    await textbox(page, 'عدد الانتكاسات الكلي قبل التسجيل').fill('2')
+    await textbox(page, 'الانتكاسات في آخر 12 شهراً').fill('0')
+    const symptoms = checks(page, 'نوع العرض الأول (يمكن اختيار أكثر من نوع)')
+    await symptoms.getByRole('checkbox', { name: 'بصري' }).check()
+    await symptoms.getByRole('checkbox', { name: 'حسي' }).check()
     await group(page, 'تاريخ التشخيص: ما المعروف منه؟').getByRole('radio', { name: 'الشهر فقط' }).check()
     await textbox(page, 'سنة التشخيص').fill('2021')
     await combo(page, 'شهر التشخيص').selectOption('5')
     await checks(page, 'المناطق النموذجية المصابة').getByRole('checkbox', { name: 'حول البطينات' }).check()
     await checks(page, 'فحوص الاستبعاد المُجراة').getByRole('checkbox', { name: 'أخرى' }).check()
     await page.getByRole('group', { name: 'فحوص الاستبعاد المُجراة' }).getByRole('textbox', { name: 'حدّد «أخرى»' }).fill('NMO panel')
+    const card = (name) => page.getByRole('group', { name, exact: true })
+    await card('OCB في CSF').getByRole('radiogroup', { name: 'النتيجة' }).getByRole('radio', { name: 'موجودة' }).check()
+    await textbox(page, 'قيمة مشعر KFLC').fill('8.3')
+    await card('AQP4-IgG').getByRole('radiogroup', { name: 'النتيجة' }).getByRole('radio', { name: 'سلبي' }).check()
+    await card('AQP4-IgG').getByRole('radiogroup', { name: 'الطريقة' }).getByRole('radio', { name: 'CBA' }).check()
+    await card('MOG-IgG').getByRole('radiogroup', { name: 'النتيجة' }).getByRole('radio', { name: 'لم يُجرَ / غير متوفر' }).check()
+    await card('VEP').getByRole('radiogroup', { name: 'النتيجة' }).getByRole('radio', { name: 'غير طبيعي' }).check()
+    await textbox(page, 'RNFL يمين').fill('92')
+    await textbox(page, 'RNFL يسار').fill('88.5')
+    await group(page, 'موافقة المريض على استخدام بياناته في البحث العلمي').getByRole('radio', { name: 'نعم' }).check()
+    await page.getByLabel('تاريخ الموافقة').fill('2026-12-01')
+    await page.getByLabel('نسخة الموافقة الموقّعة (اختياري)').setInputFiles(pdf('موافقة اصطناعية.pdf'))
     const extended = page.waitForResponse((r) => r.url().endsWith('/api/patients') && r.request().method() === 'POST')
+    const uploaded = page.waitForResponse((r) => /\/api\/patients\/\d+\/attachments$/.test(r.url()) && r.request().method() === 'POST')
     await saveButton(page).click()
     const extendedResponse = await extended
     assert.equal(extendedResponse.status(), 201)
     const extendedId = (await extendedResponse.json()).data.id
+    assert.equal((await uploaded).status(), 201)
+    await page.getByText('رُفع الملف.').waitFor()
+    await page.screenshot({ path: 'test-results/patient-new-live-saved.png', fullPage: true })
+
     const full = (await direct('GET', `/patients/${extendedId}`)).body.data
+    assert.equal(full.national_id, `01${serial}`)
+    assert.equal(full.phone, '0933111222')
+    assert.equal(full.registration_date.slice(0, 10), '2024-03-01')
+    assert.equal(full.registration_date_precision, 'month')
+    assert.equal(full.pack_years, 0)
     assert.equal(full.no_comorbidities, true)
     assert.equal(full.follow_up_status, 'active', 'omitted follow_up_status takes the server default')
+    assert.equal(full.research_consent, true)
+    assert.equal(full.consent_date.slice(0, 10), '2026-12-01')
+    assert.equal(full.history.first_symptom_year, null)
     assert.equal(full.history.relapses_12m_before_registration, 0)
-    assert.equal(full.history.symptoms[0].neuro_system, 'visual')
+    assert.deepEqual(full.history.symptoms.map((s) => s.neuro_system).sort(), ['sensory', 'visual'])
+    assert.deepEqual(full.allergies.map((a) => [a.allergen, a.reaction]), [['Penicillin', 'طفح']])
+    assert.deepEqual(full.medications.map((m) => [m.drug_name, m.dose, m.is_current]), [['Vitamin D', '50000 IU', true]])
     assert.equal(full.diagnoses[0].diagnosis_date.slice(0, 10), '2021-05-01')
     assert.equal(full.diagnoses[0].diagnosis_date_precision, 'month')
     assert.deepEqual(
@@ -795,24 +1155,148 @@ test('live local Laravel: registration, duplicate national ID, partial dates, ba
         ['exclusion_test', 'other', 'NMO panel'],
       ],
     )
-    assert.equal(full.medications[0].is_current, true)
+    const tests = Object.fromEntries((await direct('GET', `/patients/${extendedId}/diagnostic-tests`)).body.data.map((t) => [t.test_type, t]))
+    assert.deepEqual(Object.keys(tests).sort(), ['aqp4_igg', 'csf_ocb', 'kflc', 'mog_igg', 'oct', 'vep'])
+    assert.equal(tests.csf_ocb.result, 'present')
+    assert.equal(tests.kflc.kflc_index, 8.3)
+    assert.equal(tests.kflc.result, null)
+    assert.equal(tests.aqp4_igg.method, 'cba')
+    assert.equal(tests.mog_igg.result, 'not_done')
+    assert.equal(tests.oct.rnfl_right_um, 92)
+    assert.equal(tests.oct.rnfl_left_um, 88.5)
 
-    // 5) سلوك الخادم الذي بُني عليه النموذج
-    const base422 = { national_id: `02${serial}`, full_name: 'اختبار', sex: 'male', hospital_id: 1, registration_date: today }
-    const followNull = await direct('POST', '/patients', { ...base422, diagnosis: { diagnosis: 'ms' }, follow_up_status: null })
-    assert.equal(followNull.status, 422, 'follow_up_status: null is rejected, so the form omits the key')
-    const nested = await direct('POST', '/patients', { ...base422, diagnosis: { diagnosis: 'ms' }, history: { first_symptom_year: 2018, symptoms: [{ details: 'x' }] } })
+    // 14) المرفق: خاص، والتنزيل موثّق بترويسات آمنة
+    const files = (await direct('GET', `/patients/${extendedId}/attachments`)).body.data
+    assert.equal(files.length, 1)
+    assert.equal(files[0].category, 'research_consent')
+    assert.equal(files[0].original_name, 'موافقة اصطناعية.pdf')
+    assert.equal('path' in files[0], false)
+    const file = await direct('GET', `/patients/${extendedId}/attachments/${files[0].id}/file`)
+    assert.equal(file.status, 200)
+    assert.match(file.headers['content-disposition'], /^attachment/)
+    assert.equal(file.headers['x-content-type-options'], 'nosniff')
+    assert.match(file.headers['cache-control'], /no-store/)
+    assert.match(String(file.body), /^%PDF-/)
+    const disguised = await direct('POST', `/patients/${extendedId}/attachments`, {
+      headers: { 'Idempotency-Key': key() },
+      multipart: { category: 'research_consent', file: { name: 'script.pdf', mimeType: 'application/pdf', buffer: Buffer.from('<?php echo 1;') } },
+    })
+    assert.equal(disguised.status, 422, 'a script renamed to .pdf is refused')
+    const otherPatient = await direct('GET', `/patients/${patientId}/attachments/${files[0].id}/file`)
+    assert.equal(otherPatient.status, 404, 'an attachment is only reachable through its own patient')
+
+    // 11) فحص إيجابي لا يُعاد، والتصحيح بالتعديل
+    const repeat = await direct('POST', `/patients/${extendedId}/diagnostic-tests`, { data: { test_type: 'csf_ocb', result: 'present' } })
+    assert.equal(repeat.status, 422)
+    assert.ok(repeat.body.errors.test_type)
+    const negativeAgain = await direct('POST', `/patients/${extendedId}/diagnostic-tests`, { data: { test_type: 'aqp4_igg', result: 'positive', method: 'cba' } })
+    assert.equal(negativeAgain.status, 201, 'a negative test may be repeated')
+    const correction = await direct('PUT', `/patients/${extendedId}/diagnostic-tests/${tests.csf_ocb.id}`, {
+      // PUT يستبدل السجل كله: كل الحقول تُرسل، والفارغ null
+      data: { test_type: 'csf_ocb', result: 'absent', test_date: null, method: null, kflc_index: null, rnfl_right_um: null, rnfl_left_um: null, notes: 'تصحيح إدخال' },
+    })
+    assert.equal(correction.status, 200, `the positive record itself can be corrected: ${JSON.stringify(correction.body)}`)
+
+    // 6 و17) المحاولة نفسها مرتين (انقطاع بعد الإرسال ثم إعادة): مريض واحد ورد معاد
+    const retryKey = key()
+    const payload = minimal(`03${serial}`)
+    const once = await direct('POST', '/patients', { data: payload, headers: { 'Idempotency-Key': retryKey } })
+    const twice = await direct('POST', '/patients', { data: payload, headers: { 'Idempotency-Key': retryKey } })
+    assert.equal(once.status, 201)
+    assert.equal(twice.status, 201)
+    assert.equal(twice.headers['idempotent-replayed'], 'true')
+    assert.equal(twice.body.data.id, once.body.data.id)
+    const changed = await direct('POST', '/patients', { data: { ...payload, full_name: 'اسم آخر' }, headers: { 'Idempotency-Key': retryKey } })
+    assert.equal(changed.status, 422, 'the same key with a different body is refused')
+
+    // 6) إرسالان متزامنان بمفتاحين مختلفين للرقم نفسه: واحد يُحفظ والآخر 422
+    const racing = await Promise.all(
+      [key(), key()].map((k) => direct('POST', '/patients', { data: minimal(`04${serial}`), headers: { 'Idempotency-Key': k } })),
+    )
+    assert.deepEqual(racing.map((r) => r.status).sort(), [201, 422])
+    assert.ok(racing.find((r) => r.status === 422).body.errors.national_id)
+    // وإرسالان متزامنان بالمفتاح نفسه: سجل واحد
+    const sameKey = key()
+    const twins = await Promise.all([0, 1].map(() => direct('POST', '/patients', { data: minimal(`05${serial}`), headers: { 'Idempotency-Key': sameKey } })))
+    assert.deepEqual(twins.map((r) => r.status), [201, 201])
+    assert.equal(twins[0].body.data.id, twins[1].body.data.id)
+
+    // 3) أرقام فارسية ومسافات
+    const persian = await direct('POST', '/patients', { data: minimal(` ۰۶${serial.replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[d])} `), headers: { 'Idempotency-Key': key() } })
+    assert.equal(persian.status, 201)
+    assert.equal(persian.body.data.national_id, `06${serial}`)
+
+    // 18) فشل متداخل: لا شيء يُحفظ
+    const nested = await direct('POST', '/patients', {
+      data: minimal(`07${serial}`, { history: { first_symptom_year: 2018, symptoms: [{ details: 'x' }] } }),
+      headers: { 'Idempotency-Key': key() },
+    })
     assert.equal(nested.status, 422)
-    assert.equal(nested.body.errors['history.symptoms.0.neuro_system'][0], 'حقل history.symptoms.0.neuro_system مطلوب.')
-    const emptyAssessment = await direct('POST', `/patients/${patientId}/assessments`, { context: 'baseline', assessment_date: today, assessed_by: null })
+    assert.equal(nested.body.errors['history.symptoms.0.neuro_system'][0], 'حقل نوع العرض الأول مطلوب.')
+    const afterRollback = await direct('POST', '/patients', { data: minimal(`07${serial}`), headers: { 'Idempotency-Key': key() } })
+    assert.equal(afterRollback.status, 201, 'nothing of the refused request was kept')
+
+    // 7) تاريخ مرض بلا سنة أول عرض (كان 500 قبل PR #12)
+    const noYear = await direct('POST', '/patients', { data: minimal(`08${serial}`, { history: { relapses_before_registration: 1 } }), headers: { 'Idempotency-Key': key() } })
+    assert.equal(noYear.status, 201)
+
+    // 12) دقة تاريخ التسجيل
+    const badMonth = await direct('POST', '/patients', {
+      data: minimal(`09${serial}`, { registration_date: '2024-03-15', registration_date_precision: 'month' }),
+      headers: { 'Idempotency-Key': key() },
+    })
+    assert.equal(badMonth.status, 422)
+    assert.ok(badMonth.body.errors.registration_date)
+
+    // 16) تقييم فاشل بعد تسجيل ناجح: المريض باقٍ، ولا يُعاد تسجيله
+    const emptyAssessment = await direct('POST', `/patients/${patientId}/assessments`, {
+      data: { context: 'baseline', assessment_date: today, notes: 'ملاحظة فقط' },
+      headers: { 'Idempotency-Key': key() },
+    })
     assert.equal(emptyAssessment.status, 422)
     assert.ok(emptyAssessment.body.errors.edss)
-    // فجوة في الخادم: تاريخ مرض بلا سنة أول عرض ينتهك ck_history_symptom_month (500 بدل 422)
-    const noYear = await direct('POST', '/patients', { ...base422, national_id: `03${serial}`, diagnosis: { diagnosis: 'ms' }, history: { relapses_before_registration: 1 } })
-    assert.equal(noYear.status, 500, 'known backend gap: history without first_symptom_year')
-    const regDay = await direct('POST', '/patients', { ...base422, registration_date: '2020-05', diagnosis: { diagnosis: 'ms' } })
-    assert.equal(regDay.status, 422, 'registration_date needs a full day')
-    await page.screenshot({ path: 'test-results/patient-new-live.png', fullPage: true })
+    const assessmentKey = key()
+    const assessmentBody = { context: 'baseline', assessment_date: today, sdmt_correct: 40 }
+    const a1 = await direct('POST', `/patients/${patientId}/assessments`, { data: assessmentBody, headers: { 'Idempotency-Key': assessmentKey } })
+    const a2 = await direct('POST', `/patients/${patientId}/assessments`, { data: assessmentBody, headers: { 'Idempotency-Key': assessmentKey } })
+    assert.equal(a1.status, 201)
+    assert.equal(a2.body.data.id, a1.body.data.id)
+    assert.equal((await direct('GET', `/patients/${patientId}/assessments`)).body.data.length, 2)
+
+    // لا تسرّب للرقم الوطني في console أو التخزين
+    assert.equal(consoleLines.some((line) => line.includes(serial)), false)
+    const storage = await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))
+    assert.equal(storage.includes(serial), false)
+  } finally {
+    await context.close()
+  }
+})
+
+// 19) الوصول غير المصرّح به على الخادم الحقيقي: دون جلسة، ودور لا يملك الصلاحية
+test('live local Laravel: unauthorized access is refused', { skip: process.env.PATIENT_LIVE_TEST !== '1' }, async () => {
+  const context = await getBrowser().newContext()
+  try {
+    const anonymous = await context.request.post(`${base}/api/patients`, {
+      headers: { Accept: 'application/json', Origin: base, Referer: `${base}/` },
+      data: { national_id: '1', full_name: 'x', sex: 'male', hospital_id: 1, registration_date: today, diagnosis: { diagnosis: 'ms' } },
+    })
+    assert.ok([401, 419].includes(anonymous.status()), `anonymous create refused (${anonymous.status()})`)
+    const anonymousFile = await context.request.get(`${base}/api/patients/1/attachments/1/file`, { headers: { Accept: 'application/json' } })
+    assert.equal(anonymousFile.status(), 401)
+
+    const nurseEmail = process.env.TEST_NURSE_EMAIL
+    const nursePassword = process.env.TEST_NURSE_PASSWORD
+    if (!nurseEmail || !nursePassword) return
+    const page = await context.newPage()
+    await page.goto(`${base}/login`)
+    await page.getByLabel('البريد الإلكتروني', { exact: true }).fill(nurseEmail)
+    await page.getByLabel('كلمة المرور', { exact: true }).fill(nursePassword)
+    await page.getByRole('button', { name: 'دخول', exact: true }).click()
+    await page.waitForURL(`${base}/dashboard`)
+    const xsrf = decodeURIComponent((await context.cookies()).find((cookie) => cookie.name === 'XSRF-TOKEN')?.value ?? '')
+    const headers = { Accept: 'application/json', Origin: base, Referer: `${base}/`, 'X-XSRF-TOKEN': xsrf, 'Idempotency-Key': `nurse-${Date.now()}-attempt` }
+    const create = await context.request.post(`${base}/api/patients`, { headers, data: { national_id: '1' } })
+    assert.equal(create.status(), 403)
   } finally {
     await context.close()
   }

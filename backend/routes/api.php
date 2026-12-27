@@ -4,6 +4,7 @@ use App\Enums\Permission;
 use App\Http\Controllers\Api\AlertController;
 use App\Http\Controllers\Api\AppointmentController;
 use App\Http\Controllers\Api\AssessmentController;
+use App\Http\Controllers\Api\AttachmentController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\DiagnosticTestController;
 use App\Http\Controllers\Api\InfusionController;
@@ -29,7 +30,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('/', 'index')->middleware($can(Permission::ViewPatients));
         Route::get('/{patient}', 'show')->middleware($can(Permission::ViewPatients));
         // التسجيل يتضمن التشخيص، لذلك يحتاج الصلاحيتين
-        Route::post('/', 'store')->middleware([$can(Permission::ManagePatients), $can(Permission::ManageClinical)]);
+        Route::post('/', 'store')->middleware([$can(Permission::ManagePatients), $can(Permission::ManageClinical), 'idempotent:patients']);
         Route::put('/{patient}', 'update')->middleware($can(Permission::ManagePatients));
         Route::delete('/{patient}', 'destroy')->middleware($can(Permission::DeletePatients));
         Route::post('/{patient}/restore', 'restore')->withTrashed()->middleware($can(Permission::DeletePatients));
@@ -50,11 +51,24 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
             'infusions' => [InfusionController::class, Permission::ManageCare],
         ];
 
+        // الإنشاء الذي قد يُعاد بعد انقطاع الاتصال يقبل Idempotency-Key
+        $idempotent = ['assessments' => 'idempotent:assessments'];
+
         foreach ($sections as $name => [$controller, $manage]) {
             Route::apiResource($name, $controller)->only(['index', 'show'])->middleware($can(Permission::ViewPatients));
-            Route::apiResource($name, $controller)->only(['store', 'update'])->middleware($can($manage));
+            Route::apiResource($name, $controller)->only(['store'])->middleware(array_filter([$can($manage), $idempotent[$name] ?? null]));
+            Route::apiResource($name, $controller)->only(['update'])->middleware($can($manage));
             Route::apiResource($name, $controller)->only(['destroy'])->middleware($can(Permission::DeletePatients));
         }
+
+        // المرفقات: صلاحية الرفع والحذف حسب نوع المرفق (Attachment::MANAGE)، والتنزيل لمن يرى المريض
+        Route::controller(AttachmentController::class)->prefix('attachments')->group(function () use ($can) {
+            Route::get('/', 'index')->middleware($can(Permission::ViewPatients));
+            Route::get('/{attachment}', 'show')->middleware($can(Permission::ViewPatients));
+            Route::get('/{attachment}/file', 'download')->middleware([$can(Permission::ViewPatients), 'throttle:60,1']);
+            Route::post('/', 'store')->middleware([$can(Permission::ViewPatients), 'idempotent:attachments', 'throttle:30,1']);
+            Route::delete('/{attachment}', 'destroy')->middleware($can(Permission::ViewPatients));
+        });
     });
 
     Route::controller(AppointmentController::class)->prefix('appointments')->group(function () use ($can) {

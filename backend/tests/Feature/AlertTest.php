@@ -53,6 +53,20 @@ class AlertTest extends TestCase
         $this->assertAlerts([], $old);
     }
 
+    public function test_mri_overdue_counts_from_the_end_of_a_partial_registration_date(): void
+    {
+        // اليوم 2026-06-15 والحد 12 شهراً: التسجيل «حزيران 2025» قد يكون في 30 حزيران، فلم يتأكد التأخر بعد
+        $month = $this->patient(['registration_date' => '2025-06-01', 'registration_date_precision' => 'month']);
+        $exactDay = $this->patient(['registration_date' => '2025-06-01']);
+        $year = $this->patient(['registration_date' => '2025-01-01', 'registration_date_precision' => 'year']);
+        $oldYear = $this->patient(['registration_date' => '2024-01-01', 'registration_date_precision' => 'year']);
+
+        $this->assertAlerts([], $month);
+        $this->assertAlerts(['mri_overdue:none' => 'warning'], $exactDay);
+        $this->assertAlerts([], $year);
+        $this->assertAlerts(['mri_overdue:none' => 'warning'], $oldYear);
+    }
+
     public function test_infusion_needs_a_recent_cbc(): void
     {
         $treatment = $this->treatment('Rituximab');

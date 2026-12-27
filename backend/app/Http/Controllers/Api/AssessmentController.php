@@ -8,6 +8,7 @@ use App\Http\Resources\AssessmentResource;
 use App\Models\NeuroAssessment;
 use App\Models\Patient;
 use App\Support\Assessments;
+use App\Support\Idempotency;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
@@ -27,9 +28,8 @@ class AssessmentController extends Controller
 
     public function store(AssessmentRequest $request, Patient $patient): JsonResponse
     {
-        $assessment = $patient->assessments()->create(Assessments::normalize($request->validated()));
-
-        return (new AssessmentResource($assessment->fresh()))->response()->setStatusCode(201);
+        // إعادة الطلب نفسه بعد انقطاع الاتصال تعيد التقييم نفسه ولا تكرره
+        return Idempotency::create($request, 'assessments', fn () => $patient->assessments()->create(Assessments::normalize($request->validated())));
     }
 
     public function update(AssessmentRequest $request, Patient $patient, NeuroAssessment $assessment): AssessmentResource

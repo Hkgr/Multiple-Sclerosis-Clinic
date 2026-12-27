@@ -1,11 +1,13 @@
 import { z } from 'zod'
 import { toAsciiDigits } from '../../../lib/digits'
 import { clinicToday, clinicYear } from '../../../lib/format'
+import type { DiagnosticTestRule } from '../../lookups/api'
 import type { JsonBody } from '../api'
 
 /*
  * نموذج تسجيل مريض: القيم نصوص كما في الحقول، ثم toPayload يبني طلب POST /patients.
  * قاعدة عامة: الحقل الفارغ يُحذف من الطلب (لا null ولا 0 ولا false ولا unknown).
+ * «لم يُسجَّل» (فارغ) يختلف عن «لا» وعن «غير معروف»: الأخيران خياران صريحان.
  */
 
 export const FINDING_CATEGORIES = ['dx_evidence', 'dis_region', 'dit_evidence', 'dx_supportive', 'exclusion_test'] as const
@@ -13,16 +15,15 @@ export type FindingCategory = (typeof FINDING_CATEGORIES)[number]
 /** القوائم التي فيها خيار «أخرى» يحتاج تفصيلاً */
 export const FINDING_OTHER: Partial<Record<FindingCategory, true>> = { dx_evidence: true, dit_evidence: true, exclusion_test: true }
 
-/** 1.4 فحوص التشخيص بترتيب النموذج الورقي، ونتائج كل فحص كما يقبلها الخادم */
-export const DIAGNOSTIC_TESTS = [
-  { type: 'csf_ocb', label: 'OCB', results: ['present', 'absent', 'not_done'] },
-  { type: 'kflc', label: 'KFLC', results: ['not_done'] },
-  { type: 'aqp4_igg', label: 'AQP4-IgG', results: ['negative', 'positive', 'not_done'] },
-  { type: 'mog_igg', label: 'MOG-IgG', results: ['negative', 'positive', 'not_done'] },
-  { type: 'vep', label: 'VEP', results: ['normal', 'abnormal', 'not_done'] },
-  { type: 'oct', label: 'OCT', results: ['not_done'] },
-] as const
-export type DiagnosticTestType = (typeof DIAGNOSTIC_TESTS)[number]['type']
+/** حقول فحوص 1.4 الرقمية وحدودها كما في الخادم (FormRules::diagnosticTest) */
+export const NUMERIC_TEST_FIELDS = {
+  kflc_index: { min: 0, max: 99999, integer: false },
+  rnfl_right_um: { min: 1, max: 500, integer: false },
+  rnfl_left_um: { min: 1, max: 500, integer: false },
+} as const
+type NumericTestField = keyof typeof NUMERIC_TEST_FIELDS
+export const NOT_DONE = 'not_done'
+
 export type DiagnosticTestValues = {
   result: string
   method: string
@@ -30,29 +31,26 @@ export type DiagnosticTestValues = {
   kflc_index: string
   rnfl_right_um: string
   rnfl_left_um: string
+  notes: string
 }
-const NUMERIC_TEST_FIELDS = {
-  kflc_index: { min: 0, max: 99999, integer: false },
-  rnfl_right_um: { min: 1, max: 500, integer: false },
-  rnfl_left_um: { min: 1, max: 500, integer: false },
-} as const
-
-const emptyTest = (): DiagnosticTestValues => ({ result: '', method: '', test_date: '', kflc_index: '', rnfl_right_um: '', rnfl_left_um: '' })
+const emptyTest = (): DiagnosticTestValues => ({ result: '', method: '', test_date: '', kflc_index: '', rnfl_right_um: '', rnfl_left_um: '', notes: '' })
 
 export type DatePrecision = '' | 'day' | 'month' | 'year'
 export type YesNo = '' | 'yes' | 'no'
 
 export type PatientFormValues = {
-  // الحقول الستة الإلزامية
+  // 01 الحقول الستة الإلزامية
   national_id: string
   full_name: string
   sex: string
   hospital_id: string
+  registration_precision: Exclude<DatePrecision, ''>
   registration_date: string
+  registration_month: string
+  registration_year: string
   diagnosis: string
-  phenotype: string
   diagnosis_other: string
-  // 1.1 بيانات المريض
+  // 02 المعلومات الشخصية والاجتماعية
   phone: string
   relative_phone: string
   governorate: string
@@ -73,16 +71,14 @@ export type PatientFormValues = {
   follow_up_status: string
   follow_up_status_date: string
   notes: string
-  research_consent: YesNo
-  consent_date: string
-  // 1.1 الأمراض المرافقة والحساسية والأدوية
+  // 03 الأمراض المرافقة والحساسية والأدوية
   no_comorbidities: boolean
   comorbidity_codes: string[]
   comorbidity_details: Record<string, string>
   no_known_allergies: boolean
   allergies: { allergen: string; reaction: string }[]
   medications: { drug_name: string; dose: string; is_current: boolean }[]
-  // 1.2 تاريخ المرض
+  // 04 تاريخ المرض
   first_symptom_year: string
   first_symptom_month: string
   first_attack_severity: string
@@ -92,12 +88,14 @@ export type PatientFormValues = {
   relapses_12m_before_registration: string
   symptom_codes: string[]
   symptom_details: Record<string, string>
-  // 1.3 و 1.4 تفاصيل التشخيص وأساسه
+  // 05 التشخيص ونمط المرض
+  phenotype: string
   disease_activity: string
   date_precision: DatePrecision
   date_day: string
   date_month: string
   date_year: string
+  // 06 أساس التشخيص والفحوص
   mcdonald_2024_met: string
   diagnostic_pathway: string
   dis_met: YesNo
@@ -106,18 +104,25 @@ export type PatientFormValues = {
   diagnosis_notes: string
   findings: Record<FindingCategory, string[]>
   finding_other: Partial<Record<FindingCategory, string>>
-  tests: Record<DiagnosticTestType, DiagnosticTestValues>
+  tests: Record<string, DiagnosticTestValues>
+  // 07 الموافقة البحثية والمرفقات
+  research_consent: YesNo
+  consent_date: string
+  /** يبقى في ذاكرة الصفحة فقط، ويُرفع بطلب مستقل بعد حفظ المريض */
+  consent_file: File | null
 }
 
-export function emptyPatientForm(): PatientFormValues {
+export function emptyPatientForm(testRules: DiagnosticTestRule[]): PatientFormValues {
   return {
     national_id: '',
     full_name: '',
     sex: '',
     hospital_id: '',
+    registration_precision: 'day',
     registration_date: clinicToday(),
+    registration_month: '',
+    registration_year: '',
     diagnosis: '',
-    phenotype: '',
     diagnosis_other: '',
     phone: '',
     relative_phone: '',
@@ -139,8 +144,6 @@ export function emptyPatientForm(): PatientFormValues {
     follow_up_status: '',
     follow_up_status_date: '',
     notes: '',
-    research_consent: '',
-    consent_date: '',
     no_comorbidities: false,
     comorbidity_codes: [],
     comorbidity_details: {},
@@ -156,6 +159,7 @@ export function emptyPatientForm(): PatientFormValues {
     relapses_12m_before_registration: '',
     symptom_codes: [],
     symptom_details: {},
+    phenotype: '',
     disease_activity: '',
     date_precision: '',
     date_day: '',
@@ -169,31 +173,35 @@ export function emptyPatientForm(): PatientFormValues {
     diagnosis_notes: '',
     findings: { dx_evidence: [], dis_region: [], dit_evidence: [], dx_supportive: [], exclusion_test: [] },
     finding_other: {},
-    tests: { csf_ocb: emptyTest(), kflc: emptyTest(), aqp4_igg: emptyTest(), mog_igg: emptyTest(), vep: emptyTest(), oct: emptyTest() },
+    tests: Object.fromEntries(testRules.map((rule) => [rule.code, emptyTest()])),
+    research_consent: '',
+    consent_date: '',
+    consent_file: null,
   }
 }
 
-/* ───────────── الأقسام: لفتح القسم الذي فيه خطأ ───────────── */
+/* ───────────── الأقسام: لفتح القسم الذي فيه خطأ وعدّ أخطائه ───────────── */
 
-export type SectionId = 'core' | 'personal' | 'lists' | 'history' | 'diagnosis'
+export const SECTION_IDS = ['core', 'personal', 'lists', 'history', 'diagnosis', 'basis', 'consent'] as const
+export type SectionId = (typeof SECTION_IDS)[number]
 
 const SECTION_FIELDS: Record<Exclude<SectionId, 'core'>, string[]> = {
   personal: [
     'phone', 'relative_phone', 'governorate', 'area_type', 'birth_year', 'birth_month', 'marital_status',
     'education_level', 'occupation', 'employment_status', 'smoking_status', 'pack_years', 'height_cm', 'weight_kg',
     'family_history_ms', 'ebv_history', 'reproductive_status', 'follow_up_status', 'follow_up_status_date', 'notes',
-    'research_consent', 'consent_date',
   ],
   lists: ['no_comorbidities', 'comorbidity_codes', 'comorbidity_details', 'no_known_allergies', 'allergies', 'medications'],
   history: [
     'first_symptom_year', 'first_symptom_month', 'first_attack_severity', 'first_attack_recovery', 'prior_dmt',
     'relapses_before_registration', 'relapses_12m_before_registration', 'symptom_codes', 'symptom_details',
   ],
-  diagnosis: [
-    'disease_activity', 'date_precision', 'date_day', 'date_month', 'date_year', 'mcdonald_2024_met',
-    'diagnostic_pathway', 'dis_met', 'dit_met', 'alternatives_excluded', 'diagnosis_notes', 'findings', 'finding_other',
-    'findings_error', 'tests',
+  diagnosis: ['phenotype', 'disease_activity', 'date_precision', 'date_day', 'date_month', 'date_year'],
+  basis: [
+    'mcdonald_2024_met', 'diagnostic_pathway', 'dis_met', 'dit_met', 'alternatives_excluded', 'diagnosis_notes',
+    'findings', 'finding_other', 'findings_error', 'tests',
   ],
+  consent: ['research_consent', 'consent_date', 'consent_file'],
 }
 
 export function sectionOf(path: string): SectionId {
@@ -236,27 +244,34 @@ function rangeIssue(value: string, { min, max, integer }: { min: number; max: nu
 
 const pad = (value: string) => clean(value).padStart(2, '0')
 
-/** تاريخ التشخيص حسب دقته: أول يوم من الشهر أو السنة، والدقة تُرسل معه */
-export function diagnosisDate(values: PatientFormValues): { date: string; precision: Exclude<DatePrecision, ''> } | null {
-  switch (values.date_precision) {
+type PartialDate = { date: string; precision: Exclude<DatePrecision, ''> }
+
+/** تاريخ بدقة الشهر أو السنة: يُحفظ أول يوم منهما مع الدقة، ولا يُعرض كيوم معروف */
+function partialDate(precision: DatePrecision, day: string, month: string, year: string): PartialDate | null {
+  switch (precision) {
     case 'day':
-      return isBlank(values.date_day) ? null : { date: clean(values.date_day), precision: 'day' }
+      return isBlank(day) ? null : { date: clean(day), precision: 'day' }
     case 'month':
-      return isBlank(values.date_year) || isBlank(values.date_month)
-        ? null
-        : { date: `${clean(values.date_year)}-${pad(values.date_month)}-01`, precision: 'month' }
+      return isBlank(year) || isBlank(month) ? null : { date: `${clean(year)}-${pad(month)}-01`, precision: 'month' }
     case 'year':
-      return isBlank(values.date_year) ? null : { date: `${clean(values.date_year)}-01-01`, precision: 'year' }
+      return isBlank(year) ? null : { date: `${clean(year)}-01-01`, precision: 'year' }
     default:
       return null
   }
 }
 
+export const diagnosisDate = (values: PatientFormValues) => partialDate(values.date_precision, values.date_day, values.date_month, values.date_year)
+export const registrationDate = (values: PatientFormValues) =>
+  partialDate(values.registration_precision, values.registration_date, values.registration_month, values.registration_year)
+
+/** فحص لم يُجرَ: تُخفى حقوله الأخرى ولا تُرسل، وتبقى الملاحظات */
+export const testIsNotDone = (test: DiagnosticTestValues) => test.result === NOT_DONE
+
 /* ───────────── التحقق في المتصفح (الخادم يبقى المرجع) ───────────── */
 
 type Issue = { path: (string | number)[]; message: string }
 
-function validate(values: PatientFormValues): Issue[] {
+function validate(values: PatientFormValues, testRules: DiagnosticTestRule[]): Issue[] {
   const issues: Issue[] = []
   const add = (path: string | (string | number)[], message: string) =>
     issues.push({ path: Array.isArray(path) ? path : path.split('.'), message })
@@ -279,18 +294,38 @@ function validate(values: PatientFormValues): Issue[] {
     const issue = pastDateIssue(value, after)
     if (issue) add(field, issue)
   }
+  /** شهر/سنة أو سنة فقط: السنة مطلوبة، والتاريخ الناتج لا يسبق الحد ولا يتجاوز اليوم */
+  const partial = (precision: DatePrecision, fields: { month: keyof PatientFormValues; year: keyof PatientFormValues }, minYear: number, required: boolean) => {
+    const year = String(values[fields.year])
+    const month = String(values[fields.month])
+    if (isBlank(year)) {
+      if (required || (precision === 'month' && !isBlank(month))) add(fields.year, precision === 'month' ? 'أدخل السنة مع الشهر.' : 'أدخل السنة.')
+    } else {
+      const issue = rangeIssue(year, { min: minYear, max: thisYear, integer: true })
+      if (issue) add(fields.year, issue)
+    }
+    if (precision === 'month' && isBlank(month) && (required || !isBlank(year))) add(fields.month, 'اختر الشهر، أو اختر «السنة فقط».')
+  }
 
-  // الحقول الستة
+  // 01: الحقول الستة
   text('national_id', 30, true, 'الرقم الوطني')
   text('full_name', 150, true, 'الاسم الكامل')
   if (!values.sex) add('sex', 'اختر الجنس.')
   if (!values.hospital_id) add('hospital_id', 'اختر المستشفى.')
-  if (isBlank(values.registration_date)) add('registration_date', 'أدخل تاريخ التسجيل.')
-  else date('registration_date')
+  if (values.registration_precision === 'day') {
+    if (isBlank(values.registration_date)) add('registration_date', 'أدخل تاريخ التسجيل.')
+    else date('registration_date')
+  } else {
+    partial(values.registration_precision, { month: 'registration_month', year: 'registration_year' }, 1951, true)
+    const built = registrationDate(values)
+    if (built && built.date > clinicToday() && INTEGER.test(clean(values.registration_year))) {
+      add('registration_year', 'التاريخ لا يمكن أن يكون في المستقبل.')
+    }
+  }
   if (!values.diagnosis) add('diagnosis', 'اختر التشخيص.')
   if (values.diagnosis === 'other') text('diagnosis_other', 150, true, 'التشخيص الآخر')
 
-  // 1.1
+  // 02
   text('phone', 30)
   text('relative_phone', 30)
   number('birth_year', { min: 1900, max: thisYear, integer: true })
@@ -300,10 +335,9 @@ function validate(values: PatientFormValues): Issue[] {
   number('height_cm', { min: 30, max: 250, integer: false })
   number('weight_kg', { min: 1, max: 400, integer: false })
   date('follow_up_status_date')
-  date('consent_date')
   text('notes', 5000)
 
-  // «لا يوجد» مع سجلات: تعارض يحلّه الطبيب، ولا يُمسح شيء تلقائياً
+  // 03: «لا يوجد» مع سجلات تعارض يحلّه الطبيب، ولا يُمسح شيء تلقائياً
   if (values.no_comorbidities && values.comorbidity_codes.length > 0) {
     add('no_comorbidities', 'اخترت «لا توجد أمراض مرافقة» مع أمراض محددة. ألغِ أحدهما.')
   }
@@ -324,7 +358,7 @@ function validate(values: PatientFormValues): Issue[] {
     if (clean(row.dose).length > 150) add(['medications', index, 'dose'], 'الحد الأقصى 150 محرفاً.')
   })
 
-  // 1.2
+  // 04: السنة لا تُطلب إلا مع الشهر
   number('first_symptom_year', { min: 1900, max: thisYear, integer: true })
   if (!isBlank(values.first_symptom_month) && isBlank(values.first_symptom_year)) {
     add('first_symptom_year', 'أدخل سنة أول عرض مع الشهر.')
@@ -340,51 +374,57 @@ function validate(values: PatientFormValues): Issue[] {
     if (clean(values.symptom_details[code] ?? '').length > 255) add(['symptom_details', code], 'الحد الأقصى 255 محرفاً.')
   }
 
-  // 1.3 و 1.4
+  // 05
   if (values.date_precision === 'day' && !isBlank(values.date_day)) {
     const issue = pastDateIssue(clean(values.date_day), '1900-01-01')
     if (issue) add('date_day', issue)
   }
   if (values.date_precision === 'month' || values.date_precision === 'year') {
-    const yearIssue = isBlank(values.date_year) ? null : rangeIssue(values.date_year, { min: 1901, max: thisYear, integer: true })
-    if (yearIssue) add('date_year', yearIssue)
-    if (values.date_precision === 'month' && isBlank(values.date_month) !== isBlank(values.date_year)) {
-      add(isBlank(values.date_year) ? 'date_year' : 'date_month', 'أدخل الشهر والسنة معاً، أو اختر «السنة فقط».')
-    }
+    partial(values.date_precision, { month: 'date_month', year: 'date_year' }, 1901, false)
     const built = diagnosisDate(values)
-    if (!yearIssue && built && built.date > clinicToday()) add('date_year', 'التاريخ لا يمكن أن يكون في المستقبل.')
+    if (built && built.date > clinicToday() && INTEGER.test(clean(values.date_year))) add('date_year', 'التاريخ لا يمكن أن يكون في المستقبل.')
   }
+
+  // 06
   text('diagnosis_notes', 5000)
   for (const category of FINDING_CATEGORIES) {
     if (clean(values.finding_other[category] ?? '').length > 255) add(['finding_other', category], 'الحد الأقصى 255 محرفاً.')
   }
-
-  // فحوص التشخيص: التاريخ أو الطريقة وحدهما لا يكفيان، والفحص الذي لم يُجرَ بلا قيمة
-  for (const { type } of DIAGNOSTIC_TESTS) {
-    const test = values.tests[type]
+  // الفحوص: التاريخ أو الطريقة أو الملاحظات وحدها لا تكفي، والفحص الذي لم يُجرَ بلا قيم
+  for (const rule of testRules) {
+    const test = values.tests[rule.code]
+    if (!test) continue
+    if (clean(test.notes).length > 500) add(['tests', rule.code, 'notes'], 'الحد الأقصى 500 محرف.')
+    if (testIsNotDone(test)) continue
     let hasValue = false
-    for (const [field, limits] of Object.entries(NUMERIC_TEST_FIELDS)) {
-      const value = test[field as keyof typeof NUMERIC_TEST_FIELDS]
+    for (const field of rule.fields) {
+      if (!(field in NUMERIC_TEST_FIELDS)) continue
+      const value = test[field as NumericTestField]
       if (isBlank(value)) continue
       hasValue = true
-      const issue = test.result === 'not_done' ? 'لا تُدخل قيمة لفحص لم يُجرَ.' : rangeIssue(value, limits)
-      if (issue) add(['tests', type, field], issue)
+      const issue = rangeIssue(value, NUMERIC_TEST_FIELDS[field as NumericTestField])
+      if (issue) add(['tests', rule.code, field], issue)
     }
     if (!isBlank(test.test_date)) {
       const issue = pastDateIssue(clean(test.test_date), '1950-01-01')
-      if (issue) add(['tests', type, 'test_date'], issue)
+      if (issue) add(['tests', rule.code, 'test_date'], issue)
     }
-    if (test.method && test.result === 'not_done') add(['tests', type, 'method'], 'لا تُدخل طريقة لفحص لم يُجرَ.')
-    if (!test.result && !hasValue && (test.method || !isBlank(test.test_date))) add(['tests', type, 'result'], 'أدخل نتيجة الفحص.')
+    const extra = (rule.fields.includes('method') && test.method !== '') || !isBlank(test.test_date) || !isBlank(test.notes)
+    if (!test.result && !hasValue && extra) add(['tests', rule.code, 'result'], 'أدخل نتيجة الفحص، أو امسح التاريخ والملاحظات.')
   }
+
+  // 07: الموافقة لا تُفترض، والتاريخ والملف مع «نعم» فقط
+  if (values.research_consent === 'yes') date('consent_date')
 
   return issues
 }
 
 /** schema لـ zodResolver: القيم تمر كما هي، والأخطاء بمساراتها في النموذج */
-export const patientFormSchema = z.custom<PatientFormValues>().superRefine((values, context) => {
-  for (const issue of validate(values)) context.addIssue({ code: 'custom', path: issue.path, message: issue.message })
-})
+export function patientFormSchema(testRules: DiagnosticTestRule[]) {
+  return z.custom<PatientFormValues>().superRefine((values, context) => {
+    for (const issue of validate(values, testRules)) context.addIssue({ code: 'custom', path: issue.path, message: issue.message })
+  })
+}
 
 /* ───────────── بناء الطلب ───────────── */
 
@@ -397,15 +437,19 @@ function putNumber(body: JsonBody, key: string, value: string) {
   if (text !== '') body[key] = Number(text) // الصفر يبقى صفراً
 }
 
-export function toPayload(values: PatientFormValues): JsonBody {
+export function toPayload(values: PatientFormValues, testRules: DiagnosticTestRule[]): JsonBody {
   const body: JsonBody = {}
   put(body, 'national_id', values.national_id)
   put(body, 'full_name', values.full_name)
   body.sex = values.sex
   body.hospital_id = Number(values.hospital_id)
-  put(body, 'registration_date', values.registration_date)
+  const registered = registrationDate(values)
+  if (registered) {
+    body.registration_date = registered.date
+    body.registration_date_precision = registered.precision
+  }
 
-  // 1.1
+  // 02
   put(body, 'phone', values.phone)
   put(body, 'relative_phone', values.relative_phone)
   put(body, 'governorate', values.governorate)
@@ -428,10 +472,8 @@ export function toPayload(values: PatientFormValues): JsonBody {
   put(body, 'follow_up_status', values.follow_up_status)
   put(body, 'follow_up_status_date', values.follow_up_status_date)
   put(body, 'notes', values.notes)
-  if (values.research_consent) body.research_consent = values.research_consent === 'yes'
-  put(body, 'consent_date', values.consent_date)
 
-  // «لم يُسجّل» = لا شيء يُرسل. «لا يوجد» صريح فقط
+  // 03: «لم يُسجّل» = لا شيء يُرسل. «لا يوجد» صريح فقط
   if (values.no_comorbidities) body.no_comorbidities = true
   if (values.comorbidity_codes.length > 0) {
     body.comorbidities = values.comorbidity_codes.map((code) => {
@@ -456,15 +498,15 @@ export function toPayload(values: PatientFormValues): JsonBody {
     })
   }
 
-  // التشخيص: النمط مع MS فقط، والتشخيص الآخر مع «أخرى» فقط
+  // 05 و06: التشخيص. النمط مع MS فقط، والتشخيص الآخر مع «أخرى» فقط
   const diagnosis: JsonBody = { diagnosis: values.diagnosis }
   if (values.diagnosis === 'ms') put(diagnosis, 'phenotype', values.phenotype)
   if (values.diagnosis === 'other') put(diagnosis, 'diagnosis_other', values.diagnosis_other)
   put(diagnosis, 'disease_activity', values.disease_activity)
-  const date = diagnosisDate(values)
-  if (date) {
-    diagnosis.diagnosis_date = date.date
-    diagnosis.diagnosis_date_precision = date.precision
+  const diagnosed = diagnosisDate(values)
+  if (diagnosed) {
+    diagnosis.diagnosis_date = diagnosed.date
+    diagnosis.diagnosis_date_precision = diagnosed.precision
   }
   put(diagnosis, 'mcdonald_2024_met', values.mcdonald_2024_met)
   put(diagnosis, 'diagnostic_pathway', values.diagnostic_pathway)
@@ -476,10 +518,10 @@ export function toPayload(values: PatientFormValues): JsonBody {
   if (findings.length > 0) diagnosis.findings = findings
   body.diagnosis = diagnosis
 
-  const tests = diagnosticTestRows(values)
+  const tests = diagnosticTestRows(values, testRules)
   if (tests.length > 0) body.diagnostic_tests = tests
 
-  // تاريخ المرض: لا يُرسل إن كان فارغاً كله
+  // 04: لا يُرسل إن كان فارغاً كله
   const history: JsonBody = {}
   putNumber(history, 'first_symptom_year', values.first_symptom_year)
   putNumber(history, 'first_symptom_month', values.first_symptom_month)
@@ -497,6 +539,10 @@ export function toPayload(values: PatientFormValues): JsonBody {
   }
   if (Object.keys(history).length > 0) body.history = history
 
+  // 07: الموافقة صريحة فقط، والتاريخ مع «نعم»
+  if (values.research_consent) body.research_consent = values.research_consent === 'yes'
+  if (values.research_consent === 'yes') put(body, 'consent_date', values.consent_date)
+
   return body
 }
 
@@ -513,18 +559,22 @@ export function findingRows(values: PatientFormValues): JsonBody[] {
   return rows
 }
 
-/** الفحوص التي أُدخل فيها شيء فقط. الترتيب يُستخدم أيضاً لأخطاء diagnostic_tests.N */
-export function diagnosticTestRows(values: PatientFormValues): JsonBody[] {
-  return DIAGNOSTIC_TESTS.flatMap(({ type }) => {
-    const test = values.tests[type]
+/** الفحوص التي أُدخل فيها شيء فقط، بحقولها المسموحة. الترتيب يُستخدم أيضاً لأخطاء diagnostic_tests.N */
+export function diagnosticTestRows(values: PatientFormValues, testRules: DiagnosticTestRule[]): JsonBody[] {
+  return testRules.flatMap((rule) => {
+    const test = values.tests[rule.code]
+    if (!test) return []
     const row: JsonBody = {}
     put(row, 'result', test.result)
-    put(row, 'method', test.method)
-    put(row, 'test_date', test.test_date)
-    putNumber(row, 'kflc_index', test.kflc_index)
-    putNumber(row, 'rnfl_right_um', test.rnfl_right_um)
-    putNumber(row, 'rnfl_left_um', test.rnfl_left_um)
-    return Object.keys(row).length > 0 ? [{ test_type: type, ...row }] : []
+    if (!testIsNotDone(test)) {
+      if (rule.fields.includes('method')) put(row, 'method', test.method)
+      put(row, 'test_date', test.test_date)
+      for (const field of rule.fields) {
+        if (field in NUMERIC_TEST_FIELDS) putNumber(row, field, test[field as NumericTestField])
+      }
+    }
+    put(row, 'notes', test.notes)
+    return Object.keys(row).length > 0 ? [{ test_type: rule.code, ...row }] : []
   })
 }
 
@@ -537,10 +587,13 @@ const HISTORY_FIELDS = new Set(SECTION_FIELDS.history)
 const DIAGNOSIS_RENAMES: Record<string, string> = { diagnosis: 'diagnosis', notes: 'diagnosis_notes' }
 
 /** مسار الحقل في النموذج لمفتاح خطأ Laravel، أو null إن لم يكن له حقل */
-export function formPathForServerKey(key: string, values: PatientFormValues): string | null {
+export function formPathForServerKey(key: string, values: PatientFormValues, testRules: DiagnosticTestRule[]): string | null {
   const parts = key.split('.')
   const [root, second, third] = parts
 
+  if (root === 'registration_date' || root === 'registration_date_precision') {
+    return values.registration_precision === 'day' ? 'registration_date' : 'registration_year'
+  }
   if (root === 'diagnosis') {
     if (second === undefined) return 'diagnosis'
     if (second === 'diagnosis_date' || second === 'diagnosis_date_precision') {
@@ -558,7 +611,7 @@ export function formPathForServerKey(key: string, values: PatientFormValues): st
     return HISTORY_FIELDS.has(second) ? second : null
   }
   if (root === 'diagnostic_tests') {
-    const row = second === undefined ? undefined : diagnosticTestRows(values)[Number(second)]
+    const row = second === undefined ? undefined : diagnosticTestRows(values, testRules)[Number(second)]
     if (!row) return 'findings_error'
     return `tests.${String(row.test_type)}.${third && third in emptyTest() ? third : 'result'}`
   }
@@ -567,19 +620,22 @@ export function formPathForServerKey(key: string, values: PatientFormValues): st
     if (second === undefined) return root === 'allergies' ? 'no_known_allergies' : 'medications'
     return third ? `${root}.${second}.${third}` : `${root}.${second}`
   }
-  const flat: string[] = [...SECTION_FIELDS.personal, 'national_id', 'full_name', 'sex', 'hospital_id', 'registration_date']
+  const flat: string[] = [...SECTION_FIELDS.personal, 'national_id', 'full_name', 'sex', 'hospital_id', 'research_consent', 'consent_date']
   if (flat.includes(root) && parts.length === 1) return root
   if (root === 'no_comorbidities' || root === 'no_known_allergies') return root
   return null
 }
 
-/** التسميات العربية للحقول، لاستبدال أي اسم تقني يرد في رسالة الخادم */
+/** التسميات العربية للحقول، لملخص الأخطاء ولاستبدال أي اسم تقني يرد في رسالة الخادم */
 export const FIELD_LABELS: Record<string, string> = {
   national_id: 'الرقم الوطني',
   full_name: 'الاسم الكامل',
   sex: 'الجنس',
   hospital_id: 'المستشفى',
+  registration_precision: 'دقة تاريخ التسجيل',
   registration_date: 'تاريخ التسجيل',
+  registration_month: 'شهر التسجيل',
+  registration_year: 'سنة التسجيل',
   diagnosis: 'التشخيص',
   phenotype: 'نمط التصلب المتعدد',
   diagnosis_other: 'التشخيص الآخر',
@@ -602,9 +658,10 @@ export const FIELD_LABELS: Record<string, string> = {
   reproductive_status: 'الحالة الإنجابية',
   follow_up_status: 'حالة المتابعة',
   follow_up_status_date: 'تاريخ حالة المتابعة',
-  notes: 'الملاحظات',
+  notes: 'الملاحظات العامة',
   research_consent: 'موافقة البحث العلمي',
   consent_date: 'تاريخ الموافقة',
+  consent_file: 'نسخة الموافقة الموقّعة',
   no_comorbidities: 'لا توجد أمراض مرافقة',
   comorbidity_codes: 'الأمراض المرافقة',
   no_known_allergies: 'لا توجد حساسية دوائية معروفة',
@@ -638,18 +695,24 @@ export const FIELD_LABELS: Record<string, string> = {
 }
 
 const TEST_FIELD_LABELS: Record<string, string> = {
-  method: 'طريقة الفحص',
+  result: 'النتيجة',
+  method: 'الطريقة',
   test_date: 'تاريخ الفحص',
   kflc_index: 'مشعر KFLC',
-  rnfl_right_um: 'سماكة RNFL يمين',
-  rnfl_left_um: 'سماكة RNFL يسار',
+  rnfl_right_um: 'RNFL يمين',
+  rnfl_left_um: 'RNFL يسار',
+  notes: 'الملاحظات',
 }
 
-export function labelForPath(path: string): string {
+/** testNames: أسماء الفحوص من القوائم، مثل «OCB في CSF» */
+export function labelForPath(path: string, testNames: Record<string, string> = {}): string {
   if (FIELD_LABELS[path]) return FIELD_LABELS[path]
-  const [root, , field] = path.split('.')
+  const [root, key, field] = path.split('.')
   if (root === 'allergies') return field === 'reaction' ? 'رد الفعل التحسسي' : 'مادة الحساسية'
-  if (root === 'tests') return TEST_FIELD_LABELS[field] ?? 'نتيجة الفحص'
   if (root === 'medications') return field === 'dose' ? 'الجرعة' : 'اسم الدواء'
+  if (root === 'tests') return `${testNames[key] ?? key}: ${TEST_FIELD_LABELS[field] ?? 'النتيجة'}`
+  if (root === 'comorbidity_details') return 'الأمراض المرافقة: التفاصيل'
+  if (root === 'symptom_details') return 'نوع العرض الأول: التفاصيل'
+  if (root === 'finding_other') return 'أسس التشخيص: تفاصيل «أخرى»'
   return FIELD_LABELS[root] ?? 'الحقل'
 }

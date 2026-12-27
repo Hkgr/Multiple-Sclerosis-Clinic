@@ -38,6 +38,16 @@ return [
             'report' => false,
         ],
 
+        // مرفقات المرضى: خارج مجلد الويب، ولا رابط مباشر لها. تُنزَّل فقط عبر API بعد التحقق من الصلاحية
+        'attachments' => [
+            'driver' => 'local',
+            'root' => storage_path('app/private/attachments'),
+            'serve' => false,
+            'visibility' => 'private',
+            'throw' => true,
+            'report' => false,
+        ],
+
         'public' => [
             'driver' => 'local',
             'root' => storage_path('app/public'),

@@ -139,18 +139,26 @@ class PatientTest extends TestCase
         ];
     }
 
-    public function test_repeating_a_positive_test_needs_confirmation(): void
+    public function test_a_positive_test_is_not_repeated_but_can_be_corrected(): void
     {
         $patient = $this->register(['diagnostic_tests' => [['test_type' => 'csf_ocb', 'result' => 'present'], ['test_type' => 'mog_igg', 'result' => 'negative']]]);
         $url = "/api/patients/$patient[id]/diagnostic-tests";
 
-        $this->postJson($url, ['test_type' => 'mog_igg', 'result' => 'positive'])->assertCreated();
-        $this->postJson($url, ['test_type' => 'csf_ocb', 'result' => 'absent'])->assertJsonValidationErrors('confirm_repeat');
-        $test = $this->postJson($url, ['test_type' => 'csf_ocb', 'result' => 'absent', 'confirm_repeat' => true])->assertCreated()->json('data');
-        $this->getJson($url)->assertJsonCount(4, 'data');
+        // سلبي يُعاد، وإيجابي لا يُعاد بأي نتيجة، ولا يوجد تأكيد يتجاوز ذلك (جواب العيادة)
+        $test = $this->postJson($url, ['test_type' => 'mog_igg', 'result' => 'negative', 'test_date' => '2026-01-01'])->assertCreated()->json('data');
+        $this->postJson($url, ['test_type' => 'csf_ocb', 'result' => 'absent'])->assertJsonValidationErrors('test_type');
+        $this->postJson($url, ['test_type' => 'csf_ocb', 'result' => 'absent', 'confirm_repeat' => true])->assertJsonValidationErrors('test_type');
+        $this->getJson($url)->assertJsonCount(3, 'data');
 
+        // التصحيح بالتعديل: الإيجابي نفسه يُصحَّح، ونتيجة إيجابية ثانية للفحص نفسه تُرفض
+        $ocb = collect($this->getJson($url)->json('data'))->firstWhere('test_type', 'csf_ocb');
+        $this->putJson("$url/$ocb[id]", ['test_date' => '2025-12-01'] + Arr::except($ocb, 'id'))->assertOk()->assertJsonPath('data.test_date', '2025-12-01');
+        $this->postJson($url, ['test_type' => 'mog_igg', 'result' => 'positive'])->assertCreated();
+        $this->putJson("$url/$test[id]", ['result' => 'positive'] + Arr::except($test, 'id'))->assertJsonValidationErrors('result');
         $this->putJson("$url/$test[id]", ['result' => 'not_done'] + Arr::except($test, 'id'))->assertOk()->assertJsonPath('data.result', 'not_done');
         $this->putJson("$url/$test[id]", ['test_type' => 'csf_ocb', 'result' => 'absent'])->assertJsonValidationErrors('test_date');
+        $this->putJson("$url/$test[id]", ['test_type' => 'csf_ocb'] + Arr::except($test, 'id'))->assertJsonValidationErrors('test_type');
+
         $this->deleteJson("$url/$test[id]")->assertForbidden();
         $other = $this->register(['national_id' => '2']);
         $this->getJson("/api/patients/$other[id]/diagnostic-tests/$test[id]")->assertNotFound();

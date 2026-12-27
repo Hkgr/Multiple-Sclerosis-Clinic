@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { CircleAlert, LoaderCircle, Search, TriangleAlert } from 'lucide-react'
+import { CircleAlert, LoaderCircle, RotateCcw, TriangleAlert } from 'lucide-react'
 import { FormProvider, useForm, useWatch, type FieldPath } from 'react-hook-form'
 import { toast } from 'sonner'
 import { CheckboxField, RadioChips, SelectField, TextField, type Option } from '../../../components/form/fields'
@@ -13,7 +13,7 @@ import { localizeServerMessage } from '../../../lib/serverMessages'
 import { useLeaveGuard } from '../../../lib/useLeaveGuard'
 import type { Lookups } from '../../lookups/api'
 import { lookupOptions } from '../../lookups/hooks'
-import { assessmentKeys, createAssessment, fetchAssessments, isUncertain, type SavedPatient } from '../api'
+import { assessmentKeys, createAssessment, isUncertain, newAttemptKey, type JsonBody, type SavedPatient } from '../api'
 import {
   ASSESSMENT_LABELS,
   assessmentFormSchema,
@@ -33,14 +33,18 @@ const subheading = 'col-span-full mt-2 border-t border-navy-800/[0.06] pt-5 text
 type Status =
   | { kind: 'idle' }
   | { kind: 'error'; message: string }
-  | { kind: 'uncertain'; verified: 'no' | 'checking' | 'not-found' | 'failed'; message?: string }
+  /** الطلب أُرسل ولم يصل جواب مؤكد: يُعاد بالمفتاح نفسه، فلا يتكرر التقييم */
+  | { kind: 'uncertain'; checking: boolean; again?: boolean }
 
-type AssessmentFormProps = { patient: SavedPatient; lookups: Lookups; onSaved: () => void; onSkip: () => void }
+type Attempt = { key: string; payload: JsonBody }
+
+type AssessmentFormProps = { patient: SavedPatient; lookups: Lookups; onSaved: (replayed: boolean) => void; onSkip: () => void }
 
 export function AssessmentForm({ patient, lookups, onSaved, onSkip }: AssessmentFormProps) {
   const queryClient = useQueryClient()
   const formRef = useRef<HTMLFormElement>(null)
   const submitting = useRef(false)
+  const attempt = useRef<Attempt | null>(null)
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
   const [confirmSkip, setConfirmSkip] = useState(false)
   const options = (category: string): Option[] => lookupOptions(lookups, category).map((option) => ({ value: option.code, label: option.label_ar }))
@@ -52,64 +56,59 @@ export function AssessmentForm({ patient, lookups, onSaved, onSkip }: Assessment
     shouldFocusError: false,
   })
   const unable = useWatch({ control: form.control, name: 't25fw_unable' })
-  const mutation = useMutation({ mutationFn: (values: AssessmentFormValues) => createAssessment(patient.id, toAssessmentPayload(values)), retry: false })
+  const mutation = useMutation({ mutationFn: (current: Attempt) => createAssessment(patient.id, current.payload, current.key), retry: false })
   const blocker = useLeaveGuard(form.formState.isDirty && !mutation.isSuccess)
-  const locked = status.kind === 'uncertain' && status.verified !== 'not-found'
+  const uncertain = status.kind === 'uncertain'
 
-  function done() {
-    void queryClient.invalidateQueries({ queryKey: assessmentKeys.patient(patient.id) })
-    void queryClient.invalidateQueries({ queryKey: ['appointments'] })
-    onSaved()
-  }
-
-  function submit(values: AssessmentFormValues) {
-    if (submitting.current || locked) return
+  function send(current: Attempt) {
+    if (submitting.current) return
     submitting.current = true
-    setStatus({ kind: 'idle' })
-    mutation.mutate(values, {
+    mutation.mutate(current, {
       onSettled: () => {
         submitting.current = false
       },
-      onSuccess: done,
+      onSuccess: ({ replayed }) => {
+        attempt.current = null
+        void queryClient.invalidateQueries({ queryKey: assessmentKeys.patient(patient.id) })
+        void queryClient.invalidateQueries({ queryKey: ['appointments'] })
+        onSaved(replayed)
+      },
       onError: (error) => {
         const apiError = toApiError(error)
+        if (isUncertain(apiError)) {
+          setStatus((previous) => ({ kind: 'uncertain', checking: false, again: previous.kind === 'uncertain' }))
+          return
+        }
+        attempt.current = null
         if (apiError.kind === 'validation') {
           for (const [key, messages] of Object.entries(apiError.fieldErrors)) {
             const path = (key in ASSESSMENT_LABELS ? key : 'notes') as FieldPath<AssessmentFormValues>
             form.setError(path, { type: 'server', message: localizeServerMessage(messages[0] ?? '', key, ASSESSMENT_LABELS[key] ?? null) })
           }
-          setStatus({ kind: 'error', message: 'تم تسجيل المريض، وتعذّر حفظ التقييم العصبي. راجع الحقول المعلّمة ثم أعد المحاولة.' })
+          setStatus({ kind: 'error', message: 'المريض مسجّل، وتعذّر حفظ التقييم العصبي. راجع الحقول المعلّمة ثم أعد المحاولة.' })
           focusFirstInvalid(formRef.current)
-          return
-        }
-        if (isUncertain(apiError)) {
-          setStatus({ kind: 'uncertain', verified: 'no' })
           return
         }
         if (apiError.kind === 'unauthenticated') {
           toast.error('انتهت الجلسة. المريض مسجّل، لكن التقييم العصبي لم يُحفظ.')
           return
         }
-        setStatus({ kind: 'error', message: `تم تسجيل المريض، وتعذّر حفظ التقييم العصبي. ${apiError.message}` })
+        setStatus({ kind: 'error', message: `المريض مسجّل، وتعذّر حفظ التقييم العصبي. ${apiError.message}` })
       },
     })
   }
 
-  /** قبل إعادة الإرسال بعد رد غامض: هل سُجّل تقييم أساسي بالتاريخ نفسه؟ */
-  async function verify() {
-    setStatus({ kind: 'uncertain', verified: 'checking' })
-    try {
-      const date = form.getValues('assessment_date')
-      const list = await fetchAssessments(patient.id)
-      if (list.some((item) => item.context === 'baseline' && item.assessment_date.slice(0, 10) === date)) {
-        toast.success('وُجد التقييم العصبي في السجل: تم حفظه سابقاً.')
-        done()
-      } else {
-        setStatus({ kind: 'uncertain', verified: 'not-found' })
-      }
-    } catch (error) {
-      setStatus({ kind: 'uncertain', verified: 'failed', message: toApiError(error).message })
-    }
+  function submit(values: AssessmentFormValues) {
+    if (submitting.current || uncertain) return
+    setStatus({ kind: 'idle' })
+    attempt.current = { key: newAttemptKey(), payload: toAssessmentPayload(values) }
+    send(attempt.current)
+  }
+
+  function confirmAttempt() {
+    if (!attempt.current) return
+    setStatus({ kind: 'uncertain', checking: true })
+    send(attempt.current)
   }
 
   return (
@@ -123,7 +122,7 @@ export function AssessmentForm({ patient, lookups, onSaved, onSkip }: Assessment
       >
         <div>
           <h2 id="assessment-heading" className="font-display text-lg font-semibold">
-            1.5 التقييم العصبي الأساسي ودرجة EDSS
+            08 · التقييم العصبي الأساسي ودرجة EDSS
           </h2>
           <p className="mt-1 text-sm text-navy-800/60">
             للمريض <bdi className="font-semibold tabular-nums">{patient.code}</bdi>. كل الحقول اختيارية، لكن يلزم إدخال نتيجة واحدة على الأقل.
@@ -141,30 +140,25 @@ export function AssessmentForm({ patient, lookups, onSaved, onSkip }: Assessment
             <div className="flex items-start gap-3">
               <TriangleAlert className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
               <div className="space-y-1 leading-relaxed">
-                <p className="font-semibold">تم تسجيل المريض، وحفظ التقييم العصبي غير مؤكد.</p>
-                <p>
-                  {status.verified === 'not-found'
-                    ? 'لم يُعثر على تقييم أساسي بهذا التاريخ، أي أنه لم يُحفظ. يمكنك الحفظ مجدداً.'
-                    : 'تحقّق من التقييمات المسجلة قبل إعادة الحفظ حتى لا يتكرر.'}
-                </p>
-                {status.verified === 'failed' && <p>تعذّر التحقق: {status.message}</p>}
+                <p className="font-semibold">المريض مسجّل، وحفظ التقييم العصبي غير مؤكد.</p>
+                <p>«التحقق وإكمال الحفظ» يرسل التقييم نفسه: إن كان قد حُفظ يعيده الخادم ولا يكرره. المريض لا يُسجَّل مرة أخرى.</p>
+                {status.again && <p className="font-medium">ما زال الاتصال متعذراً. أعد المحاولة بعد قليل.</p>}
               </div>
             </div>
-            {status.verified !== 'not-found' && (
-              <button
-                type="button"
-                onClick={() => void verify()}
-                disabled={status.verified === 'checking'}
-                className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-navy-800 px-4 font-semibold text-white hover:bg-navy-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500 disabled:cursor-wait disabled:opacity-70"
-              >
-                {status.verified === 'checking' ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <Search className="size-4" aria-hidden="true" />}
-                {status.verified === 'checking' ? 'جارٍ التحقق…' : 'التحقق من التقييمات المسجلة'}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={confirmAttempt}
+              disabled={status.checking}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-navy-800 px-4 font-semibold text-white hover:bg-navy-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500 disabled:cursor-wait disabled:opacity-70"
+            >
+              {status.checking ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <RotateCcw className="size-4" aria-hidden="true" />}
+              {status.checking ? 'جارٍ التحقق…' : 'التحقق وإكمال الحفظ'}
+            </button>
           </div>
         )}
 
-        <div className={grid}>
+        <fieldset disabled={mutation.isPending || uncertain} className={`min-w-0 ${grid}`}>
+          <legend className="sr-only">قيم التقييم العصبي</legend>
           <TextField name="assessment_date" label="تاريخ التقييم" type="date" required min="1950-01-02" max={clinicToday()} />
           {doctors.length > 0 && <SelectField name="assessed_by" label="الفاحص" options={doctors} />}
 
@@ -210,9 +204,9 @@ export function AssessmentForm({ patient, lookups, onSaved, onSkip }: Assessment
             </>
           )}
           <TextField name="sdmt_correct" label="SDMT (إجابات صحيحة)" ltr inputMode="numeric" />
-          <SelectField className="lg:col-span-2" name="phq9_severity" label="PHQ-9 (إن أُجري)" options={options('phq9_severity')} />
+          <SelectField className="lg:col-span-2" name="phq9_severity" label="PHQ-9: شدة الأعراض (إن أُجري)" options={options('phq9_severity')} ltrOptions />
           <TextField name="notes" label="ملاحظات" multiline className="col-span-full" />
-        </div>
+        </fieldset>
 
         <div className="flex flex-wrap justify-end gap-3 border-t border-navy-800/[0.06] pt-5">
           {/* إغلاق تقييم فيه قيم يحتاج تأكيداً: لا تُمسح بيانات الطبيب بصمت */}
@@ -227,7 +221,7 @@ export function AssessmentForm({ patient, lookups, onSaved, onSkip }: Assessment
           </button>
           <button
             type="submit"
-            disabled={mutation.isPending || locked}
+            disabled={mutation.isPending || uncertain}
             className="inline-flex min-h-11 min-w-36 items-center justify-center gap-2 rounded-xl bg-navy-800 px-5 text-sm font-semibold text-white hover:bg-navy-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {mutation.isPending && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
