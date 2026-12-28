@@ -15,6 +15,8 @@ const DashboardHome = lazy(() => import('./features/dashboard/DashboardHome'))
 const RequirePermission = lazy(() => import('./routes/RequirePermission'))
 const PlaceholderPage = lazy(() => import('./pages/PlaceholderPage'))
 const NewPatientPage = lazy(() => import('./features/patients/registration/NewPatientPage'))
+const PatientsPage = lazy(() => import('./features/patients/records/PatientsPage'))
+const PatientProfilePage = lazy(() => import('./features/patients/records/PatientProfilePage'))
 
 function RootLayout() {
   return (
@@ -36,9 +38,14 @@ const router = createBrowserRouter(
       <Route element={<ProtectedRoute />}>
         <Route element={<AppShell />}>
           <Route path="/dashboard" element={<DashboardHome />} />
-          {/* مسار ثابت: يتقدّم على /patients/* ولا يُفسَّر كمعرّف مريض */}
+          {/* مسار ثابت: يتقدّم على /patients/:patientId ولا يُفسَّر كمعرّف مريض */}
           <Route element={<RequirePermission permission={['patients.manage', 'clinical.manage']} />}>
             <Route path="/patients/new" element={<NewPatientPage />} />
+          </Route>
+          <Route element={<RequirePermission permission="patients.view" />}>
+            <Route path="/patients" element={<PatientsPage />} />
+            {/* المعرّف الداخلي فقط، لا الرقم الوطني */}
+            <Route path="/patients/:patientId" element={<PatientProfilePage />} />
           </Route>
           {PLACEHOLDER_ITEMS.map((item) => (
             <Route key={item.to} element={<RequirePermission permission={item.permission} />}>
