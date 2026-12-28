@@ -60,13 +60,16 @@ test('entry point, permissions and the direct route', async () => {
   const doctor = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(DOCTOR) } })
   try {
     await doctor.page.goto(`${base}/patients`)
-    await doctor.page.getByRole('link', { name: 'إضافة مريض' }).click()
+    // سجل فارغ: الزر في رأس الصفحة وفي حالة «لا مرضى» معاً
+    await doctor.page.getByRole('link', { name: 'إضافة مريض' }).first().click()
     await doctor.page.waitForURL(`${base}/patients/new`)
     await doctor.page.getByRole('heading', { name: 'تسجيل مريض جديد' }).waitFor()
     assert.equal(await doctor.page.title(), 'تسجيل مريض جديد | عيادة التصلب المتعدد')
     assert.equal(await doctor.page.getByRole('link', { name: 'العودة إلى المرضى' }).getAttribute('href'), '/patients')
+    // /patients/142 ملف المريض، و/patients/new لا يُفسَّر كمعرّف
     await doctor.page.goto(`${base}/patients/142`)
-    await doctor.page.getByText('هذه الصفحة قيد البناء').waitFor()
+    await doctor.page.getByRole('heading', { name: 'مريضة اختبار اصطناعية', level: 1 }).waitFor()
+    assert.equal(requestsOf(doctor.calls, 'patient')[0].url.pathname, '/api/patients/142')
     assert.deepEqual(doctor.errors, [])
   } finally {
     await doctor.context.close()
@@ -78,9 +81,12 @@ test('entry point, permissions and the direct route', async () => {
     await nurse.page.goto(`${base}/patients`)
     await nurse.page.getByRole('heading', { name: 'المرضى', level: 1 }).waitFor()
     assert.equal(await nurse.page.getByRole('link', { name: 'إضافة مريض' }).count(), 0)
+    // القائمة تطلب القوائم لفلاترها؛ المسار المحجوب لا يطلب شيئاً
+    const lookupsBefore = nurse.calls.lookups
     await nurse.page.goto(`${base}/patients/new`)
     await nurse.page.getByRole('heading', { name: 'لا تملك صلاحية الوصول إلى هذه الصفحة' }).waitFor()
-    assert.equal(nurse.calls.createPatient + nurse.calls.lookups, 0)
+    assert.equal(nurse.calls.createPatient, 0)
+    assert.equal(nurse.calls.lookups - lookupsBefore, 0)
   } finally {
     await nurse.context.close()
   }
@@ -195,9 +201,9 @@ test('minimum registration: one POST with an attempt key, exact payload, Arabic 
     await page.getByRole('button', { name: 'إضافة التقييم العصبي الأساسي' }).waitFor()
     await page.getByRole('button', { name: 'تسجيل مريض آخر' }).waitFor()
     await page.getByRole('link', { name: 'العودة إلى المرضى' }).waitFor()
-    // الموافقة لم تُسجّل: لا زر إرفاق، ولا أزرار لا تعمل
+    // الموافقة لم تُسجّل: لا زر إرفاق. ملف المريض بالمعرّف الداخلي، لا بالرقم الوطني
     assert.equal(await page.getByRole('button', { name: 'إرفاق الموافقة البحثية' }).count(), 0)
-    assert.equal(await page.getByRole('link', { name: /فتح الملف/ }).count(), 0)
+    assert.equal(await page.getByRole('link', { name: 'فتح ملف المريض' }).getAttribute('href'), '/patients/501')
     assert.equal(calls.uploadAttachment + calls.attachments, 0)
 
     const stored = await page.evaluate(() =>

@@ -58,9 +58,6 @@ export const NAV_GROUPS: NavGroup[] = [
         label: 'المرضى',
         icon: Users,
         permission: 'patients.view',
-        description: 'البحث في سجل المرضى، وتسجيل مريض جديد، وملف المريض الكامل.',
-        // التسجيل يتضمن التشخيص، لذلك يحتاج الصلاحيتين كما في الخادم
-        actions: [{ to: '/patients/new', label: 'إضافة مريض', permissions: ['patients.manage', 'clinical.manage'] }],
       },
       {
         to: '/treatments',

@@ -4,7 +4,7 @@ import { useFieldArray, useFormContext, useWatch } from 'react-hook-form'
 import { FilePicker } from '../../../components/attachments/FilePicker'
 import { CheckboxChips, CheckboxField, FieldError, RadioChips, SelectField, TextField, type Option } from '../../../components/form/fields'
 import { useFieldError } from '../../../components/form/useFieldError'
-import { clinicToday } from '../../../lib/format'
+import { clinicToday, MONTH_NAMES } from '../../../lib/format'
 import type { DiagnosticTestRule, Lookups } from '../../lookups/api'
 import { lookupOptions } from '../../lookups/hooks'
 import { DIS_REGIONS_TOTAL, FINDING_OTHER, NOT_DONE, NUMERIC_TEST_FIELDS, type FindingCategory, type PatientFormValues } from './patientValues'
@@ -14,7 +14,7 @@ type SectionProps = { lookups: Lookups }
 const options = (lookups: Lookups, category: string): Option[] =>
   lookupOptions(lookups, category).map((option) => ({ value: option.code, label: option.label_ar }))
 
-const MONTHS = ['كانون الثاني', 'شباط', 'آذار', 'نيسان', 'أيار', 'حزيران', 'تموز', 'آب', 'أيلول', 'تشرين الأول', 'تشرين الثاني', 'كانون الأول']
+const MONTHS = MONTH_NAMES
 const MONTH_OPTIONS: Option[] = MONTHS.map((name, index) => ({ value: String(index + 1), label: `${index + 1} · ${name}` }))
 const YES_NO: Option[] = [
   { value: 'yes', label: 'نعم' },
