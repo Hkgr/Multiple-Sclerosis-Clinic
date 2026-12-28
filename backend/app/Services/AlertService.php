@@ -240,11 +240,13 @@ class AlertService
         }
     }
 
+    /** حمل مستمر في سجل الحمل (2.3) يكفي للتنبيه، ولو لم تُحدَّث الحالة الإنجابية. */
     private function pregnancyOnTreatment(callable $patients): iterable
     {
         $rows = $this->currentTreatments($patients)
-            ->whereIn('p.reproductive_status', ['planning', 'pregnant', 'breastfeeding'])
-            ->get(['p.id', 'p.reproductive_status', 'm.name_en', 't.medication_other'])
+            ->leftJoinSub(DB::table('pregnancies')->whereNull('deleted_at')->where('outcome', 'ongoing')->select('patient_id')->distinct(), 'g', 'g.patient_id', 'p.id')
+            ->where(fn ($q) => $q->whereNotNull('g.patient_id')->orWhereIn('p.reproductive_status', ['planning', 'pregnant', 'breastfeeding']))
+            ->get(['p.id', DB::raw("IF(g.patient_id IS NULL, p.reproductive_status, 'pregnant') as reproductive_status"), 'm.name_en', 't.medication_other'])
             ->groupBy('id');
 
         foreach ($rows as $id => $treatments) {

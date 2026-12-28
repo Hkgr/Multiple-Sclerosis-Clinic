@@ -1,0 +1,72 @@
+# API: التحاليل واللقاحات والحمل
+
+القسم 2 من السجل الورقي، وتحاليل المتابعة 5.3. الأخطاء العامة في [auth.md](auth.md)، وقواعد `PUT` و`null` و`Idempotency-Key` في [patients.md](patients.md). كل المسارات تحت `/api/patients/{id}`.
+
+| المسار | الصلاحية | الوظيفة |
+|---|---|---|
+| `GET /labs`، `GET /labs/{id}` | `patients.view` | كل التحاليل مع نتائجها، الأحدث أولاً |
+| `POST /labs`، `PUT /labs/{id}` | `care.manage` | إضافة، تعديل |
+| `DELETE /labs/{id}` | `patients.delete` | حذف |
+| `GET /vaccines` | `patients.view` | لقاحات المريض |
+| `PUT /vaccines` | `care.manage` | حفظ القائمة كاملة |
+| `GET /pregnancies`، `GET /pregnancies/{id}` | `patients.view` | سجلات الحمل، الأحدث أولاً |
+| `POST /pregnancies`، `PUT /pregnancies/{id}` | `clinical.manage` | إضافة، تعديل |
+| `DELETE /pregnancies/{id}` | `patients.delete` | حذف |
+| `PUT /reproductive-status` | `clinical.manage` | الحالة الإنجابية الحالية وحدها |
+
+`POST /labs` و`POST /pregnancies` يقبلان `Idempotency-Key`.
+
+## التحاليل (2.1 و 5.3)
+
+سجل واحد لكل تاريخ. الإلزامي: `panel_date` و`context`، ومعهما نتيجة أو `other_tests` أو جواب `recent_infection`.
+
+```json
+{
+  "panel_date": "2026-06-15", "context": "pre_treatment",
+  "treatment_id": 5, "infusion_id": null,
+  "recent_infection": true, "recent_infection_details": "التهاب بولي",
+  "results": [{ "code": "WBC", "value": 5.4 }, { "code": "HBSAG", "value": "negative" }],
+  "other_tests": null, "interpretation": null
+}
+```
+
+- `context` من `lab_context`. `treatment_id` مع `pre_treatment` فقط، و`infusion_id` مع `infusion` فقط.
+- `recent_infection_details` مع `recent_infection = true` فقط.
+- قائمة التحاليل من `data.lab_tests` في `/lookups`: لكل تحليل `code` و`unit` و`result_type` و`max`.
+  - `numeric`: `value` رقم من 0 إلى `max`.
+  - `qualitative`: `value` من `test_result` (`negative`, `positive`, `not_done`).
+- أرسل التحاليل المملوءة فقط. التحليل غير المرسل = غير مسجّل، وفي `PUT` يُحذف إن كان موجوداً.
+- **فحص الوحدة:** `max` ليس حداً طبياً، بل يكشف خطأ الوحدة (خضاب 120 بدل 12). ومع WBC يُرفض ANC أو ALC أكبر منه (800 بدل 0.8). خطأ القيمة يرجع على `results.{رقم السطر}.value`.
+- إدخال WBC يُغلق تنبيه «بانتظار CBC» إذا كان خلال 30 يوماً قبل التسريب.
+- ملف التقرير يُرفع مع [المرفقات](attachments.md) بنوع `lab`.
+
+## اللقاحات (2.2)
+
+قائمة بما أخذه المريض. كل حفظ يستبدل القائمة، و`[]` تفرغها.
+
+```json
+{ "vaccines": [{ "vaccine": "influenza", "vaccine_other": null, "last_dose_date": "2025-10-01", "dose_number": 2, "reaction_notes": null }] }
+```
+
+`vaccine` من قائمة `vaccine`، مرة واحدة لكل لقاح. `vaccine_other` إلزامي مع `other` فقط.
+
+## الحمل (2.3)
+
+للإناث فقط. لا حقل إلزامي، لكن السجل لا يكون فارغاً.
+
+```json
+{
+  "pregnancy_start_date": "2025-06-01", "treatment_id": 5, "treatment_stop_date": "2025-07-01",
+  "exposure_trimester_1": true, "exposure_trimester_2": false, "exposure_trimester_3": false,
+  "outcome": "live_birth", "relapse_12m_postpartum": "no", "treatment_resume_date": "2026-04-01", "notes": null
+}
+```
+
+- الثلاثة `false` = «لا تعرض». `null` = غير مسجّل.
+- `outcome` من `pregnancy_outcome`، و`relapse_12m_postpartum` من `yes_no_unknown`.
+- `relapse_12m_postpartum` و`treatment_resume_date` لا يُقبلان مع `ongoing`. ولا يُقبل حملان مستمران.
+- الجواب يضيف `treatment_name` للعرض، ولا يُرسل.
+
+`PUT /reproductive-status` يأخذ `{ "reproductive_status": "pregnant" }` من قائمة `reproductive_status`، أو `null`.
+
+**التنبيه:** حمل `ongoing` أو حالة `pregnant` مع علاج حالي = تنبيه حرج. عند تسجيل نتيجة الحمل، اطلب من المستخدم تحديث الحالة الإنجابية أيضاً: لا تتغير وحدها، ويبقى التنبيه ما دامت `pregnant`.

@@ -382,7 +382,7 @@ class PatientRegistrationTest extends TestCase
         foreach ([$unrecorded, $refused] as $patient) {
             $this->postJson("/api/patients/$patient[id]/attachments", ['category' => 'research_consent', 'file' => $this->pdf()])
                 ->assertUnprocessable()
-                ->assertJsonValidationErrors(['category' => 'validation.consent_attachment_without_consent']);
+                ->assertJsonValidationErrors(['category' => __('validation.consent_attachment_without_consent')]);
         }
         $this->assertSame(0, Attachment::count());
         $this->assertCount(0, Storage::disk(Attachment::DISK)->allFiles(), 'a refused upload leaves no file');
@@ -398,7 +398,7 @@ class PatientRegistrationTest extends TestCase
         $this->getJson("$url?category=research_consent")->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $kept['id']);
         $this->get("$url/$kept[id]/file")->assertOk();
         $this->postJson($url, ['category' => 'research_consent', 'file' => $this->pdf('second.pdf')])
-            ->assertJsonValidationErrors(['category' => 'validation.consent_attachment_without_consent']);
+            ->assertJsonValidationErrors(['category' => __('validation.consent_attachment_without_consent')]);
         $this->assertCount(2, Storage::disk(Attachment::DISK)->allFiles());
     }
 
@@ -414,7 +414,7 @@ class PatientRegistrationTest extends TestCase
             ->assertStatus(409)
             ->assertHeader(Idempotency::REPLAYED_HEADER, 'true')
             ->assertJsonPath('reason', 'deleted')
-            ->assertJsonPath('message', 'validation.idempotency_deleted')
+            ->assertJsonPath('message', __('validation.idempotency_deleted'))
             ->assertJsonMissingPath('data');
 
         $this->assertSame(0, Patient::count());

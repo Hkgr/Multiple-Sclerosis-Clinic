@@ -4,11 +4,15 @@ namespace App\Support;
 
 use App\Http\Resources\AssessmentResource;
 use App\Http\Resources\AttachmentResource;
+use App\Http\Resources\LabPanelResource;
 use App\Http\Resources\PatientResource;
+use App\Http\Resources\PregnancyResource;
 use App\Models\Attachment;
 use App\Models\IdempotencyKey;
+use App\Models\LabPanel;
 use App\Models\NeuroAssessment;
 use App\Models\Patient;
+use App\Models\Pregnancy;
 use Closure;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -19,7 +23,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
- * طلبات الإنشاء التي قد تُعاد بعد انقطاع الاتصال: المريض والتقييم الأساسي والمرفق.
+ * طلبات الإنشاء التي قد تُعاد بعد انقطاع الاتصال: المريض والتقييم الأساسي والمرفق والتحاليل والحمل.
  *
  * المتصفح يرسل Idempotency-Key ثابتاً للمحاولة نفسها. إن وصل الطلب الأول وحُفظ، فإعادته
  * بالمفتاح نفسه تعيد السجل نفسه (Idempotent-Replayed: true) ولا تُنشئ نسخة ثانية.
@@ -36,6 +40,8 @@ class Idempotency
         'patients' => [Patient::class, PatientResource::class],
         'assessments' => [NeuroAssessment::class, AssessmentResource::class],
         'attachments' => [Attachment::class, AttachmentResource::class],
+        'labs' => [LabPanel::class, LabPanelResource::class],
+        'pregnancies' => [Pregnancy::class, PregnancyResource::class],
     ];
 
     private const ATTRIBUTE = 'idempotency';

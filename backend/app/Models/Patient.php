@@ -90,6 +90,24 @@ class Patient extends Model
         return $this->hasMany(NeuroAssessment::class);
     }
 
+    /** 2.1 و 5.3 التحاليل */
+    public function labs(): HasMany
+    {
+        return $this->hasMany(LabPanel::class);
+    }
+
+    /** 2.2 */
+    public function vaccines(): HasMany
+    {
+        return $this->hasMany(PatientVaccine::class)->orderBy('vaccine');
+    }
+
+    /** 2.3 */
+    public function pregnancies(): HasMany
+    {
+        return $this->hasMany(Pregnancy::class);
+    }
+
     public function attachments(): HasMany
     {
         return $this->hasMany(Attachment::class);

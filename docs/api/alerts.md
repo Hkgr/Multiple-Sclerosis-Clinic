@@ -57,7 +57,7 @@
 | `mri_overdue` | أكثر من 12 شهراً على آخر MRI، أو على التسجيل لمن لا MRI له | `warning` |
 | `appointment_missed` | موعد مضى ولم يتم، بلا زيارة ولا موعد بعده | `warning` |
 | `relapse_unassessed` | انتكاسة خلال 90 يوماً بلا تاريخ تقييم | `warning` |
-| `pregnancy_treatment` | تخطيط للحمل أو إرضاع (`info`) أو حمل (`critical`) مع علاج حالي | |
+| `pregnancy_treatment` | تخطيط للحمل أو إرضاع (`info`) أو حمل (`critical`، من الحالة الإنجابية أو سجل حمل مستمر) مع علاج حالي | |
 
 الأرقام في `backend/config/alerts.php`. **`lab_limits` فارغة عمداً**: لا تنبيه على ALC أو IgG حتى تحدد العيادة الحدود.
 

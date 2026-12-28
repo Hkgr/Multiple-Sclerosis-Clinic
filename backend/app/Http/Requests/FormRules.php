@@ -130,10 +130,11 @@ class FormRules
         };
     }
 
-    /** سجل يخص المريض نفسه وغير محذوف */
-    public static function ownedBy(int $patientId, string $table): object
+    /** سجل يخص المريض نفسه وغير محذوف. $current: القيمة المحفوظة تبقى مقبولة ولو حُذف سجلها، فلا يتعذر التعديل */
+    public static function ownedBy(int $patientId, string $table, ?int $current = null): object
     {
-        return Rule::exists($table, 'id')->where('patient_id', $patientId)->whereNull('deleted_at');
+        return Rule::exists($table, 'id')->where('patient_id', $patientId)
+            ->where(fn ($query) => $query->where(fn ($q) => $q->whereNull('deleted_at')->orWhere('id', $current)));
     }
 
     /** الموعد القادم ضمن زيارة أو تسريبة */
