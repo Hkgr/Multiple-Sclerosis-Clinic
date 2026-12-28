@@ -106,6 +106,7 @@ export function patientRecord(overrides = {}) {
         alternatives_excluded: 'yes',
         notes: null,
         is_current: true,
+        revision: 'rev-31-a',
         findings: [
           { category: 'dis_region', code: 'periventricular', details: null },
           { category: 'dis_region', code: 'cortical_juxtacortical', details: null },
@@ -127,6 +128,7 @@ export function patientRecord(overrides = {}) {
         alternatives_excluded: null,
         notes: null,
         is_current: false,
+        revision: 'rev-30-a',
         findings: [],
       },
     ],
@@ -305,7 +307,9 @@ export function updatedRecord(record, body) {
 /** السجل بعد تصحيح تشخيصه الحالي (أو إنشائه إن لم يكن له تشخيص) */
 export function withDiagnosis(record, body) {
   const current = record.diagnoses.find((row) => row.is_current)
-  const saved = { id: current?.id ?? 77, is_current: true, diagnosis_date_precision: 'day', ...body }
+  // كل حفظ يغيّر بصمة النسخة، كما في الخادم
+  const { revision, ...values } = body
+  const saved = { id: current?.id ?? 77, is_current: true, diagnosis_date_precision: 'day', ...values, revision: `${revision ?? 'rev-new'}+` }
   return { ...record, diagnoses: current ? record.diagnoses.map((row) => (row === current ? saved : row)) : [saved, ...record.diagnoses] }
 }
 

@@ -105,6 +105,11 @@ export type PatientFormValues = {
   diagnosis_notes: string
   findings: Record<FindingCategory, string[]>
   finding_other: Partial<Record<FindingCategory, string>>
+  /**
+   * تفاصيل محفوظة لأسس لا يعرض النموذج حقل تفاصيلها (كل رمز غير «أخرى»)، بمفتاح findingKey(الفئة، الرمز).
+   * تبقى كما هي ما دام الرمز مختاراً، فالتصحيح لا يمسح ما لم يعدّله الطبيب. إلغاء اختيار الرمز يزيلها معه.
+   */
+  finding_details: Record<string, string>
   tests: Record<string, DiagnosticTestValues>
   // 07 الموافقة البحثية والمرفقات
   research_consent: YesNo
@@ -174,6 +179,7 @@ export function emptyPatientForm(testRules: DiagnosticTestRule[]): PatientFormVa
     diagnosis_notes: '',
     findings: { dx_evidence: [], dis_region: [], dit_evidence: [], dx_supportive: [], exclusion_test: [] },
     finding_other: {},
+    finding_details: {},
     tests: Object.fromEntries(testRules.map((rule) => [rule.code, emptyTest()])),
     research_consent: '',
     consent_date: '',
@@ -200,7 +206,7 @@ const SECTION_FIELDS: Record<Exclude<SectionId, 'core'>, string[]> = {
   diagnosis: ['phenotype', 'disease_activity', 'date_precision', 'date_day', 'date_month', 'date_year'],
   basis: [
     'mcdonald_2024_met', 'diagnostic_pathway', 'dis_met', 'dit_met', 'alternatives_excluded', 'diagnosis_notes',
-    'findings', 'finding_other', 'findings_error', 'tests',
+    'findings', 'finding_other', 'finding_details', 'findings_error', 'tests',
   ],
   consent: ['research_consent', 'consent_date', 'consent_file'],
 }
@@ -687,9 +693,16 @@ export function toDiagnosisPayload(values: PatientFormValues): UpdateBody {
     dit_met: nullableText(values.dit_met),
     alternatives_excluded: nullableText(values.alternatives_excluded),
     notes: nullableText(values.diagnosis_notes),
-    findings: findingRows(values),
+    // كل سطر يحمل details صراحة (null = لا تفاصيل): الخادم يحتفظ بتفاصيل سطر لا يحمل المفتاح أصلاً
+    findings: findingRows(values).map((row) => ({ ...row, details: typeof row.details === 'string' ? row.details : null })),
   }
 }
+
+/** هوية سطر أساس التشخيص: الفئة + الرمز */
+export const findingKey = (category: string, code: string) => `${category}:${code}`
+
+/** الرمز الذي يعرض النموذج حقل تفاصيله («أخرى» في قوائمها) */
+export const findingHasDetailsField = (category: string, code: string) => code === 'other' && FINDING_OTHER[category as FindingCategory] === true
 
 /** findings[] بالترتيب: يُستخدم أيضاً لمعرفة فئة الخطأ findings.N من الخادم */
 export function findingRows(values: PatientFormValues): JsonBody[] {
@@ -697,7 +710,8 @@ export function findingRows(values: PatientFormValues): JsonBody[] {
   for (const category of FINDING_CATEGORIES) {
     for (const code of new Set(values.findings[category])) {
       const row: JsonBody = { category, code }
-      if (code === 'other' && FINDING_OTHER[category]) put(row, 'details', values.finding_other[category] ?? '')
+      if (findingHasDetailsField(category, code)) put(row, 'details', values.finding_other[category] ?? '')
+      else put(row, 'details', values.finding_details[findingKey(category, code)] ?? '')
       rows.push(row)
     }
   }

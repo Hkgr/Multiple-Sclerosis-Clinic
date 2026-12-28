@@ -40,10 +40,11 @@ if (isset($spec['file'])) {
     $files['file'] = new UploadedFile($copy, $spec['file']['name'], $spec['file']['mime'], null, true);
 }
 
-$request = Request::create($spec['uri'], 'POST', $spec['body'], [], $files, [
+// POST بمفتاح محاولة، أو PUT (تصحيح) دونه
+$request = Request::create($spec['uri'], $spec['method'] ?? 'POST', $spec['body'], [], $files, array_filter([
     'HTTP_ACCEPT' => 'application/json',
-    'HTTP_IDEMPOTENCY_KEY' => $spec['key'],
-]);
+    'HTTP_IDEMPOTENCY_KEY' => $spec['key'] ?? null,
+]));
 
 // المستخدم بعد ربط الطلب: حارس Sanctum يُبنى عليه
 $app->instance('request', $request);

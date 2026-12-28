@@ -28,6 +28,49 @@ function MaskedNationalId({ value }: { value: string }) {
   )
 }
 
+/** التشخيص الحالي ونمطه وحالة المتابعة كما يعرضها الرأس */
+function useHeaderLabels(patient: PatientRecord) {
+  const label = useLookupLabel()
+  const diagnosis = currentDiagnosis(patient)
+  return {
+    diagnosisName: diagnosis ? (diagnosis.diagnosis === 'other' ? (diagnosis.diagnosis_other ?? label('diagnosis', 'other')) : label('diagnosis', diagnosis.diagnosis)) : null,
+    phenotype: diagnosis?.diagnosis === 'ms' && diagnosis.phenotype ? label('phenotype', diagnosis.phenotype) : null,
+    followUp: patient.follow_up_status ? label('follow_up_status', patient.follow_up_status) : null,
+  }
+}
+
+/** ارتفاع شريط الهوية المختصر (بكسل): يُزاح به شريط التبويبات حين يظهر */
+export const COMPACT_IDENTITY_HEIGHT = 40
+
+/**
+ * هوية مختصرة في سطر واحد تظهر فوق التبويبات حين يخرج الرأس من الشاشة: الاسم والرمز والتشخيص والمتابعة.
+ * لا رقم وطني. مخفية عن قارئ الشاشة لأنها تكرار للرأس (h1) الموجود في الصفحة.
+ */
+export function CompactIdentity({ patient }: { patient: PatientRecord }) {
+  const { diagnosisName, followUp } = useHeaderLabels(patient)
+  return (
+    <div
+      aria-hidden="true"
+      data-testid="compact-identity"
+      style={{ height: COMPACT_IDENTITY_HEIGHT }}
+      className="flex min-w-0 items-center gap-2 overflow-hidden text-xs sm:gap-3 sm:text-sm"
+    >
+      <span className="min-w-0 truncate font-semibold text-navy-800">{patient.full_name}</span>
+      <bdi className="shrink-0 font-semibold text-navy-800/70 tabular-nums">{patient.code}</bdi>
+      {diagnosisName ? (
+        <Badge tone="bg-myelin-500/10 text-myelin-600 min-w-0 max-w-[10rem] sm:max-w-none">
+          <span className="min-w-0 truncate">{diagnosisName}</span>
+        </Badge>
+      ) : (
+        <span className="shrink-0 text-navy-800/50">لم يُسجَّل تشخيص</span>
+      )}
+      {followUp && patient.follow_up_status && (
+        <Badge tone={`${FOLLOW_UP_TONE[patient.follow_up_status] ?? FOLLOW_UP_TONE.transferred} shrink-0`}>{followUp}</Badge>
+      )}
+    </div>
+  )
+}
+
 /**
  * رأس ملف المريض: الهوية دائماً، والصف السريري من الملخص والتنبيهات (كل منهما يُحمَّل ويفشل وحده).
  * يبقى ظاهراً عند التنقل بين التبويبات.
@@ -37,10 +80,7 @@ export function PatientWorkspaceHeader({ patient }: { patient: PatientRecord }) 
   const lookups = useLookups()
   const { can } = usePermissions()
   const age = ageFrom(patient.birth_year, patient.birth_month)
-  const diagnosis = currentDiagnosis(patient)
-  const diagnosisName = diagnosis ? (diagnosis.diagnosis === 'other' ? (diagnosis.diagnosis_other ?? label('diagnosis', 'other')) : label('diagnosis', diagnosis.diagnosis)) : null
-  const phenotype = diagnosis?.diagnosis === 'ms' && diagnosis.phenotype ? label('phenotype', diagnosis.phenotype) : null
-  const followUp = patient.follow_up_status ? label('follow_up_status', patient.follow_up_status) : null
+  const { diagnosisName, phenotype, followUp } = useHeaderLabels(patient)
 
   return (
     <Card className="mt-3 overflow-hidden" aria-labelledby="patient-name">

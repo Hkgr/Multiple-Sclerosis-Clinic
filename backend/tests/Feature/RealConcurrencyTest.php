@@ -211,7 +211,57 @@ class RealConcurrencyTest extends TestCase
         $this->assertSame('cis', DB::table('diagnoses')->where('patient_id', $patient)->orderBy('id')->value('diagnosis'), 'the first diagnosis stays in the history');
     }
 
+    public function test_simultaneous_corrections_of_one_diagnosis_save_exactly_one_and_refuse_the_rest(): void
+    {
+        $patient = $this->registerPatient(['diagnosis' => ['diagnosis' => 'ms', 'phenotype' => 'rrms', 'notes' => 'أصل اصطناعي']]);
+        $opened = $this->diagnosisAsOpened($patient);
+        $results = $this->race(fn (int $worker) => [
+            'method' => 'PUT',
+            'uri' => "/api/patients/$patient/diagnoses/$opened[id]",
+            'body' => ['notes' => "تصحيح متزامن $worker"] + $opened,
+        ]);
+
+        $this->assertSame([200 => 1, 409 => self::WORKERS - 1], $this->statusCounts($results), 'one correction wins, the others are refused');
+        $winner = collect($results)->firstWhere('status', 200)['body']['data']['diagnoses'][0]['notes'];
+        $this->assertSame($winner, DB::table('diagnoses')->where('id', $opened['id'])->value('notes'), 'nothing overwrote the saved correction');
+        foreach (collect($results)->where('status', 409) as $refused) {
+            $this->assertSame('diagnosis_changed', $refused['body']['reason']);
+        }
+        $this->assertSame(1, DB::table('diagnoses')->where('patient_id', $patient)->count());
+    }
+
+    public function test_simultaneous_new_diagnoses_and_corrections_keep_every_diagnosis_and_one_current(): void
+    {
+        $patient = $this->registerPatient(['diagnosis' => ['diagnosis' => 'cis', 'notes' => 'أصل اصطناعي']]);
+        $opened = $this->diagnosisAsOpened($patient);
+        // العمال الفرديون يسجّلون تشخيصاً جديداً، والزوجيون يصحّحون النسخة التي فُتحت
+        $results = $this->race(fn (int $worker) => $worker % 2 === 1
+            ? ['uri' => "/api/patients/$patient/diagnoses", 'body' => ['diagnosis' => 'ms', 'notes' => "جديد $worker"], 'key' => (string) Str::uuid()]
+            : ['method' => 'PUT', 'uri' => "/api/patients/$patient/diagnoses/$opened[id]", 'body' => ['notes' => "تصحيح $worker"] + $opened]);
+
+        $created = collect($results)->filter(fn ($result, $index) => $index % 2 === 0);
+        $corrections = collect($results)->filter(fn ($result, $index) => $index % 2 === 1);
+        $this->assertSame([201], $created->pluck('status')->unique()->values()->all(), 'every legitimate new diagnosis is recorded');
+        $this->assertEmpty(array_diff($corrections->pluck('status')->unique()->all(), [200, 409]));
+        $this->assertLessThanOrEqual(1, $corrections->where('status', 200)->count(), 'at most one correction of the opened version');
+
+        $this->assertSame(1 + $created->count(), DB::table('diagnoses')->where('patient_id', $patient)->count(), 'no diagnosis was lost or overwritten');
+        $this->assertSame(1, DB::table('diagnoses')->where('patient_id', $patient)->where('is_current', true)->count(), 'exactly one current diagnosis');
+        $this->assertFalse((bool) DB::table('diagnoses')->where('id', $opened['id'])->value('is_current'), 'the corrected diagnosis never became current again');
+        $this->assertSame('cis', DB::table('diagnoses')->where('id', $opened['id'])->value('diagnosis'));
+        // التشخيص الذي فُتح: إما كما كان، أو بتصحيح الفائز وحده
+        // (نتيجة العامل N في الموضع N-1)
+        $winner = $corrections->filter(fn ($result) => $result['status'] === 200)->keys()->first();
+        $this->assertSame($winner === null ? 'أصل اصطناعي' : 'تصحيح '.($winner + 1), DB::table('diagnoses')->where('id', $opened['id'])->value('notes'));
+    }
+
     /* ───────────── أدوات ───────────── */
+
+    /** التشخيص الحالي كما يراه الطبيب عند فتح نموذج التصحيح، ببصمته */
+    private function diagnosisAsOpened(int $patient): array
+    {
+        return $this->actingAs($this->doctor)->getJson("/api/patients/$patient")->assertOk()->json('data.diagnoses.0');
+    }
 
     /**
      * يشغّل WORKERS عملية في الوقت نفسه ويعيد نتائجها.

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { countLabel, formatEdss, formatPartialDate } from '../../../lib/format'
 import { useLookupLabel } from '../../lookups/hooks'
 import type { EdssPoint } from './api'
@@ -24,13 +24,16 @@ function tickLabel(ms: number, span: number) {
  * مخطط EDSS عبر الزمن: تواريخ التقييم الفعلية على المحور الأفقي، والمحور العمودي ثابت من 0 إلى 10.
  * خط واحد بين القيم المسجّلة فقط: لا قيم مفترضة بينها، والتقييم بلا EDSS لا يظهر (ليس صفراً).
  * المحور الزمني من اليسار إلى اليمين كما في المخططات الطبية، والتسميات عربية.
- * التمرير أو التركيز على نقطة يُظهر تاريخها ومصدرها وقيمتها والقيمة السابقة.
+ * المؤشر أو اللمس أو التركيز يُظهر تاريخ النقطة ومصدرها وقيمتها والقيمة السابقة، وما سُجّل في اليوم نفسه.
  */
 export function EdssChart({ points, title = 'تطوّر EDSS' }: { points: EdssPoint[]; title?: string }) {
   const label = useLookupLabel()
   const frame = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(640)
   const [active, setActive] = useState<number | null>(null)
+  // النقطة التي في ترتيب Tab (واحدة فقط)، والأسهم تنقلها
+  const [cursor, setCursor] = useState(0)
+  const targets = useRef<(SVGCircleElement | null)[]>([])
 
   useLayoutEffect(() => {
     const element = frame.current
@@ -61,25 +64,68 @@ export function EdssChart({ points, title = 'تطوّر EDSS' }: { points: EdssP
   const ticks = span === 0 ? [first] : Array.from({ length: tickCount }, (_, index) => first + (span * index) / (tickCount - 1))
   const path = coords.map(({ cx, cy }, index) => `${index === 0 ? 'M' : 'L'}${cx.toFixed(1)},${cy.toFixed(1)}`).join(' ')
 
-  function nearest(clientX: number) {
-    const box = frame.current?.getBoundingClientRect()
-    if (!box || coords.length === 0) return
-    const px = clientX - box.left
+  /** النقاط في الموضع نفسه تقريباً (اليوم نفسه والقيمة نفسها): تُختار بالتتابع */
+  const together = (a: number, b: number) => Math.abs(coords[a].cx - coords[b].cx) < 1 && Math.abs(coords[a].cy - coords[b].cy) < 1
+
+  /**
+   * أقرب نقطة إلى المؤشر أفقياً وعمودياً معاً، فالقيم المختلفة في اليوم نفسه تُختار كلٌّ وحدها.
+   * النقر أو اللمس على نقاط متطابقة (اليوم والقيمة نفسهما) ينتقل بينها واحدة تلو الأخرى.
+   */
+  function pick(event: PointerEvent<SVGSVGElement>, cycle: boolean) {
+    const box = event.currentTarget.getBoundingClientRect()
+    if (coords.length === 0 || box.width === 0) return
+    const px = ((event.clientX - box.left) * width) / box.width
+    const py = ((event.clientY - box.top) * HEIGHT) / box.height
     let best = 0
-    for (let index = 1; index < coords.length; index++) {
-      if (Math.abs(coords[index].cx - px) < Math.abs(coords[best].cx - px)) best = index
+    let bestDistance = Infinity
+    coords.forEach(({ cx, cy }, index) => {
+      const distance = Math.hypot(cx - px, cy - py)
+      if (distance < bestDistance - 0.5) {
+        best = index
+        bestDistance = distance
+      }
+    })
+    if (cycle && active !== null && together(active, best)) {
+      const group = coords.map((_, index) => index).filter((index) => together(index, best))
+      best = group[(group.indexOf(active) + 1) % group.length]
     }
     setActive(best)
+    setCursor(best)
+  }
+
+  /** لوحة المفاتيح: نقطة واحدة في ترتيب Tab، والأسهم تتنقل بين القيم بالترتيب الزمني (ومنها قيم اليوم نفسه) */
+  function onKey(event: KeyboardEvent<SVGCircleElement>, index: number) {
+    const moves: Record<string, number> = { ArrowRight: index + 1, ArrowUp: index + 1, ArrowLeft: index - 1, ArrowDown: index - 1, Home: 0, End: coords.length - 1 }
+    if (event.key === 'Escape') {
+      setActive(null)
+      return
+    }
+    const next = moves[event.key]
+    if (next === undefined) return
+    event.preventDefault()
+    const target = Math.min(coords.length - 1, Math.max(0, next))
+    setCursor(target)
+    setActive(target)
+    targets.current[target]?.focus()
   }
 
   const shown = active === null ? null : coords[active]
   const previous = active === null || active === 0 ? null : sorted[active - 1]
-  const description = `${title}: ${countLabel(sorted.length, VALUES)}، من ${formatPartialDate(sorted[0]?.date) ?? ''} إلى ${formatPartialDate(sorted.at(-1)?.date) ?? ''}. القيم كاملة في الجدول.`
+  // تقييمات أخرى في اليوم نفسه: تُذكر في التلميح حتى لا تختفي قيمة خلف أخرى
+  const sameDay = shown ? coords.filter(({ point }) => point.date.slice(0, 10) === shown.point.date.slice(0, 10)) : []
+  const description = `${title}: ${countLabel(sorted.length, VALUES)}، من ${formatPartialDate(sorted[0]?.date) ?? ''} إلى ${formatPartialDate(sorted.at(-1)?.date) ?? ''}. تنقّل بين القيم بالأسهم. القيم كاملة في الجدول.`
+  const source = (point: EdssPoint) => label('assessment_context', point.context) ?? point.context
 
   return (
     <figure className="m-0 min-w-0">
       {/* المنحنى يأخذ عرض حاويته ولا يفرض عرضاً عليها: لا تمرير أفقي على الهاتف */}
-      <div ref={frame} dir="ltr" className="relative w-full min-w-0" onPointerLeave={() => setActive(null)}>
+      <div
+        ref={frame}
+        dir="ltr"
+        className="relative w-full min-w-0"
+        // الفأرة: التلميح يختفي بخروجها. اللمس: يبقى بعد رفع الإصبع حتى لمسة أخرى
+        onPointerLeave={(event) => event.pointerType === 'mouse' && setActive(null)}
+      >
         <svg
           width="100%"
           height={HEIGHT}
@@ -87,8 +133,8 @@ export function EdssChart({ points, title = 'تطوّر EDSS' }: { points: EdssP
           role="group"
           aria-label={description}
           className="block touch-pan-y select-none"
-          onPointerMove={(event) => nearest(event.clientX)}
-          onPointerDown={(event) => nearest(event.clientX)}
+          onPointerMove={(event) => event.pointerType === 'mouse' && pick(event, false)}
+          onPointerDown={(event) => pick(event, true)}
         >
           {Y_TICKS.map((tick) => (
             <g key={tick}>
@@ -107,35 +153,62 @@ export function EdssChart({ points, title = 'تطوّر EDSS' }: { points: EdssP
 
           {shown && <line x1={shown.cx} x2={shown.cx} y1={MARGIN.top} y2={y(0)} className="stroke-navy-800/25" strokeWidth={1} strokeDasharray="3 3" />}
           {coords.length > 1 && <path d={path} fill="none" className="stroke-myelin-600" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />}
-          {coords.map(({ point, cx, cy }, index) => (
-            <g key={point.assessment_id}>
-              {/* حلقة بلون السطح تفصل النقطة عن الخط، والهدف الشفاف أكبر من النقطة للمس والتركيز */}
-              <circle cx={cx} cy={cy} r={index === active ? 6 : 4.5} className="fill-myelin-600 stroke-white" strokeWidth={2} />
+          {coords.map(({ cx, cy }, index) => {
+            // عدد التقييمات المتطابقة فوق النقطة الأولى منها: القيمة نفسها في اليوم نفسه أكثر من مرة
+            const group = coords.filter((_, other) => together(other, index)).length
+            const first = coords.findIndex((_, other) => together(other, index)) === index
+            return (
+              <g key={coords[index].point.assessment_id}>
+                {/* حلقة بلون السطح تفصل النقطة عن الخط */}
+                <circle cx={cx} cy={cy} r={index === active ? 6 : 4.5} className="fill-myelin-600 stroke-white" strokeWidth={2} />
+                {group > 1 && first && (
+                  <text x={cx + 8} y={cy - 8} className="fill-navy-800/70 text-[10px] font-semibold tabular-nums">
+                    ×{group}
+                  </text>
+                )}
+              </g>
+            )
+          })}
+          {/* أهداف التركيز بعد كل النقاط: الحلقة تظهر فوق ما يجاورها */}
+          {coords.map(({ point, cx, cy }, index) => {
+            const day = coords.filter((other) => other.point.date.slice(0, 10) === point.date.slice(0, 10))
+            const position = day.length > 1 ? `، التقييم ${day.findIndex((other) => other.point.assessment_id === point.assessment_id) + 1} من ${day.length} في هذا اليوم` : ''
+            return (
               <circle
+                key={point.assessment_id}
+                ref={(element) => {
+                  targets.current[index] = element
+                }}
                 cx={cx}
                 cy={cy}
-                r={14}
+                r={9}
                 fill="transparent"
-                tabIndex={0}
+                tabIndex={index === Math.min(cursor, coords.length - 1) ? 0 : -1}
                 role="img"
-                aria-label={`${formatPartialDate(point.date)}: EDSS ${formatEdss(point.edss)}، ${label('assessment_context', point.context) ?? point.context}`}
-                className="cursor-pointer outline-none focus-visible:stroke-myelin-500"
+                aria-label={`${formatPartialDate(point.date)}: EDSS ${formatEdss(point.edss)}، ${source(point)}${position}. القيمة ${index + 1} من ${coords.length}.`}
+                className="pointer-events-none outline-none focus-visible:stroke-myelin-500"
                 strokeWidth={2}
-                onFocus={() => setActive(index)}
-                onBlur={() => setActive(null)}
+                onFocus={() => {
+                  setCursor(index)
+                  setActive(index)
+                }}
+                onBlur={(event) => {
+                  if (!targets.current.includes(event.relatedTarget as SVGCircleElement)) setActive(null)
+                }}
+                onKeyDown={(event) => onKey(event, index)}
               />
-            </g>
-          ))}
+            )
+          })}
         </svg>
 
         {shown && (
           <div
             role="status"
             dir="rtl"
-            className="pointer-events-none absolute z-10 w-max max-w-[15rem] rounded-xl bg-navy-900 px-3 py-2 text-xs leading-relaxed text-white shadow-lg"
+            className="pointer-events-none absolute z-10 w-max max-w-[16rem] rounded-xl bg-navy-900 px-3 py-2 text-xs leading-relaxed text-white shadow-lg"
             style={{
-              top: Math.max(0, shown.cy - 72),
-              left: Math.min(Math.max(0, shown.cx - 90), Math.max(0, width - 200)),
+              top: Math.max(0, shown.cy - 72 - (sameDay.length > 1 ? 18 : 0)),
+              left: Math.min(Math.max(0, shown.cx - 90), Math.max(0, width - 210)),
             }}
           >
             <p className="font-semibold">{formatPartialDate(shown.point.date)}</p>
@@ -148,7 +221,18 @@ export function EdssChart({ points, title = 'تطوّر EDSS' }: { points: EdssP
                 </span>
               )}
             </p>
-            <p className="text-white/70">المصدر: {label('assessment_context', shown.point.context) ?? shown.point.context}</p>
+            <p className="text-white/70">المصدر: {source(shown.point)}</p>
+            {sameDay.length > 1 && (
+              <p className="text-white/70">
+                {`التقييم ${sameDay.findIndex((other) => other.point.assessment_id === shown.point.assessment_id) + 1} من ${sameDay.length} في هذا اليوم: `}
+                {sameDay.map(({ point }, index) => (
+                  <span key={point.assessment_id}>
+                    {index > 0 && '، '}
+                    <bdi className={`tabular-nums ${point.assessment_id === shown.point.assessment_id ? 'font-semibold text-white' : ''}`}>{formatEdss(point.edss)}</bdi>
+                  </span>
+                ))}
+              </p>
+            )}
           </div>
         )}
       </div>

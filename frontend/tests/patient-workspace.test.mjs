@@ -186,7 +186,8 @@ test('overview and header: recorded values, explicit zero, not recorded, alerts 
     // المنحنى: نقطة لكل قيمة، وتلميح بالمصدر والقيمة السابقة عند التركيز
     const edss = panel(page, 'مؤشر الإعاقة EDSS')
     assert.equal(await edss.locator('svg circle.fill-myelin-600').count(), 3)
-    await edss.locator('svg circle[tabindex="0"]').nth(2).focus()
+    await edss.locator('svg circle[tabindex="0"]').focus()
+    await page.keyboard.press('End')
     const tooltip = await edss.getByRole('status').innerText()
     assert.match(tooltip, /3\.5/)
     assert.match(tooltip, /زيارة/)
@@ -817,6 +818,322 @@ test('switching patients: no data from the previous patient, requests stay with 
   }
 })
 
+/* ───────────── التصحيح المتزامن وحفظ تفاصيل الأسس ───────────── */
+
+/** تشخيص حالي بتفاصيل محفوظة على أسس ليست «أخرى» (لا يعرض النموذج حقل تفاصيلها) */
+function detailedRecord() {
+  const record = patientRecord()
+  const [current, past] = record.diagnoses
+  return {
+    ...record,
+    diagnoses: [
+      {
+        ...current,
+        findings: [
+          { category: 'dx_evidence', code: 'mri', details: 'آفات نموذجية اصطناعية' },
+          { category: 'dis_region', code: 'spinal_cord', details: 'C3 اصطناعي' },
+          { category: 'dis_region', code: 'periventricular', details: null },
+          { category: 'exclusion_test', code: 'other', details: 'NMO panel' },
+        ],
+      },
+      past,
+    ],
+  }
+}
+
+/** الأسس بهويتها (الفئة + الرمز): الترتيب لا يهم */
+const byIdentity = (rows) => [...rows].sort((a, b) => `${a.category}:${a.code}`.localeCompare(`${b.category}:${b.code}`))
+const KEPT_FINDINGS = byIdentity([
+  { category: 'dx_evidence', code: 'mri', details: 'آفات نموذجية اصطناعية' },
+  { category: 'dis_region', code: 'periventricular', details: null },
+  { category: 'dis_region', code: 'spinal_cord', details: 'C3 اصطناعي' },
+  { category: 'exclusion_test', code: 'other', details: 'NMO panel' },
+])
+
+/** خادم مُحاكى بتزامن متفائل: يرفض (409) تصحيحاً ببصمة قديمة، ويغيّر البصمة مع كل حفظ */
+function optimisticServer(initial) {
+  const state = { record: initial, saves: 0 }
+  const current = () => state.record.diagnoses.find((row) => row.is_current)
+  return {
+    state,
+    /** تعديل من مستخدم آخر بعد فتح النموذج */
+    otherUserEdits(changes) {
+      state.record = { ...state.record, diagnoses: state.record.diagnoses.map((row) => (row.is_current ? { ...row, ...changes, revision: `${row.revision}*` } : row)) }
+    },
+    /** تشخيص حالي جديد سجّله مستخدم آخر */
+    otherUserRegisters(diagnosis) {
+      state.record = {
+        ...state.record,
+        diagnoses: [
+          { id: 33, is_current: true, diagnosis_date_precision: 'day', findings: [], revision: 'rev-33-a', ...diagnosis },
+          ...state.record.diagnoses.map((row) => ({ ...row, is_current: false, revision: `${row.revision}~` })),
+        ],
+      }
+    },
+    patient: () => ({ status: 200, json: { data: state.record } }),
+    updateDiagnosis: (route) => {
+      const id = Number(new URL(route.request().url()).pathname.split('/').pop())
+      const body = route.request().postDataJSON()
+      const target = state.record.diagnoses.find((row) => row.id === id)
+      if (!target || target.revision !== body.revision) {
+        return { status: 409, json: { message: 'عُدّل هذا التشخيص…', reason: 'diagnosis_changed' } }
+      }
+      const { revision, ...values } = body
+      state.saves++
+      state.record = { ...state.record, diagnoses: state.record.diagnoses.map((row) => (row.id === id ? { ...row, ...values, revision: `${revision}+` } : row)) }
+      return { status: 200, json: { data: state.record } }
+    },
+    current,
+  }
+}
+
+test('diagnosis correction: stored finding details are kept; a change by another user is refused, reviewed and retried without losing the values', async () => {
+  const server = optimisticServer(detailedRecord())
+  const { context, page, calls, errors } = await pageFor({
+    reducedMotion: 'reduce',
+    api: { user: signedIn(DOCTOR), patient: server.patient, updateDiagnosis: server.updateDiagnosis },
+  })
+  try {
+    await open(page, '/clinical-history')
+    await panel(page, 'التشخيص الحالي وأساسه').getByText('C3 اصطناعي', { exact: false }).waitFor()
+
+    // 1) تغيير نشاط المرض فقط: كل التفاصيل المحفوظة تُرسل كما هي، وبصمة النسخة التي فُتحت
+    await page.getByRole('button', { name: 'تصحيح التشخيص الحالي' }).click()
+    let form = page.getByRole('form', { name: 'تصحيح التشخيص الحالي' })
+    await form.getByRole('radio', { name: 'غير نشط' }).check()
+    await form.getByRole('button', { name: 'حفظ التصحيح' }).click()
+    await page.getByText('حُفظ تصحيح التشخيص الحالي.').waitFor()
+    let put = requestsTo(calls, 'updateDiagnosis').at(-1)
+    assert.equal(put.json.revision, 'rev-31-a')
+    assert.equal(put.json.disease_activity, 'inactive')
+    assert.deepEqual(byIdentity(put.json.findings), KEPT_FINDINGS, 'no stored finding detail is dropped')
+    await panel(page, 'التشخيص الحالي وأساسه').getByText('آفات نموذجية اصطناعية', { exact: false }).waitFor()
+
+    // 2) تغيير النمط فقط: التفاصيل باقية أيضاً
+    await page.getByRole('button', { name: 'تصحيح التشخيص الحالي' }).click()
+    form = page.getByRole('form', { name: 'تصحيح التشخيص الحالي' })
+    await form.getByRole('radio', { name: /SPMS/ }).check()
+    await form.getByRole('button', { name: 'حفظ التصحيح' }).click()
+    await page.getByText('حُفظ تصحيح التشخيص الحالي.').first().waitFor()
+    await eventually(() => requestsTo(calls, 'updateDiagnosis').length === 2, 'second correction sent')
+    put = requestsTo(calls, 'updateDiagnosis').at(-1)
+    assert.equal(put.json.phenotype, 'spms')
+    assert.deepEqual(byIdentity(put.json.findings), KEPT_FINDINGS)
+
+    // 3) طبيب آخر يعدّل التشخيص بعد فتح النموذج: 409، والقيم باقية، وآخر نسخة للمراجعة
+    await page.getByRole('button', { name: 'تصحيح التشخيص الحالي' }).click()
+    form = page.getByRole('form', { name: 'تصحيح التشخيص الحالي' })
+    await form.getByRole('radio', { name: 'نشط', exact: true }).check()
+    server.otherUserEdits({ phenotype: 'ppms', notes: 'تعديل طبيب آخر' })
+    await form.getByRole('button', { name: 'حفظ التصحيح' }).click()
+    const conflict = form.getByRole('alert').filter({ hasText: 'عدّل مستخدم آخر هذا التشخيص بعد أن فتحت النموذج، فلم يُحفظ تصحيحك.' })
+    await conflict.waitFor()
+    const latest = conflict.getByRole('region', { name: 'آخر نسخة محفوظة من التشخيص' })
+    await latest.getByText('PPMS', { exact: false }).waitFor()
+    assert.equal(await form.getByRole('radio', { name: 'نشط', exact: true }).isChecked(), true, 'the unsaved value is kept')
+    assert.equal(await form.getByRole('button', { name: 'حفظ التصحيح' }).isDisabled(), true, 'no blind retry while reviewing')
+    assert.equal(server.state.record.diagnoses[0].notes, 'تعديل طبيب آخر', 'nothing was overwritten')
+    assert.doesNotMatch(await page.locator('main').innerText(), /diagnosis_changed|409/)
+
+    // بعد المراجعة: حفظ القيم فوق آخر نسخة ببصمتها
+    await conflict.getByRole('button', { name: 'حفظ قيمي فوق آخر نسخة' }).click()
+    await page.getByText('حُفظ تصحيح التشخيص الحالي.').first().waitFor()
+    await eventually(() => server.state.saves === 3, 'the reviewed retry is saved')
+    put = requestsTo(calls, 'updateDiagnosis').at(-1)
+    assert.equal(put.url.pathname, '/api/patients/142/diagnoses/31')
+    assert.match(put.json.revision, /\*$/, 'the retry carries the latest version')
+    assert.equal(put.json.disease_activity, 'active')
+    assert.deepEqual(byIdentity(put.json.findings), KEPT_FINDINGS)
+
+    // 4) تشخيص حالي جديد سُجّل أثناء فتح التصحيح: لا يُنقل التصحيح إليه دون قرار
+    await page.getByRole('button', { name: 'تصحيح التشخيص الحالي' }).click()
+    form = page.getByRole('form', { name: 'تصحيح التشخيص الحالي' })
+    await form.getByRole('radio', { name: 'غير نشط' }).check()
+    server.otherUserRegisters({ diagnosis: 'nmosd', disease_activity: 'active' })
+    await form.getByRole('button', { name: 'حفظ التصحيح' }).click()
+    const replaced = form.getByRole('alert').filter({ hasText: 'سُجّل تشخيص حالي جديد بعد أن فتحت النموذج، فلم يُحفظ تصحيحك.' })
+    await replaced.getByRole('region', { name: 'التشخيص الحالي الجديد كما حُفظ' }).getByText('NMOSD').waitFor()
+    assert.equal(requestsTo(calls, 'updateDiagnosis').at(-1).url.pathname, '/api/patients/142/diagnoses/31', 'the refused correction targeted the diagnosis it was opened on')
+    assert.equal(await replaced.getByRole('button', { name: 'حفظ قيمي فوق آخر نسخة' }).count(), 0, 'cannot write the old correction over the new diagnosis')
+    assert.equal(await form.getByRole('radio', { name: 'غير نشط' }).isChecked(), true)
+    // قرار صريح: تصحيح التشخيص الجديد بقيمه المحفوظة
+    await replaced.getByRole('button', { name: /تصحيح التشخيص الحالي الجديد بدل ذلك/ }).click()
+    assert.equal(await form.getByRole('combobox', { name: /^التشخيص/ }).inputValue(), 'nmosd')
+    await form.getByRole('radio', { name: 'غير نشط' }).check()
+    await form.getByRole('button', { name: 'حفظ التصحيح' }).click()
+    await eventually(() => server.state.saves === 4, 'the new current diagnosis is corrected')
+    put = requestsTo(calls, 'updateDiagnosis').at(-1)
+    assert.equal(put.url.pathname, '/api/patients/142/diagnoses/33')
+    assert.equal(put.json.revision, 'rev-33-a')
+    assert.equal(server.state.record.diagnoses.filter((row) => row.is_current).length, 1)
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('edit page: changing only the phenotype keeps every stored finding detail; a concurrent change is refused, reviewed and retried', async () => {
+  const server = optimisticServer(detailedRecord())
+  const { context, page, calls, errors } = await pageFor({
+    reducedMotion: 'reduce',
+    api: { user: signedIn(DOCTOR), patient: server.patient, updateDiagnosis: server.updateDiagnosis },
+  })
+  try {
+    await page.goto(`${base}/patients/142/edit`)
+    const phenotype = page.getByRole('radiogroup', { name: 'نمط التصلب المتعدد (Lublin)' }).or(page.getByRole('group', { name: 'نمط التصلب المتعدد (Lublin)' }))
+    await phenotype.getByRole('radio', { name: /SPMS/ }).check()
+    // مستخدم آخر يعدّل التشخيص والصفحة مفتوحة
+    server.otherUserEdits({ disease_activity: 'inactive' })
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    const conflict = page.getByRole('alert').filter({ hasText: 'عدّل مستخدم آخر هذا التشخيص بعد أن فتحت النموذج، فلم يُحفظ تصحيحك.' })
+    await conflict.getByRole('region', { name: 'آخر نسخة محفوظة من التشخيص' }).getByText('غير نشط').waitFor()
+    assert.equal(page.url(), `${base}/patients/142/edit`)
+    assert.equal(await phenotype.getByRole('radio', { name: /SPMS/ }).isChecked(), true, 'the unsaved value is kept')
+    assert.equal(await page.getByRole('button', { name: 'حفظ التعديلات' }).isDisabled(), true)
+    assert.equal(server.state.saves, 0)
+
+    await conflict.getByRole('button', { name: 'حفظ قيمي فوق آخر نسخة' }).click()
+    await page.waitForURL(`${base}/patients/142`)
+    const puts = requestsTo(calls, 'updateDiagnosis')
+    assert.equal(puts.length, 2)
+    assert.equal(puts[0].json.revision, 'rev-31-a')
+    assert.equal(puts[1].json.revision, 'rev-31-a*')
+    assert.equal(puts[1].json.phenotype, 'spms')
+    assert.deepEqual(byIdentity(puts[1].json.findings), KEPT_FINDINGS, 'stored details on every finding are kept')
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('EDSS chart: several assessments on one day stay reachable by pointer, keyboard and touch; identical values are counted, not hidden', async () => {
+  const sameDay = [
+    assessmentRecord({ id: 1, assessment_date: '2026-03-01', context: 'baseline', edss: 2.0 }),
+    assessmentRecord({ id: 2, assessment_date: '2026-06-10', context: 'other', edss: 3.0 }),
+    assessmentRecord({ id: 3, assessment_date: '2026-06-10', context: 'visit', visit_id: 12, edss: 6.0 }),
+    assessmentRecord({ id: 4, assessment_date: '2026-09-20', context: 'other', edss: 4.0 }),
+    assessmentRecord({ id: 5, assessment_date: '2026-09-20', context: 'visit', visit_id: 13, edss: 4.0 }),
+  ]
+  const { context, page, errors } = await pageFor({
+    reducedMotion: 'reduce',
+    api: { user: signedIn(DOCTOR), assessments: () => ({ status: 200, json: { data: sameDay } }) },
+  })
+  try {
+    await open(page, '/assessments')
+    const chart = panel(page, 'مسار EDSS')
+    const svg = chart.locator('figure svg')
+    await svg.waitFor()
+    assert.equal(await svg.locator('circle.fill-myelin-600').count(), 5, 'every recorded value is drawn')
+    await svg.getByText('×2').waitFor()
+    const tooltip = chart.getByRole('status')
+
+    /** موضع نقطة على الصفحة من إحداثياتها في viewBox */
+    const at = async (index) =>
+      svg.evaluate((element, i) => {
+        const dot = element.querySelectorAll('circle.fill-myelin-600')[i]
+        const box = element.getBoundingClientRect()
+        const scale = box.width / Number(element.getAttribute('viewBox').split(' ')[2])
+        return { x: box.left + Number(dot.getAttribute('cx')) * scale, y: box.top + Number(dot.getAttribute('cy')) * scale }
+      }, index)
+
+    // المؤشر: قيمتان في اليوم نفسه (3.0 و6.0)، كلٌّ تُختار بقربها العمودي
+    const low = await at(1)
+    const high = await at(2)
+    assert.ok(Math.abs(low.x - high.x) < 1, 'same day, same x')
+    await page.mouse.move(high.x + 3, high.y + 4)
+    await tooltip.getByText('التقييم 2 من 2 في هذا اليوم', { exact: false }).waitFor()
+    assert.match(await tooltip.innerText(), /EDSS 6\.0[\s\S]*السابق 3\.0/)
+    await page.mouse.move(low.x - 3, low.y - 4)
+    await tooltip.getByText('التقييم 1 من 2 في هذا اليوم', { exact: false }).waitFor()
+    assert.match(await tooltip.innerText(), /EDSS 3\.0[\s\S]*السابق 2\.0/)
+    await page.mouse.move(0, 0)
+    await tooltip.waitFor({ state: 'detached' })
+
+    // لوحة المفاتيح: نقطة واحدة في ترتيب Tab، والأسهم تمر على كل القيم بترتيبها الزمني
+    assert.equal(await svg.locator('circle[tabindex="0"]').count(), 1)
+    await svg.locator('circle[tabindex="0"]').focus()
+    await page.keyboard.press('Home')
+    const seen = []
+    for (let step = 0; step < 5; step++) {
+      seen.push((await tooltip.innerText()).match(/EDSS (\d\.\d)/)[1])
+      await page.keyboard.press('ArrowRight')
+    }
+    assert.deepEqual(seen, ['2.0', '3.0', '6.0', '4.0', '4.0'])
+    await page.keyboard.press('Home')
+    assert.match(await tooltip.innerText(), /EDSS 2\.0/)
+    const labels = await svg.locator('circle[role="img"]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label')))
+    assert.match(labels[4], /EDSS 4\.0، زيارة، التقييم 2 من 2 في هذا اليوم\. القيمة 5 من 5/)
+    await page.keyboard.press('Escape')
+    await tooltip.waitFor({ state: 'detached' })
+
+    // اللمس: القيمتان المتطابقتان في الموضع نفسه، كل لمسة تنتقل إلى التالية، والتلميح يبقى بعد رفع الإصبع
+    const same = await at(3)
+    const touch = (point) => svg.dispatchEvent('pointerdown', { pointerType: 'touch', clientX: point.x, clientY: point.y, isPrimary: true, bubbles: true })
+    await touch(same)
+    await tooltip.getByText('التقييم 1 من 2 في هذا اليوم', { exact: false }).waitFor()
+    await svg.dispatchEvent('pointerleave', { pointerType: 'touch' })
+    await chart.locator('figure > div').dispatchEvent('pointerleave', { pointerType: 'touch' })
+    await tooltip.getByText('التقييم 1 من 2 في هذا اليوم', { exact: false }).waitFor()
+    await touch(same)
+    await tooltip.getByText('التقييم 2 من 2 في هذا اليوم', { exact: false }).waitFor()
+    assert.match(await tooltip.innerText(), /المصدر: زيارة[\s\S]*4\.0، 4\.0/)
+
+    // الجدول: كل تقييم في صفّه بتاريخه وقيمته
+    await chart.getByText('عرض قيم EDSS كجدول').click()
+    const rows = await chart.getByRole('table').locator('tbody tr').allInnerTexts()
+    assert.deepEqual(rows.map((row) => row.split('\t')[1]), ['2.0', '3.0', '6.0', '4.0', '4.0'])
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('sticky identity: once the header scrolls away a one-line identity shows name, code, diagnosis and follow-up above the tabs, without the national ID or a layout jump', async () => {
+  for (const width of [1440, 390]) {
+    const { context, page, errors } = await pageFor({
+      reducedMotion: 'reduce',
+      viewport: { width, height: 800 },
+      api: {
+        user: signedIn(DOCTOR),
+        summary: () => ({ status: 200, json: { data: FULL_SUMMARY } }),
+        alerts: () => ({ status: 200, json: { data: OPEN_ALERTS } }),
+      },
+    })
+    try {
+      await open(page)
+      await panel(page, 'آخر التحاليل').waitFor()
+      const compact = page.getByTestId('compact-identity')
+      assert.equal(await compact.count(), 0, 'hidden while the full header is visible')
+
+      const anchor = panel(page, 'خطة المتابعة')
+      const before = await anchor.evaluate((element) => element.getBoundingClientRect().top + window.scrollY)
+      await page.evaluate(() => window.scrollTo(0, 900))
+      await compact.waitFor()
+      const after = await anchor.evaluate((element) => element.getBoundingClientRect().top + window.scrollY)
+      assert.equal(Math.round(after), Math.round(before), 'showing the identity does not shift the page')
+
+      const text = await compact.innerText()
+      for (const part of ['مريضة اختبار اصطناعية', 'MS-0142', 'التصلب المتعدد (MS)', 'قيد المتابعة']) assert.ok(text.includes(part), `${part} at ${width}px`)
+      assert.equal(/\d{6,}|678/.test(text), false, 'no national ID, not even masked')
+      const strip = await compact.boundingBox()
+      const nav = await tabsNav(page).boundingBox()
+      assert.ok(strip && strip.height <= 41, `one compact line at ${width}px (${strip?.height})`)
+      assert.ok(strip.y >= -1 && strip.y < 2, 'pinned to the top')
+      assert.ok(nav && nav.y >= strip.y + strip.height - 1, 'the tabs sit right under it')
+      assert.ok(strip.x >= 0 && strip.x + strip.width <= width + 1, 'fits the width')
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+      assert.ok(overflow <= 0, `no horizontal scroll at ${width}px`)
+      await page.screenshot({ path: `test-results/workspace-sticky-${width}.png` })
+
+      await page.evaluate(() => window.scrollTo(0, 0))
+      await compact.waitFor({ state: 'detached' })
+      assert.deepEqual(errors, [])
+    } finally {
+      await context.close()
+    }
+  }
+})
+
 test('responsive: header and tabs fit at 1440, 1280, 768 and 390 with no horizontal scroll; screenshots of the overview and the EDSS chart', async () => {
   for (const width of [1440, 1280, 768, 390]) {
     const { context, page, errors } = await pageFor({
@@ -957,6 +1274,38 @@ test('live local Laravel: the workspace on a synthetic patient, every change ver
     assert.equal(record.diagnoses.find((row) => !row.is_current).phenotype, 'rrms')
     await page.locator('dl[aria-label="هوية المريض"]').waitFor()
     assert.match(await page.locator('main').innerText(), /SPMS/)
+
+    // تفاصيل محفوظة على أسس ليست «أخرى»، ثم تصحيح متزامن: الخادم الحقيقي يرفض (409) والقيم تبقى
+    let current = record.diagnoses.find((row) => row.is_current)
+    const stored = [
+      { category: 'dx_evidence', code: 'mri', details: 'وصف رنين اصطناعي' },
+      { category: 'dis_region', code: 'spinal_cord', details: 'C3 اصطناعي' },
+    ]
+    assert.equal((await direct('PUT', `/patients/${id}/diagnoses/${current.id}`, { ...current, findings: stored })).status, 200)
+    await page.reload()
+    await page.getByRole('button', { name: 'تصحيح التشخيص الحالي' }).click()
+    form = page.getByRole('form', { name: 'تصحيح التشخيص الحالي' })
+    await form.getByRole('radio', { name: 'غير نشط' }).check()
+    current = (await direct('GET', `/patients/${id}`)).body.data.diagnoses.find((row) => row.is_current)
+    // طبيب آخر يحفظ تصحيحه والنموذج مفتوح
+    assert.equal((await direct('PUT', `/patients/${id}/diagnoses/${current.id}`, { ...current, notes: 'تصحيح طبيب آخر اصطناعي' })).status, 200)
+    // نسخة قديمة: الخادم يرفضها دون أن يغيّر شيئاً
+    const stale = await direct('PUT', `/patients/${id}/diagnoses/${current.id}`, { ...current, notes: 'كتابة فوقه' })
+    assert.equal(stale.status, 409)
+    assert.equal(stale.body.reason, 'diagnosis_changed')
+    await form.getByRole('button', { name: 'حفظ التصحيح' }).click()
+    const conflict = form.getByRole('alert').filter({ hasText: 'عدّل مستخدم آخر هذا التشخيص بعد أن فتحت النموذج، فلم يُحفظ تصحيحك.' })
+    await conflict.getByRole('region', { name: 'آخر نسخة محفوظة من التشخيص' }).waitFor()
+    assert.equal(await form.getByRole('radio', { name: 'غير نشط' }).isChecked(), true)
+    assert.equal((await direct('GET', `/patients/${id}`)).body.data.diagnoses.find((row) => row.is_current).notes, 'تصحيح طبيب آخر اصطناعي', 'the other correction was not overwritten')
+    await conflict.getByRole('button', { name: 'حفظ قيمي فوق آخر نسخة' }).click()
+    await page.getByText('حُفظ تصحيح التشخيص الحالي.').waitFor()
+    const corrected = (await direct('GET', `/patients/${id}`)).body.data
+    const now = corrected.diagnoses.find((row) => row.is_current)
+    assert.equal(corrected.diagnoses.length, 2)
+    assert.equal(corrected.diagnoses.filter((row) => row.is_current).length, 1)
+    assert.equal(now.disease_activity, 'inactive')
+    assert.deepEqual(now.findings.map((row) => [row.category, row.code, row.details]).sort(), stored.map((row) => [row.category, row.code, row.details]).sort(), 'stored finding details survive the correction')
 
     // مرفق «أخرى»: رفع ثم حذف بتأكيد
     await tab(page, 'المرفقات').click()

@@ -7,8 +7,11 @@ use App\Models\Role;
 use App\Models\User;
 use Database\Seeders\ReferenceDataSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Lang;
 use Tests\TestCase;
 
 /** ملف المريض السريري: الملخص (القسم 0)، وفاحص التقييمات، وصلاحيات المرفقات من الخادم. بيانات اصطناعية فقط. */
@@ -254,6 +257,105 @@ class PatientWorkspaceTest extends TestCase
             ->assertOk()->assertJsonPath('data.result', 'negative');
     }
 
+    public function test_a_correction_keeps_stored_finding_details_unless_the_physician_clears_them(): void
+    {
+        $findings = [
+            ['category' => 'dx_evidence', 'code' => 'mri', 'details' => 'آفات نموذجية اصطناعية'],
+            ['category' => 'dx_evidence', 'code' => 'other', 'details' => 'دليل آخر اصطناعي'],
+            ['category' => 'dis_region', 'code' => 'spinal_cord', 'details' => 'C3 اصطناعي'],
+            ['category' => 'dis_region', 'code' => 'optic_nerve'],
+        ];
+        $id = $this->register(['diagnosis' => ['diagnosis' => 'ms', 'phenotype' => 'rrms', 'disease_activity' => 'active', 'findings' => $findings]]);
+        $current = $this->getJson("/api/patients/$id")->json('data.diagnoses.0');
+
+        // تغيير النشاط والنمط فقط، وأسطر الأسس دون مفتاح details (واجهة لا تعرض التفاصيل): لا يضيع شيء
+        $rows = array_map(fn ($row) => ['category' => $row['category'], 'code' => $row['code']], $current['findings']);
+        $saved = $this->putJson("/api/patients/$id/diagnoses/$current[id]", ['disease_activity' => 'inactive', 'phenotype' => 'spms', 'findings' => $rows] + $current)
+            ->assertOk()->json('data.diagnoses.0');
+        $this->assertSame('inactive', $saved['disease_activity']);
+        $this->assertEqualsCanonicalizing($this->findingsOf($findings), $this->findingsOf($saved['findings']));
+
+        // details: null صريحة تمسح تفاصيل سطر واحد، وإزالة السطر تزيله، والبقية كما هي
+        $rows = [
+            ['category' => 'dx_evidence', 'code' => 'mri', 'details' => null],
+            ['category' => 'dx_evidence', 'code' => 'other', 'details' => 'دليل آخر مصحّح'],
+            ['category' => 'dis_region', 'code' => 'spinal_cord'],
+        ];
+        $saved = $this->putJson("/api/patients/$id/diagnoses/$current[id]", ['findings' => $rows, 'revision' => $saved['revision']] + $saved)
+            ->assertOk()->json('data.diagnoses.0');
+        $this->assertEqualsCanonicalizing([
+            'dx_evidence:mri:', 'dx_evidence:other:دليل آخر مصحّح', 'dis_region:spinal_cord:C3 اصطناعي',
+        ], $this->findingsOf($saved['findings']));
+    }
+
+    public function test_a_correction_opened_on_an_older_version_is_refused_and_changes_nothing(): void
+    {
+        $id = $this->register(['diagnosis' => ['diagnosis' => 'ms', 'phenotype' => 'rrms', 'notes' => 'أصل اصطناعي']]);
+        $opened = $this->getJson("/api/patients/$id")->json('data.diagnoses.0');
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{64}$/', $opened['revision']);
+        $this->assertSame($opened['revision'], $this->getJson("/api/patients/$id")->json('data.diagnoses.0.revision'), 'reading does not change the version');
+
+        // طبيب آخر يصحّح أولاً: نسخته تُحفظ وبصمتها تتغيّر
+        $first = $this->putJson("/api/patients/$id/diagnoses/$opened[id]", ['notes' => 'تصحيح الطبيب الأول'] + $opened)->assertOk()->json('data.diagnoses.0');
+        $this->assertNotSame($opened['revision'], $first['revision']);
+
+        // التصحيح المفتوح على النسخة القديمة يُرفض بـ 409 برسالة عربية، ولا يغيّر شيئاً
+        $before = DB::table('audit_logs')->count();
+        $this->putJson("/api/patients/$id/diagnoses/$opened[id]", ['notes' => 'تصحيح الطبيب الثاني', 'phenotype' => 'spms'] + $opened)
+            ->assertConflict()->assertJsonPath('reason', 'diagnosis_changed')->assertJsonPath('message', __('validation.diagnosis_changed'));
+        $this->assertSame('تصحيح الطبيب الأول', DB::table('diagnoses')->where('id', $opened['id'])->value('notes'));
+        $this->assertSame('rrms', DB::table('diagnoses')->where('id', $opened['id'])->value('phenotype'));
+        $this->assertSame($before, DB::table('audit_logs')->count());
+
+        // بعد مراجعة آخر نسخة: الإعادة ببصمتها تُحفظ
+        $this->putJson("/api/patients/$id/diagnoses/$opened[id]", ['notes' => 'تصحيح الطبيب الثاني'] + $first)
+            ->assertOk()->assertJsonPath('data.diagnoses.0.notes', 'تصحيح الطبيب الثاني');
+
+        // تشخيص حالي جديد سُجّل أثناء فتح التصحيح: التصحيح لا ينتقل إليه ولا يكتب على القديم
+        $latest = $this->getJson("/api/patients/$id")->json('data.diagnoses.0');
+        $this->postJson("/api/patients/$id/diagnoses", ['diagnosis' => 'nmosd'], ['Idempotency-Key' => 'b1f7c0de-0000-4000-8000-000000000001'])->assertCreated();
+        $this->putJson("/api/patients/$id/diagnoses/$latest[id]", ['notes' => 'تصحيح متأخر'] + $latest)->assertConflict();
+        $this->assertSame('تصحيح الطبيب الثاني', DB::table('diagnoses')->where('id', $latest['id'])->value('notes'));
+        $this->assertSame(1, DB::table('diagnoses')->where('patient_id', $id)->where('is_current', true)->count());
+
+        // التصحيح دون بصمة مرفوض
+        $this->putJson("/api/patients/$id/diagnoses/$latest[id]", Arr::except($latest, 'revision'))->assertUnprocessable()->assertJsonValidationErrors('revision');
+    }
+
+    public function test_every_server_message_has_an_arabic_translation(): void
+    {
+        $keys = collect(File::allFiles(app_path()))
+            ->flatMap(fn ($file) => preg_match_all("/['\"]((?:validation|visits|attachments|auth)\.[a-z0-9_]+)['\"]|__\('(alerts\.[a-z0-9_]+)'/", $file->getContents(), $matches)
+                ? array_filter([...$matches[1], ...$matches[2]]) : [])
+            ->unique()->values();
+
+        $this->assertGreaterThan(20, $keys->count());
+        foreach ($keys as $key) {
+            $this->assertTrue(Lang::hasForLocale($key, 'ar'), "$key has no Arabic text");
+            $this->assertMatchesRegularExpression('/\p{Arabic}/u', __($key, [], 'ar'), $key);
+        }
+
+    }
+
+    public function test_clinical_validation_errors_are_arabic_and_never_technical(): void
+    {
+        $id = $this->register();
+        $current = $this->getJson("/api/patients/$id")->json('data.diagnoses.0');
+        $responses = [
+            $this->putJson("/api/patients/$id/diagnoses/$current[id]", ['findings' => [['category' => 'dx_evidence', 'code' => 'no_such_code']], 'diagnosis_date' => '2999-01-01', 'diagnosis_date_precision' => 'day'] + $current),
+            $this->postJson("/api/patients/$id/diagnostic-tests", ['test_type' => 'aqp4_igg', 'result' => 'not_a_result']),
+            $this->postJson("/api/patients/$id/assessments", ['assessment_date' => '2026-01-10', 'context' => 'other', 'edss' => 3.3]),
+        ];
+
+        foreach ($responses as $response) {
+            $response->assertUnprocessable();
+            foreach (Arr::flatten($response->json('errors')) as $message) {
+                $this->assertMatchesRegularExpression('/\p{Arabic}/u', $message);
+                $this->assertDoesNotMatchRegularExpression('/\b(validation|visits|SQLSTATE|Exception)\b|[a-z]+_[a-z]+\./', $message);
+            }
+        }
+    }
+
     public function test_lookups_carry_the_attachment_permissions(): void
     {
         $this->getJson('/api/lookups')->assertOk()->assertJsonPath('data.attachments.manage', [
@@ -262,6 +364,12 @@ class PatientWorkspaceTest extends TestCase
             'mri' => 'clinical.manage',
             'lab' => 'care.manage',
         ]);
+    }
+
+    /** @return list<string> الفئة:الرمز:التفاصيل */
+    private function findingsOf(array $rows): array
+    {
+        return array_map(fn ($row) => "$row[category]:$row[code]:".($row['details'] ?? ''), $rows);
     }
 
     private function queriesFor(callable $request): int

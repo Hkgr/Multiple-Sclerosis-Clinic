@@ -494,11 +494,13 @@ test('edit clinical: complete sections 04 and 05 after registration, only the ch
       dit_met: 'yes',
       alternatives_excluded: 'yes',
       notes: null,
+      // كل سطر يحمل details صراحة، والتصحيح يحمل بصمة النسخة التي فُتحت عليها الصفحة
       findings: [
-        { category: 'dis_region', code: 'periventricular' },
-        { category: 'dis_region', code: 'cortical_juxtacortical' },
+        { category: 'dis_region', code: 'periventricular', details: null },
+        { category: 'dis_region', code: 'cortical_juxtacortical', details: null },
         { category: 'exclusion_test', code: 'other', details: 'NMO panel' },
       ],
+      revision: 'rev-31-a',
     })
 
     // الملف المحدَّث يعرض النمط الجديد في الرأس، وتاريخ المرض والتشخيص في تبويبهما

@@ -213,10 +213,35 @@ class PatientController extends Controller
         });
     }
 
-    /** تصحيح خطأ إدخال في تشخيص موجود. تغيّر التشخيص نفسه يكون بـ storeDiagnosis. */
-    public function updateDiagnosis(DiagnosisRequest $request, Patient $patient, Diagnosis $diagnosis): PatientResource
+    /**
+     * تصحيح خطأ إدخال في تشخيص موجود. تغيّر التشخيص نفسه يكون بـ storeDiagnosis.
+     * تزامن متفائل: الطلب يحمل بصمة النسخة التي رآها الطبيب. إن عدّل غيره التشخيص بعدها،
+     * أو سجّل تشخيصاً حالياً جديداً، يُرفض التصحيح (409) ولا يُكتب فوق ما لم يره.
+     * القفل على المريض نفسه الذي يأخذه storeDiagnosis، فالتصحيح والتشخيص الجديد لا يتداخلان.
+     */
+    public function updateDiagnosis(DiagnosisRequest $request, Patient $patient, Diagnosis $diagnosis): PatientResource|JsonResponse
     {
-        DB::transaction(fn () => $this->saveDiagnosis($diagnosis, $request->validated()));
+        $data = $request->validated();
+
+        $saved = DB::transaction(function () use ($patient, $diagnosis, $data) {
+            Patient::lockForUpdate()->findOrFail($patient->id);
+            $latest = Diagnosis::lockForUpdate()->findOrFail($diagnosis->id);
+
+            if (! hash_equals($latest->revision(), $data['revision'])) {
+                return false;
+            }
+
+            $this->saveDiagnosis($latest, Arr::except($data, 'revision'));
+
+            return true;
+        });
+
+        if (! $saved) {
+            return response()->json([
+                'message' => __('validation.diagnosis_changed'),
+                'reason' => 'diagnosis_changed',
+            ], 409);
+        }
 
         return new PatientResource($patient->fresh());
     }
@@ -254,7 +279,18 @@ class PatientController extends Controller
     {
         // العمود لا يقبل NULL، وقيمته الافتراضية day
         $data['diagnosis_date_precision'] ??= 'day';
+        $findings = $data['findings'] ?? [];
+
+        // هوية الأساس: الفئة + الرمز. سطر يصل دون مفتاح details يحتفظ بتفاصيله المحفوظة؛
+        // details: null صريحة هي ما يمسحها. فلا تضيع التفاصيل لأن الواجهة لم تعرضها.
+        if ($diagnosis->exists) {
+            $stored = $diagnosis->findings()->get()->keyBy(fn ($row) => "$row->category:$row->code");
+            $findings = array_map(fn (array $row) => array_key_exists('details', $row)
+                ? $row
+                : [...$row, 'details' => $stored->get("{$row['category']}:{$row['code']}")?->details], $findings);
+        }
+
         $diagnosis->fill(Arr::except($data, 'findings'))->save();
-        $diagnosis->replaceList('findings', $data['findings'] ?? []);
+        $diagnosis->replaceList('findings', $findings);
     }
 }

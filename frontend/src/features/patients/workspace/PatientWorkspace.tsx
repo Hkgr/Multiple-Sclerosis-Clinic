@@ -1,4 +1,4 @@
-import { Suspense } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import { ArrowRight } from 'lucide-react'
 import { Link, NavLink, Outlet, useParams } from 'react-router-dom'
 import { Card, InlineError, Skeleton } from '../../../components/ui/PageState'
@@ -7,8 +7,9 @@ import { usePageTitle } from '../../../lib/usePageTitle'
 import { backLink, parseId } from '../records/display'
 import { usePatient } from '../records/hooks'
 import { NotFound } from '../records/PatientIdentity'
+import type { PatientRecord } from '../records/api'
 import type { WorkspaceContext } from './hooks'
-import { PatientWorkspaceHeader } from './PatientWorkspaceHeader'
+import { COMPACT_IDENTITY_HEIGHT, CompactIdentity, PatientWorkspaceHeader } from './PatientWorkspaceHeader'
 import { tabHref, WORKSPACE_TABS } from './tabs'
 
 /**
@@ -54,8 +55,7 @@ export default function PatientWorkspace() {
         </>
       ) : (
         <>
-          <PatientWorkspaceHeader patient={patient.data} />
-          <WorkspaceTabs patientId={id} />
+          <StickyHeader patient={patient.data} />
           <Suspense fallback={<TabLoading />}>
             {/* مفتاح المريض: تبديل المريض يبدأ التبويب من جديد، فلا تبقى حالة أو نموذج من المريض السابق */}
             <div id="patient-tab" className="mt-4">
@@ -77,12 +77,49 @@ function BackLink() {
   )
 }
 
+/**
+ * الرأس الكامل، ثم شريط التبويبات الثابت أعلى الشاشة. حين يخرج الرأس من الشاشة تظهر فوق التبويبات هوية
+ * مختصرة في سطر واحد. تُرسم فوق الشريط (لا فيه)، ويُزاح الشريط بارتفاعها: ارتفاع الشريط في الصفحة لا يتغيّر،
+ * فلا يقفز المحتوى عند ظهورها واختفائها.
+ */
+function StickyHeader({ patient }: { patient: PatientRecord }) {
+  const header = useRef<HTMLDivElement>(null)
+  const [compact, setCompact] = useState(false)
+
+  useEffect(() => {
+    const element = header.current
+    if (!element) return
+    // الرأس «خارج الشاشة» حين يمر طرفه السفلي تحت شريط التبويبات (نحو 48px)
+    const observer = new IntersectionObserver(([entry]) => setCompact(!entry.isIntersecting && entry.boundingClientRect.top < 0), {
+      rootMargin: '-48px 0px 0px 0px',
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
+  return (
+    <>
+      <div ref={header}>
+        <PatientWorkspaceHeader patient={patient} />
+      </div>
+      <div
+        className="sticky z-20 -mx-4 mt-3 border-b border-navy-800/[0.08] bg-mist-50/95 px-4 backdrop-blur-sm sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8"
+        style={{ top: compact ? COMPACT_IDENTITY_HEIGHT : 0 }}
+      >
+        {compact && (
+          <div className="absolute inset-x-0 bottom-full border-b border-navy-800/[0.06] bg-mist-50/95 px-4 backdrop-blur-sm sm:px-6 lg:px-8">
+            <CompactIdentity patient={patient} />
+          </div>
+        )}
+        <WorkspaceTabs patientId={patient.id} />
+      </div>
+    </>
+  )
+}
+
 function WorkspaceTabs({ patientId }: { patientId: number }) {
   return (
-    <nav
-      aria-label="أقسام ملف المريض"
-      className="sticky top-0 z-20 -mx-4 mt-3 border-b border-navy-800/[0.08] bg-mist-50/95 px-4 backdrop-blur-sm sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8"
-    >
+    <nav aria-label="أقسام ملف المريض">
       <ul className="-mb-px flex gap-1 overflow-x-auto [scrollbar-width:thin]">
         {WORKSPACE_TABS.map((tab) => (
           <li key={tab.path || 'overview'} className="shrink-0">

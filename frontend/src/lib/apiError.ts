@@ -35,13 +35,16 @@ export class ApiError extends Error {
   readonly status: number | null
   /** أخطاء الحقول كما يرسلها Laravel في 422: { email: ['…'] } */
   readonly fieldErrors: Record<string, string[]>
+  /** سبب 409 الآلي (مثل diagnosis_changed)، لا نصّه: الواجهة تكتب رسالتها */
+  readonly reason: string | null
 
-  constructor(kind: ApiErrorKind, status: number | null = null, fieldErrors: Record<string, string[]> = {}) {
+  constructor(kind: ApiErrorKind, status: number | null = null, fieldErrors: Record<string, string[]> = {}, reason: string | null = null) {
     super(MESSAGES[kind])
     this.name = 'ApiError'
     this.kind = kind
     this.status = status
     this.fieldErrors = fieldErrors
+    this.reason = reason
   }
 }
 
@@ -72,12 +75,18 @@ function readFieldErrors(data: unknown): Record<string, string[]> {
   return result
 }
 
+function readReason(data: unknown): string | null {
+  if (typeof data !== 'object' || data === null || !('reason' in data)) return null
+  const { reason } = data as { reason: unknown }
+  return typeof reason === 'string' && /^[a-z_]{1,40}$/.test(reason) ? reason : null
+}
+
 export function toApiError(error: unknown): ApiError {
   if (error instanceof ApiError) return error
   if (isAxiosError(error)) {
     if (!error.response) return new ApiError('network')
     const { status, data } = error.response
-    return new ApiError(kindFromStatus(status), status, status === 422 ? readFieldErrors(data) : {})
+    return new ApiError(kindFromStatus(status), status, status === 422 ? readFieldErrors(data) : {}, status === 409 ? readReason(data) : null)
   }
   return new ApiError('unknown')
 }

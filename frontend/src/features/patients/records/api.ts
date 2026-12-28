@@ -136,6 +136,8 @@ const diagnosisSchema = z.object({
   notes: text,
   is_current: z.boolean(),
   findings: z.array(findingSchema).default([]),
+  /** بصمة النسخة المحفوظة: يرسلها التصحيح، فيرفض الخادم (409) ما فُتح على نسخة تغيّرت بعده */
+  revision: z.string().default(''),
 })
 
 const historySchema = z.object({
@@ -225,5 +227,16 @@ async function sendParsed(method: 'put' | 'post', url: string, body: UpdateBody)
  */
 export const updatePatient = (id: number, body: UpdateBody) => sendParsed('put', `/patients/${id}`, body)
 export const updateHistory = (id: number, body: UpdateBody) => sendParsed('put', `/patients/${id}/history`, body)
-export const saveDiagnosis = (id: number, diagnosisId: number | null, body: UpdateBody) =>
-  diagnosisId === null ? sendParsed('post', `/patients/${id}/diagnoses`, body) : sendParsed('put', `/patients/${id}/diagnoses/${diagnosisId}`, body)
+export const saveDiagnosis = (id: number, target: DiagnosisTarget | null, body: UpdateBody) =>
+  target === null
+    ? sendParsed('post', `/patients/${id}/diagnoses`, body)
+    : sendParsed('put', `/patients/${id}/diagnoses/${target.id}`, { ...body, revision: target.revision })
+
+/** التشخيص الذي يُصحَّح، كما كان عند فتح النموذج. لا يتغيّر بتحديث الملف، بل بقرار صريح من الطبيب */
+export type DiagnosisTarget = { id: number; revision: string }
+
+export const diagnosisTarget = (diagnosis: DiagnosisRecord | null | undefined): DiagnosisTarget | null =>
+  diagnosis ? { id: diagnosis.id, revision: diagnosis.revision } : null
+
+/** 409 من تصحيح التشخيص: عدّله غيرك، أو سُجّل تشخيص حالي جديد، بعد فتح النموذج */
+export const isDiagnosisChanged = (error: ApiError) => error.kind === 'conflict' && error.reason === 'diagnosis_changed'

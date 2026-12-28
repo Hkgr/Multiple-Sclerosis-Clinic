@@ -18,6 +18,7 @@ import { useLookups } from '../../lookups/hooks'
 import { patientKeys } from '../api'
 import { usePermissions } from '../../auth/hooks'
 import {
+  DIAGNOSIS_FORM_FIELDS,
   formPathForServerKey,
   labelForPath,
   patientFormSchema,
@@ -29,7 +30,9 @@ import {
   type SectionId,
 } from '../registration/patientValues'
 import { BasisSection, ConsentSection, CoreFields, DiagnosisSection, HistorySection, ListsSection, PersonalSection } from '../registration/sections'
-import { recordKeys, saveDiagnosis, updateHistory, updatePatient, type PatientRecord } from './api'
+import { diagnosisTarget, isDiagnosisChanged, recordKeys, saveDiagnosis, updateHistory, updatePatient, type DiagnosisTarget, type PatientRecord } from './api'
+import { DiagnosisConflict } from './DiagnosisConflict'
+import { useDiagnosisConflict } from './useDiagnosisConflict'
 import { backLink, currentDiagnosis, parseId } from './display'
 import { formFromRecord } from './editValues'
 import { usePatient } from './hooks'
@@ -163,8 +166,12 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
   const clinical = can('clinical.manage')
   const sections = SECTIONS.filter((section) => !section.clinical || clinical)
   const formRef = useRef<HTMLFormElement>(null)
-  // التشخيص الحالي الذي يُصحَّح. مريض بلا تشخيص: يُنشأ أول مرة، ثم يُصحَّح هو
-  const diagnosisId = useRef(currentDiagnosis(record)?.id ?? null)
+  // التشخيص الحالي الذي يُصحَّح كما كان عند فتح الصفحة (معرّفه وبصمته): تحديث الملف لا يغيّره،
+  // والخادم يرفض (409) تصحيحاً لنسخة تغيّرت بعده. مريض بلا تشخيص: يُنشأ أول مرة، ثم يُصحَّح هو
+  const diagnosis = useRef<DiagnosisTarget | null>(diagnosisTarget(currentDiagnosis(record)))
+  const { conflict, review, clear } = useDiagnosisConflict(record.id)
+  // التشخيص الذي رُفض تصحيحه، للعرض أثناء المراجعة
+  const [refused, setRefused] = useState<DiagnosisTarget | null>(null)
   const [banner, setBanner] = useState<string | null>(null)
   const [generalErrors, setGeneralErrors] = useState<string[]>([])
   // الصلاحيات ثابتة طوال الجلسة: schema واحد للنموذج
@@ -178,7 +185,7 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
     reValidateMode: 'onChange',
     shouldFocusError: false,
   })
-  const { formState, handleSubmit, setError } = form
+  const { formState, handleSubmit, setError, resetField } = form
   const dirtyRoots = Object.keys(formState.dirtyFields)
 
   /** الأجزاء المعدّلة فقط، بالترتيب. إعادة جزء حُفظ قبل فشل ما بعده لا تكرر شيئاً */
@@ -190,8 +197,8 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
         if (block === 'basic') latest = await updatePatient(record.id, toUpdatePayload(values))
         else if (block === 'history') latest = await updateHistory(record.id, toHistoryPayload(values))
         else {
-          latest = await saveDiagnosis(record.id, diagnosisId.current, toDiagnosisPayload(values))
-          diagnosisId.current = currentDiagnosis(latest)?.id ?? diagnosisId.current
+          latest = await saveDiagnosis(record.id, diagnosis.current, toDiagnosisPayload(values))
+          diagnosis.current = diagnosisTarget(currentDiagnosis(latest)) ?? diagnosis.current
         }
       } catch (error) {
         if (saved.length > 0) {
@@ -221,6 +228,7 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
   const totalErrors = paths.length + generalErrors.length
 
   function submit(values: PatientFormValues) {
+    // أثناء مراجعة التعارض زر الحفظ معطّل، و«حفظ قيمي فوق آخر نسخة» يستدعي submit بعد إغلاقها
     if (mutation.isPending) return
     setBanner(null)
     setGeneralErrors([])
@@ -245,6 +253,13 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
           // ما حُفظ قبل الفشل يُقال صراحة، وإعادة الحفظ ترسله مرة أخرى دون أثر
           const done = saved.length > 0 ? `حُفظ ${saved.map((item) => `«${BLOCK_NAMES[item]}»`).join(' و')}، ` : ''
           const failed = saved.length === 0 && block === 'basic' ? 'لم تُحفظ التعديلات' : `${saved.length > 0 ? 'و' : ''}لم يُحفظ «${BLOCK_NAMES[block]}»`
+          if (block === 'diagnosis' && isDiagnosisChanged(apiError)) {
+            // القيم باقية في النموذج، ومراجعة آخر نسخة قبل أي إعادة
+            if (saved.length > 0) setBanner(`${done}${failed}.`)
+            setRefused(diagnosis.current)
+            void review()
+            return
+          }
           if (apiError.kind === 'validation') {
             const general: string[] = []
             for (const [key, messages] of Object.entries(apiError.fieldErrors)) {
@@ -279,6 +294,26 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
     )
   }
 
+  /** بعد مراجعة التعارض: القيم كما هي، على آخر نسخة من التشخيص نفسه */
+  function saveMine(latest: PatientRecord) {
+    const next = diagnosisTarget(currentDiagnosis(latest))
+    if (!next || next.id !== refused?.id) return
+    diagnosis.current = next
+    setRefused(null)
+    clear()
+    void handleSubmit(submit, () => focusFirstInvalid(formRef.current))()
+  }
+
+  /** بعد مراجعة التعارض: قسما التشخيص من آخر نسخة (أو التشخيص الحالي الجديد)، وبقية ما أُدخل كما هو */
+  function takeLatest(latest: PatientRecord) {
+    diagnosis.current = diagnosisTarget(currentDiagnosis(latest))
+    const saved = formFromRecord(latest)
+    for (const field of DIAGNOSIS_FORM_FIELDS) resetField(field, { defaultValue: saved[field] })
+    setRefused(null)
+    clear()
+    setBanner(null)
+  }
+
   return (
     <FormProvider {...form}>
       <p className="mt-1 text-sm leading-relaxed text-navy-800/65">
@@ -298,6 +333,16 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
         onSubmit={(event) => void handleSubmit(submit, () => focusFirstInvalid(formRef.current))(event)}
         className="mt-4 space-y-3"
       >
+        {conflict && refused && (
+          <DiagnosisConflict
+            conflict={conflict}
+            target={refused}
+            busy={mutation.isPending}
+            onRetryReview={() => void review()}
+            onSaveMine={saveMine}
+            onTakeLatest={takeLatest}
+          />
+        )}
         {banner && (
           <div role="alert" className="flex items-start gap-3 rounded-2xl bg-crimson-500/[0.07] p-4 text-sm text-crimson-600 ring-1 ring-crimson-500/25">
             <CircleAlert className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
@@ -343,7 +388,7 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
             </Link>
             <button
               type="submit"
-              disabled={mutation.isPending || mutation.isSuccess}
+              disabled={mutation.isPending || mutation.isSuccess || conflict !== null}
               className="inline-flex min-h-11 min-w-36 items-center justify-center gap-2 rounded-xl bg-navy-800 px-5 text-sm font-semibold text-white transition-colors hover:bg-navy-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {mutation.isPending && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}

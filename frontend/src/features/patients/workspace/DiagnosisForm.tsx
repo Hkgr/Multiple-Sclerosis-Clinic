@@ -10,7 +10,9 @@ import { localizeServerMessage } from '../../../lib/serverMessages'
 import type { Work } from '../../../lib/useWorkGuard'
 import type { Lookups } from '../../lookups/api'
 import { isUncertain, newAttemptKey } from '../api'
-import { recordKeys, saveDiagnosis, type PatientRecord } from '../records/api'
+import { diagnosisTarget, isDiagnosisChanged, recordKeys, saveDiagnosis, type DiagnosisTarget, type PatientRecord } from '../records/api'
+import { DiagnosisConflict } from '../records/DiagnosisConflict'
+import { useDiagnosisConflict } from '../records/useDiagnosisConflict'
 import { currentDiagnosis } from '../records/display'
 import { formFromRecord, newDiagnosisForm } from '../records/editValues'
 import { diagnosisFormSchema, formPathForServerKey, labelForPath, toDiagnosisPayload, type PatientFormValues, type UpdateBody } from '../registration/patientValues'
@@ -35,11 +37,13 @@ const COPY: Record<DiagnosisMode, { title: string; hint: string; save: string; d
   },
 }
 
-type Status = { kind: 'idle' } | { kind: 'error'; message: string } | { kind: 'uncertain'; again: boolean }
+type Status = { kind: 'idle' } | { kind: 'error'; message: string } | { kind: 'uncertain'; again: boolean } | { kind: 'changed' }
 
 /**
  * التشخيص وأساسه (القسمان 05 و06 بمكوّنات التسجيل وتحققها). نتائج الفحوص في تبويبها.
- * correct: PUT على التشخيص الحالي. new: POST بمفتاح محاولة ثابت، فلا يتكرر بعد انقطاع.
+ * correct: PUT على التشخيص الحالي كما كان عند فتح النموذج (معرّفه وبصمته). تحديث الملف لا ينقل التصحيح
+ * إلى تشخيص آخر، والخادم يرفض (409) تصحيحاً لنسخة تغيّرت بعده، فيراجع الطبيب آخر نسخة ثم يقرر.
+ * new: POST بمفتاح محاولة ثابت، فلا يتكرر بعد انقطاع.
  */
 export function DiagnosisForm({ patient, lookups, mode, onDone, onCancel, onWorkChange }: {
   patient: PatientRecord
@@ -55,7 +59,9 @@ export function DiagnosisForm({ patient, lookups, mode, onDone, onCancel, onWork
   // المحاولة نفسها (المفتاح والطلب) تبقى حتى يتأكد الحفظ: الإعادة ترسلها كما هي
   const attempt = useRef<{ key: string; body: UpdateBody } | null>(null)
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
-  const current = currentDiagnosis(patient)
+  // يُلتقط مرة عند الفتح، ولا يتغيّر إلا بقرار صريح بعد مراجعة التعارض
+  const [target, setTarget] = useState<DiagnosisTarget | null>(() => (mode === 'correct' ? diagnosisTarget(currentDiagnosis(patient)) : null))
+  const { conflict, review, clear } = useDiagnosisConflict(patient.id)
   const copy = COPY[mode]
 
   const [schema] = useState(() => diagnosisFormSchema())
@@ -67,22 +73,23 @@ export function DiagnosisForm({ patient, lookups, mode, onDone, onCancel, onWork
 
   const mutation = useMutation({
     retry: false,
-    mutationFn: async (body: UpdateBody) => {
-      if (mode === 'correct' && current) return { record: await saveDiagnosis(patient.id, current.id, body), replayed: false }
+    mutationFn: async ({ body, to }: { body: UpdateBody; to: DiagnosisTarget | null }) => {
+      if (mode === 'correct' && to) return { record: await saveDiagnosis(patient.id, to, body), replayed: false }
       if (!attempt.current) attempt.current = { key: newAttemptKey(), body }
       return createDiagnosis(patient.id, attempt.current.body, attempt.current.key)
     },
   })
 
   const uncertain = status.kind === 'uncertain'
+  const changed = status.kind === 'changed'
   const work: Work = mutation.isPending ? 'pending' : uncertain ? 'uncertain' : form.formState.isDirty && !mutation.isSuccess ? 'dirty' : 'clean'
   useEffect(() => onWorkChange(work), [work, onWorkChange])
   useEffect(() => () => onWorkChange('clean'), [onWorkChange])
 
-  function send(body: UpdateBody) {
+  function send(body: UpdateBody, to: DiagnosisTarget | null = target) {
     if (sending.current) return
     sending.current = true
-    mutation.mutate(body, {
+    mutation.mutate({ body, to }, {
       onSettled: () => {
         sending.current = false
       },
@@ -100,6 +107,11 @@ export function DiagnosisForm({ patient, lookups, mode, onDone, onCancel, onWork
           return
         }
         attempt.current = null
+        if (mode === 'correct' && isDiagnosisChanged(apiError)) {
+          setStatus({ kind: 'changed' })
+          void review()
+          return
+        }
         if (apiError.kind === 'validation') {
           const values = form.getValues()
           for (const [key, messages] of Object.entries(apiError.fieldErrors)) {
@@ -124,10 +136,28 @@ export function DiagnosisForm({ patient, lookups, mode, onDone, onCancel, onWork
   }
 
   function submit(values: PatientFormValues) {
-    if (sending.current || uncertain) return
+    if (sending.current || uncertain || changed) return
     setStatus({ kind: 'idle' })
     attempt.current = null
     send(toDiagnosisPayload(values))
+  }
+
+  /** بعد المراجعة: قيم النموذج كما هي، على آخر نسخة من التشخيص نفسه */
+  function saveMine(latest: PatientRecord) {
+    const next = diagnosisTarget(currentDiagnosis(latest))
+    if (!next || next.id !== target?.id) return
+    setTarget(next)
+    clear()
+    setStatus({ kind: 'idle' })
+    void form.handleSubmit((values) => send(toDiagnosisPayload(values), next), () => focusFirstInvalid(formRef.current))()
+  }
+
+  /** بعد المراجعة: ترك قيم النموذج، والتصحيح يبدأ من آخر نسخة (أو من التشخيص الحالي الجديد) */
+  function takeLatest(latest: PatientRecord) {
+    setTarget(diagnosisTarget(currentDiagnosis(latest)))
+    form.reset(formFromRecord(latest))
+    clear()
+    setStatus({ kind: 'idle' })
   }
 
   return (
@@ -151,6 +181,16 @@ export function DiagnosisForm({ patient, lookups, mode, onDone, onCancel, onWork
             <CircleAlert className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
             {status.message}
           </div>
+        )}
+        {changed && conflict && target && (
+          <DiagnosisConflict
+            conflict={conflict}
+            target={target}
+            busy={mutation.isPending}
+            onRetryReview={() => void review()}
+            onSaveMine={saveMine}
+            onTakeLatest={takeLatest}
+          />
         )}
         {status.kind === 'uncertain' && (
           <div role="alert" className="space-y-3 rounded-2xl bg-gold-400/15 p-4 text-sm text-[#6b480c] ring-1 ring-gold-500/40">
@@ -194,7 +234,7 @@ export function DiagnosisForm({ patient, lookups, mode, onDone, onCancel, onWork
           <button type="button" onClick={onCancel} disabled={mutation.isPending} className={quietAction}>
             إلغاء
           </button>
-          <button type="submit" disabled={mutation.isPending || uncertain} className={`${primaryAction} min-w-40`}>
+          <button type="submit" disabled={mutation.isPending || uncertain || changed} className={`${primaryAction} min-w-40`}>
             {mutation.isPending && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
             {mutation.isPending ? 'جارٍ الحفظ…' : copy.save}
           </button>
