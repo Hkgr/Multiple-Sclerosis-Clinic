@@ -1030,6 +1030,65 @@ test('edit conflict: while the conflict is reviewed (loading, failed, ready) oth
   }
 })
 
+test('edit partial save then conflict: basic data saved, diagnosis 409, the latest cannot be fetched; the form stays with its values, nothing saved is resent, and the review can be retried', async () => {
+  const server = editServer()
+  let failing = false
+  const { context, page, calls, errors } = await pageFor({
+    reducedMotion: 'reduce',
+    api: {
+      user: signedIn(DOCTOR),
+      ...server.api,
+      // بعد الـ 409 يتعطّل جلب الملف: أي جلب في الخلفية يفشل بمحاولاته التلقائية، كما يفشل جلب المراجعة
+      patient: (route) => (failing ? { status: 500, json: {} } : server.api.patient(route)),
+      updateDiagnosis: (route) => {
+        const result = server.api.updateDiagnosis(route)
+        if (result.status === 409) failing = true
+        return result
+      },
+    },
+  })
+  try {
+    await page.goto(`${base}/patients/142/edit`)
+    await textbox(page, 'المهنة').fill('مهندسة')
+    await group(page, 'نشاط المرض').getByRole('radio', { name: 'غير نشط' }).check()
+    server.otherDoctorEdits(() => ({ notes: 'تعديل الطبيب ب' }))
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+
+    // 1 و2: البيانات الأساسية حُفظت، والتشخيص رُفض بـ 409
+    await page.getByText('حُفظ «البيانات الأساسية»، ولم يُحفظ «التشخيص».').waitFor()
+    const conflict = page.getByRole('alert').filter({ hasText: 'عدّل مستخدم آخر هذا التشخيص' })
+    // 3: جلب آخر نسخة يفشل
+    await conflict.getByText('تعذّر جلب آخر نسخة محفوظة.').waitFor()
+    assert.deepEqual([calls.updatePatient, calls.updateDiagnosis], [1, 1])
+
+    // أي جلب في الخلفية كان سيُستنفد بمحاولاته التلقائية (نحو 3 ثوانٍ) ثم يستبدل النموذج بالخطأ
+    await page.waitForTimeout(4500)
+    // 4: النموذج باقٍ
+    await textbox(page, 'المهنة').waitFor({ timeout: 500 })
+    assert.equal(await page.getByText('تعذّر تحميل ملف المريض', { exact: false }).count(), 0, 'the edit form is not replaced by an error')
+    // 5: قيم التشخيص غير المحفوظة باقية، والقيمة المحفوظة ظاهرة كما هي
+    assert.equal(await group(page, 'نشاط المرض').getByRole('radio', { name: 'غير نشط' }).isChecked(), true)
+    assert.equal(await textbox(page, 'المهنة').inputValue(), 'مهندسة')
+    assert.equal(calls.patient, 2, 'the opening load and the review fetch only: no background refetch of the page')
+
+    // 7: إعادة جلب المراجعة تنجح
+    failing = false
+    await conflict.getByRole('button', { name: 'إعادة المحاولة' }).click()
+    await conflict.getByRole('button', { name: 'حفظ قيمي فوق آخر نسخة' }).click()
+    await page.waitForURL(`${base}/patients/142`)
+
+    // 6: ما حُفظ لا يُرسل ثانية
+    assert.deepEqual([calls.updatePatient, calls.updateHistory, calls.updateDiagnosis], [1, 0, 2])
+    const saved = await freshGet(page)
+    assert.equal(saved.occupation, 'مهندسة')
+    const diagnosis = saved.diagnoses.find((row) => row.is_current)
+    assert.equal(diagnosis.disease_activity, 'inactive')
+    assert.deepEqual(errors.filter((error) => !/500/.test(error)), [])
+  } finally {
+    await context.close()
+  }
+})
+
 test('edit partial failure: a 422 after saved sections keeps their server ids, retries only what failed or changed again, and never duplicates a new allergy', async () => {
   const server = editServer()
   let refuse = true

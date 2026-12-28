@@ -226,7 +226,9 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
       } catch (error) {
         if (saved.length > 0) {
           queryClient.setQueryData(recordKeys.patient(record.id), latest)
-          void queryClient.invalidateQueries({ queryKey: patientKeys.all })
+          // تُعلَّم قديمة دون جلب فوري: جلب في الخلفية يفشل (انقطاع أثناء مراجعة تعارض التشخيص مثلاً)
+          // كان يحوّل ملف المريض المعروض إلى حالة خطأ تستبدل النموذج وما فيه من قيم غير محفوظة
+          void queryClient.invalidateQueries({ queryKey: patientKeys.all, refetchType: 'none' })
         }
         throw new BlockError(block, saved, error, latest)
       }
