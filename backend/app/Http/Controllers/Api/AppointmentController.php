@@ -9,6 +9,7 @@ use App\Http\Resources\AppointmentResource;
 use App\Models\Alert;
 use App\Models\Appointment;
 use App\Models\Infusion;
+use App\Models\Patient;
 use App\Services\AlertService;
 use App\Support\Clinic;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
@@ -64,22 +65,36 @@ class AppointmentController extends Controller
 
     public function store(AppointmentRequest $request): JsonResponse
     {
-        $appointment = Appointment::create($request->validated());
+        $data = $request->validated();
+        $appointment = DB::transaction(function () use ($data) {
+            $this->lockPatient($data['patient_id']);
+            $this->ensureNoClash('appointment_date', $data['patient_id'], $data['appointment_type'], $data['appointment_date']);
+
+            return Appointment::create($data);
+        });
 
         return $this->saved($appointment)->response()->setStatusCode(201);
     }
 
     public function update(AppointmentRequest $request, Appointment $appointment): AppointmentResource
     {
-        $this->ensureNotDone($appointment);
-        $appointment->fill($request->validated());
+        $appointment = DB::transaction(function () use ($request, $appointment) {
+            $appointment = $this->lockAppointment($appointment);
+            $appointment->fill($request->validated());
 
-        // موعد فائت أو ملغى نُقل إلى يوم آخر يعود مجدولاً
-        if ($appointment->isDirty('appointment_date')) {
-            $appointment->status = 'scheduled';
-        }
+            // موعد فائت أو ملغى نُقل إلى يوم آخر يعود مجدولاً
+            if ($appointment->isDirty('appointment_date')) {
+                $appointment->status = 'scheduled';
+            }
 
-        $appointment->save();
+            if (in_array($appointment->status, Appointment::ACTIVE)) {
+                $this->ensureNoClash('appointment_date', $appointment->patient_id, $appointment->appointment_type, $appointment->appointment_date->toDateString(), $appointment->id);
+            }
+
+            $appointment->save();
+
+            return $appointment;
+        });
 
         return $this->saved($appointment);
     }
@@ -87,21 +102,55 @@ class AppointmentController extends Controller
     public function updateStatus(Request $request, Appointment $appointment): AppointmentResource
     {
         $data = $request->validate(['status' => ['required', FormRules::lookup('appointment_status')]]);
-        $this->ensureNotDone($appointment);
 
-        if ($appointment->appointment_date->toDateString() > Clinic::today()->toDateString() && ! in_array($data['status'], ['scheduled', 'cancelled'])) {
-            throw ValidationException::withMessages(['status' => __('validation.future_status')]);
-        }
+        $appointment = DB::transaction(function () use ($data, $appointment) {
+            $appointment = $this->lockAppointment($appointment);
+            $date = $appointment->appointment_date->toDateString();
 
-        $appointment->update($data);
+            if ($date > Clinic::today()->toDateString() && ! in_array($data['status'], ['scheduled', 'cancelled'])) {
+                throw ValidationException::withMessages(['status' => __('validation.future_status')]);
+            }
+
+            // إعادة موعد ملغى أو فائت إلى الجدول لا تُنشئ موعداً نشطاً ثانياً في اليوم نفسه
+            if (in_array($data['status'], Appointment::ACTIVE) && ! in_array($appointment->status, Appointment::ACTIVE)) {
+                $this->ensureNoClash('status', $appointment->patient_id, $appointment->appointment_type, $date, $appointment->id);
+            }
+
+            $appointment->update($data);
+
+            return $appointment;
+        });
 
         return $this->saved($appointment);
     }
 
-    private function ensureNotDone(Appointment $appointment): void
+    /**
+     * قفل المريض أولاً (كما في التشخيص)، فتتتابع كتابات مواعيد المريض الواحد: حجزان متزامنان
+     * لا يمرّان معاً من فحص التكرار.
+     */
+    private function lockPatient(int $patientId): void
     {
-        abort_unless($appointment->patient()->exists(), 404); // مريض محذوف
-        abort_if($appointment->visit_id || $appointment->infusion_id, 409, __('visits.appointment_done'));
+        abort_unless(Patient::lockForUpdate()->find($patientId), 404); // مريض محذوف
+    }
+
+    /**
+     * ثم الموعد نفسه كما هو الآن، لا كما قُرئ قبل القفل: زيارة أو تسريبة أكملته للتو تُرجع 409،
+     * ولا يُكتب فوق إكمالها.
+     */
+    private function lockAppointment(Appointment $appointment): Appointment
+    {
+        $this->lockPatient($appointment->patient_id);
+        $locked = Appointment::lockForUpdate()->findOrFail($appointment->id);
+        abort_if($locked->visit_id || $locked->infusion_id, 409, __('visits.appointment_done'));
+
+        return $locked;
+    }
+
+    private function ensureNoClash(string $field, int $patientId, string $type, string $date, ?int $except = null): void
+    {
+        if (Appointment::clashes($patientId, $type, $date, $except)) {
+            throw ValidationException::withMessages([$field => __('validation.same_appointment')]);
+        }
     }
 
     private function saved(Appointment $appointment): AppointmentResource

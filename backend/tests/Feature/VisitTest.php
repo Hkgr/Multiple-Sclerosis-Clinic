@@ -206,6 +206,37 @@ class VisitTest extends TestCase
         $this->postJson('/api/appointments', ['patient_id' => $this->patient, 'appointment_type' => 'follow_up', 'appointment_date' => '2026-06-20'])->assertJsonValidationErrors('appointment_date');
     }
 
+    public function test_a_cancelled_appointment_returns_only_if_its_day_has_no_other_active_one(): void
+    {
+        $first = $this->appointment();
+        $this->putJson("/api/appointments/$first/status", ['status' => 'cancelled'])->assertOk();
+        $second = $this->appointment(['appointment_time' => '11:00']);
+
+        $this->putJson("/api/appointments/$first/status", ['status' => 'waiting'])->assertJsonValidationErrors(['status' => 'للمريض موعد من النوع نفسه في هذا اليوم.']);
+        $this->putJson("/api/appointments/$first/status", ['status' => 'missed'])->assertOk();
+        // يبقى غير نشط في يومه: تعديل ملاحظته مسموح
+        $this->putJson("/api/appointments/$first", ['appointment_type' => 'follow_up', 'appointment_date' => '2026-06-15', 'appointment_time' => null, 'visit_type' => null, 'notes' => 'ملاحظة اصطناعية'])
+            ->assertOk()->assertJsonPath('data.status', 'missed');
+        $this->putJson("/api/appointments/$second/status", ['status' => 'waiting'])->assertOk();
+        $this->putJson("/api/appointments/$second/status", ['status' => 'with_doctor'])->assertOk();
+        $this->putJson("/api/appointments/$second/status", ['status' => 'waiting'])->assertOk(); // إعادة إلى الانتظار
+
+        $this->putJson("/api/appointments/$second/status", ['status' => 'cancelled'])->assertOk();
+        $this->putJson("/api/appointments/$first/status", ['status' => 'waiting'])->assertOk();
+        $this->assertSame(1, Appointment::whereIn('status', Appointment::ACTIVE)->count());
+    }
+
+    public function test_appointments_of_a_deleted_patient_cannot_be_booked_or_changed(): void
+    {
+        $appointment = $this->appointment();
+        DB::table('patients')->where('id', $this->patient)->update(['deleted_at' => now()]);
+
+        $this->putJson("/api/appointments/$appointment/status", ['status' => 'waiting'])->assertNotFound();
+        $this->postJson('/api/appointments', ['patient_id' => $this->patient, 'appointment_type' => 'infusion', 'appointment_date' => '2026-06-16'])
+            ->assertJsonValidationErrors('patient_id');
+        $this->getJson('/api/appointments')->assertJsonCount(0, 'data');
+    }
+
     public function test_clinic_day_follows_damascus_time(): void
     {
         $this->appointment(['appointment_date' => '2026-06-16']);

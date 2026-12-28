@@ -32,13 +32,17 @@ class AppointmentRequest extends FormRequest
                 return;
             }
 
+            // فحص سريع قبل الحفظ. AppointmentController يعيده داخل قفل المريض، حيث يُحسم السباق
             $appointment = $this->route('appointment');
-            $same = Appointment::where($this->only(['appointment_type', 'appointment_date']))
-                ->where('patient_id', $appointment->patient_id ?? $this->input('patient_id'))
-                ->whereIn('status', Appointment::ACTIVE)
-                ->whereKeyNot($appointment?->id);
 
-            if ($same->exists()) {
+            // موعد ملغى أو فائت يبقى في يومه: يبقى غير نشط، فلا يكرر شيئاً (تعديل ملاحظته مثلاً)
+            if ($appointment && $appointment->appointment_date->toDateString() === $this->input('appointment_date') && ! in_array($appointment->status, Appointment::ACTIVE)) {
+                return;
+            }
+
+            $patient = (int) ($appointment->patient_id ?? $this->input('patient_id'));
+
+            if (Appointment::clashes($patient, $this->input('appointment_type'), $this->input('appointment_date'), $appointment?->id)) {
                 $validator->errors()->add('appointment_date', __('validation.same_appointment'));
             }
         }];

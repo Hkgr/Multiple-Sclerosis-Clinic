@@ -31,6 +31,15 @@ class Appointment extends Model
         return Attribute::get(fn (?string $value) => $value === null ? null : substr($value, 0, 5));
     }
 
+    /** للمريض موعد نشط آخر من النوع نفسه في اليوم نفسه */
+    public static function clashes(int $patientId, string $type, string $date, ?int $except = null): bool
+    {
+        return static::where(['patient_id' => $patientId, 'appointment_type' => $type, 'appointment_date' => $date])
+            ->whereIn('status', self::ACTIVE)
+            ->when($except, fn ($query) => $query->whereKeyNot($except))
+            ->exists();
+    }
+
     public function patient(): BelongsTo
     {
         return $this->belongsTo(Patient::class);
