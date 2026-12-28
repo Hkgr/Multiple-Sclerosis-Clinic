@@ -179,6 +179,11 @@ function SavedScreen({ registration, lookups, canList, canAttachConsent, onAnoth
             تسجيل مريض آخر
           </button>
           {canList && (
+            <Link to={`/patients/${patient.id}`} className={secondary}>
+              فتح ملف المريض
+            </Link>
+          )}
+          {canList && (
             <Link to="/patients" className={secondary}>
               العودة إلى المرضى
             </Link>

@@ -48,6 +48,12 @@
 
 `search` يبحث في الاسم (ويتجاهل الفرق بين أ/ا وة/ه وى/ي)، وفي بداية الرقم الوطني والهاتف، وبرمز المريض (`MS-0142`). الرمز `code` مشتق من `id` ويرجع مع كل مريض، للعرض فقط. الجواب مقسّم صفحات (`data`, `links`, `meta`)، 25 في الصفحة و100 كحد أقصى. `deleted=1` يعرض المحذوفين لمن يملك `patients.delete`.
 
+حقول كل مريض في القائمة: `id`، `code`، `full_name`، `national_id_tail`، `sex`، `birth_year`، `phone`، `hospital_id`، `follow_up_status`، `registration_date` و`registration_date_precision`، `diagnosis` (التشخيص الحالي: `diagnosis` و`diagnosis_other` و`phenotype`)، `is_deleted`.
+
+- **القائمة لا تحمل الرقم الوطني كاملاً.** `national_id_tail` آخر 3 محارف للتمييز بين المرضى، و`null` للرقم الأقصر من 7 محارف حتى لا يُكشف معظمه.
+- البحث بالرقم الوطني يبقى على الخادم كما هو.
+- الرقم الكامل في `GET /patients/{id}` فقط، وكل عرض للملف يُسجَّل في سجل العمليات.
+
 ## التسجيل
 
 ```json

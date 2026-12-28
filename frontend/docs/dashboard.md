@@ -22,7 +22,7 @@
 | `src/features/dashboard/` | الصفحة الرئيسية: `api.ts` (العقود بـ zod)، `hooks.ts`، والمكوّنات |
 | `src/features/lookups/` | `GET /lookups` مرة لكل جلسة، و`useLookupLabel()` لعرض التسمية العربية لأي `code` |
 | `src/lib/request.ts` | `getParsed(url, schema)`: أي جواب لا يطابق العقد يصبح رسالة «تعذّرت قراءة استجابة الخادم» |
-| `src/pages/PlaceholderPage.tsx` | صفحة «قيد البناء» لكل عنصر لم يُبنَ بعد، مع إجراءات العنصر المسموحة (مثل «إضافة مريض») |
+| `src/pages/PlaceholderPage.tsx` | صفحة «قيد البناء» لكل عنصر لم يُبنَ بعد، مع إجراءات العنصر المسموحة. «المرضى» صار صفحة فعلية: [patients.md](patients.md) |
 
 ## الصلاحيات والقائمة
 

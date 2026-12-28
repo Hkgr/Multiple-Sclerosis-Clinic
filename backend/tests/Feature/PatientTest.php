@@ -182,17 +182,32 @@ class PatientTest extends TestCase
         $this->register(['national_id' => '100', 'full_name' => 'أحمد محمد العلي', 'phone' => '0933']);
         $this->register(['national_id' => '200', 'full_name' => 'سارة الحسن', 'diagnosis' => ['diagnosis' => 'nmosd']]);
 
-        $names = fn (array $query) => $this->getJson('/api/patients?'.Arr::query($query))->assertOk()->json('data.*.national_id');
+        $names = fn (array $query) => $this->getJson('/api/patients?'.Arr::query($query))->assertOk()->json('data.*.full_name');
+        [$ahmad, $sara] = ['أحمد محمد العلي', 'سارة الحسن'];
 
-        $this->assertSame(['100'], $names(['search' => 'احمد العلي']));
-        $this->assertSame(['100'], $names(['search' => 'العلى أَحمد']));
-        $this->assertSame(['200'], $names(['search' => 'ساره']));
-        $this->assertSame(['100'], $names(['search' => '٠٩٣٣']));
-        $this->assertSame(['200'], $names(['search' => '20']));
+        $this->assertSame([$ahmad], $names(['search' => 'احمد العلي']));
+        $this->assertSame([$ahmad], $names(['search' => 'العلى أَحمد']));
+        $this->assertSame([$sara], $names(['search' => 'ساره']));
+        $this->assertSame([$ahmad], $names(['search' => '٠٩٣٣']));
+        $this->assertSame([$sara], $names(['search' => '20']), 'the national ID is still searchable');
         $this->assertSame([], $names(['search' => '%']));
-        $this->assertSame(['200'], $names(['diagnosis' => 'nmosd']));
+        $this->assertSame([$sara], $names(['diagnosis' => 'nmosd']));
         $this->assertCount(2, $names([]));
         $this->getJson('/api/patients?per_page=1')->assertJsonCount(1, 'data')->assertJsonPath('meta.total', 2);
+    }
+
+    public function test_the_list_never_carries_the_full_national_id(): void
+    {
+        $long = $this->register(['national_id' => '00012345678']);
+        $short = $this->register(['national_id' => '123456']);
+
+        $rows = collect($this->getJson('/api/patients')->assertOk()->json('data'))->keyBy('id');
+
+        $this->assertSame('678', $rows[$long['id']]['national_id_tail']);
+        $this->assertNull($rows[$short['id']]['national_id_tail'], 'a short number is not partly revealed');
+        $this->assertStringNotContainsString('00012345678', $this->getJson('/api/patients')->getContent());
+        $this->assertStringNotContainsString('123456', $this->getJson('/api/patients')->getContent());
+        $this->getJson("/api/patients/$long[id]")->assertJsonPath('data.national_id', '00012345678');
     }
 
     public function test_update_changes_basic_data_and_lists(): void

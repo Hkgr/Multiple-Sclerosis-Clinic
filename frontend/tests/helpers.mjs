@@ -45,7 +45,94 @@ export const fixtures = {
       ],
     },
   },
-  patients: { data: [], links: {}, meta: { total: 142, current_page: 1, per_page: 1 } },
+  patients: { data: [], links: {}, meta: { total: 142, current_page: 1, last_page: 142, per_page: 1 } },
+  patient: patientRecord(),
+}
+
+/** ملف مريض اصطناعي كما يرجعه PatientResource */
+export function patientRecord(overrides = {}) {
+  return {
+    code: 'MS-0142',
+    id: 142,
+    national_id: '00012345678',
+    hospital_id: 2,
+    registration_date: '2024-03-01',
+    registration_date_precision: 'month',
+    full_name: 'مريضة اختبار اصطناعية',
+    phone: '0933111222',
+    relative_phone: null,
+    governorate: 'idlib',
+    area_type: 'city',
+    birth_year: 1990,
+    birth_month: 5,
+    sex: 'female',
+    marital_status: 'married',
+    education_level: null,
+    occupation: 'معلّمة',
+    employment_status: null,
+    smoking_status: 'former',
+    pack_years: 0,
+    height_cm: 165.5,
+    weight_kg: 60,
+    ebv_history: 'unknown',
+    family_history_ms: 'no',
+    research_consent: true,
+    consent_date: '2026-12-01',
+    no_comorbidities: true,
+    no_known_allergies: null,
+    reproductive_status: null,
+    follow_up_status: 'active',
+    follow_up_status_date: null,
+    notes: null,
+    created_at: '2026-12-28T10:00:00.000000Z',
+    updated_at: '2026-12-28T10:00:00.000000Z',
+    comorbidities: [],
+    allergies: [{ id: 5, allergen: 'Penicillin', reaction: 'طفح' }],
+    medications: [{ id: 7, drug_name: 'Vitamin D', dose: '50000 IU', is_current: true }],
+    history: null,
+    diagnoses: [
+      {
+        id: 31,
+        diagnosis: 'ms',
+        diagnosis_other: null,
+        diagnosis_date: '2021-05-01',
+        diagnosis_date_precision: 'month',
+        phenotype: 'rrms',
+        disease_activity: 'active',
+        mcdonald_2024_met: 'yes',
+        diagnostic_pathway: null,
+        dis_met: true,
+        dit_met: 'yes',
+        alternatives_excluded: 'yes',
+        notes: null,
+        is_current: true,
+        findings: [
+          { category: 'dis_region', code: 'periventricular', details: null },
+          { category: 'dis_region', code: 'cortical_juxtacortical', details: null },
+          { category: 'exclusion_test', code: 'other', details: 'NMO panel' },
+        ],
+      },
+      {
+        id: 30,
+        diagnosis: 'cis',
+        diagnosis_other: null,
+        diagnosis_date: '2019-01-01',
+        diagnosis_date_precision: 'year',
+        phenotype: null,
+        disease_activity: null,
+        mcdonald_2024_met: null,
+        diagnostic_pathway: null,
+        dis_met: null,
+        dit_met: null,
+        alternatives_excluded: null,
+        notes: null,
+        is_current: false,
+        findings: [],
+      },
+    ],
+    diagnostic_tests: [],
+    ...overrides,
+  }
 }
 
 function appointment(id, time, type, visitType, status, code, name, diagnosis, edss, change, treatment) {
@@ -72,6 +159,7 @@ const ROUTES = {
   'GET /api/alerts/summary': 'alertsSummary',
   'GET /api/patients': 'patients',
   'POST /api/patients': 'createPatient',
+  'GET /api/patients/:id': 'patient',
   'GET /api/patients/:id/assessments': 'assessments',
   'POST /api/patients/:id/assessments': 'createAssessment',
   'GET /api/patients/:id/attachments': 'attachments',
@@ -82,6 +170,7 @@ const ROUTES = {
 
 function routeName(method, pathname) {
   const path = pathname
+    .replace(/^\/api\/patients\/\d+$/, '/api/patients/:id')
     .replace(/^\/api\/patients\/\d+\//, '/api/patients/:id/')
     .replace(/^(\/api\/patients\/:id\/attachments\/)\d+/, '$1:file')
   return ROUTES[`${method} ${path}`]
@@ -122,6 +211,7 @@ export async function pageFor({ api = {}, ...options } = {}) {
     appointments: () => ({ status: 200, json: fixtures.appointments }),
     alertsSummary: () => ({ status: 200, json: fixtures.alertsSummary }),
     patients: () => ({ status: 200, json: fixtures.patients }),
+    patient: () => ({ status: 200, json: { data: fixtures.patient } }),
     createPatient: (route) => {
       const body = route.request().postDataJSON()
       return {
