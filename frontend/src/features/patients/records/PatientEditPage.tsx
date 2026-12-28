@@ -18,7 +18,6 @@ import { useLookups } from '../../lookups/hooks'
 import { patientKeys } from '../api'
 import { usePermissions } from '../../auth/hooks'
 import {
-  DIAGNOSIS_FORM_FIELDS,
   formPathForServerKey,
   labelForPath,
   patientFormSchema,
@@ -91,18 +90,26 @@ function blockOf(root: string): Block {
   return 'basic'
 }
 
-/** فشل جزء بعد أن حُفظ ما قبله: يُقال بالضبط ما حُفظ وما لم يُحفظ */
+/** فشل جزء بعد أن حُفظ ما قبله: يُقال بالضبط ما حُفظ وما لم يُحفظ، ومعه آخر ملف أعاده الخادم */
 class BlockError extends Error {
   readonly block: Block
   readonly saved: Block[]
   readonly cause: unknown
+  readonly latest: PatientRecord
 
-  constructor(block: Block, saved: Block[], cause: unknown) {
+  constructor(block: Block, saved: Block[], cause: unknown, latest: PatientRecord) {
     super('block failed')
     this.block = block
     this.saved = saved
     this.cause = cause
+    this.latest = latest
   }
+}
+
+type FormRoot = keyof PatientFormValues
+
+function pick(source: PatientFormValues, roots: readonly FormRoot[]): Partial<PatientFormValues> {
+  return Object.fromEntries(roots.map((root) => [root, source[root]])) as Partial<PatientFormValues>
 }
 
 function errorPaths(errors: FieldErrors, prefix = ''): string[] {
@@ -185,8 +192,24 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
     reValidateMode: 'onChange',
     shouldFocusError: false,
   })
-  const { formState, handleSubmit, setError, resetField } = form
+  const { formState, handleSubmit, setError, setValues, resetDefaultValues } = form
   const dirtyRoots = Object.keys(formState.dirtyFields)
+  // القيم المحفوظة التي يُقاس عليها «المعدَّل»: تتقدّم بعد كل جزء يحفظه الخادم
+  const baseline = useRef<PatientFormValues>(defaults)
+
+  /**
+   * يجعل أجزاءً من النموذج مطابقة لملف أعاده الخادم: قيمها (ومنها المخفية غير المسجّلة في النموذج مثل
+   * finding_details، والشرطية، ومعرّفات الأسطر الجديدة record_id) وقيمها الأصلية معاً، فتصبح غير معدّلة.
+   * بقية النموذج تبقى كما أدخلها المستخدم، ومعدّلة إن كانت معدّلة.
+   */
+  function rebase(server: PatientRecord, blocks: Block[]) {
+    const fresh = formFromRecord(server)
+    const roots = (Object.keys(fresh) as FormRoot[]).filter((root) => blocks.includes(blockOf(root)))
+    const adopted = pick(fresh, roots)
+    baseline.current = { ...baseline.current, ...adopted }
+    setValues(adopted)
+    resetDefaultValues(baseline.current)
+  }
 
   /** الأجزاء المعدّلة فقط، بالترتيب. إعادة جزء حُفظ قبل فشل ما بعده لا تكرر شيئاً */
   async function saveBlocks({ values, blocks }: { values: PatientFormValues; blocks: Block[] }): Promise<PatientRecord> {
@@ -205,7 +228,7 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
           queryClient.setQueryData(recordKeys.patient(record.id), latest)
           void queryClient.invalidateQueries({ queryKey: patientKeys.all })
         }
-        throw new BlockError(block, saved, error)
+        throw new BlockError(block, saved, error, latest)
       }
       saved.push(block)
     }
@@ -227,17 +250,22 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
   const counts = paths.reduce<Record<string, number>>((all, path) => ({ ...all, [sectionFor(path)]: (all[sectionFor(path)] ?? 0) + 1 }), {})
   const totalErrors = paths.length + generalErrors.length
 
+  /** الأجزاء المعدّلة عن آخر ما حفظه الخادم فقط: ما حُفظ في محاولة سابقة لا يُعاد إرساله */
   function submit(values: PatientFormValues) {
-    // أثناء مراجعة التعارض زر الحفظ معطّل، و«حفظ قيمي فوق آخر نسخة» يستدعي submit بعد إغلاقها
-    if (mutation.isPending) return
-    setBanner(null)
-    setGeneralErrors([])
     const changed = new Set(dirtyRoots.map(blockOf))
     const blocks = BLOCK_ORDER.filter((block) => changed.has(block) && (block === 'basic' || clinical))
     if (blocks.length === 0) {
       toast.info('لا تعديلات لحفظها.')
       return
     }
+    run(values, blocks)
+  }
+
+  function run(values: PatientFormValues, blocks: Block[]) {
+    // أثناء مراجعة التعارض زر الحفظ معطّل، و«حفظ قيمي فوق آخر نسخة» يرسل التشخيص وحده بعد إغلاقها
+    if (mutation.isPending) return
+    setBanner(null)
+    setGeneralErrors([])
     mutation.mutate(
       { values, blocks },
       {
@@ -248,9 +276,10 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
           toast.success('حُفظت تعديلات بيانات المريض.')
         },
         onError: (error) => {
-          const { block, saved, cause } = error instanceof BlockError ? error : new BlockError('basic', [], error)
+          const { block, saved, cause, latest } = error instanceof BlockError ? error : new BlockError('basic', [], error, record)
           const apiError = toApiError(cause)
-          // ما حُفظ قبل الفشل يُقال صراحة، وإعادة الحفظ ترسله مرة أخرى دون أثر
+          // ما حُفظ قبل الفشل يُقال صراحة، ويصير هو الأصل (بمعرّفات الخادم): الإعادة لا ترسله ثانية
+          if (saved.length > 0) rebase(latest, saved)
           const done = saved.length > 0 ? `حُفظ ${saved.map((item) => `«${BLOCK_NAMES[item]}»`).join(' و')}، ` : ''
           const failed = saved.length === 0 && block === 'basic' ? 'لم تُحفظ التعديلات' : `${saved.length > 0 ? 'و' : ''}لم يُحفظ «${BLOCK_NAMES[block]}»`
           if (block === 'diagnosis' && isDiagnosisChanged(apiError)) {
@@ -294,21 +323,26 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
     )
   }
 
-  /** بعد مراجعة التعارض: القيم كما هي، على آخر نسخة من التشخيص نفسه */
+  /**
+   * بعد مراجعة التعارض: قيم التشخيص كما هي، على آخر نسخة من التشخيص نفسه.
+   * التشخيص وحده يُرسل: لا يُكتب فوق بيانات أخرى للمريض ربما عدّلها غيرك أثناء المراجعة.
+   */
   function saveMine(latest: PatientRecord) {
     const next = diagnosisTarget(currentDiagnosis(latest))
     if (!next || next.id !== refused?.id) return
     diagnosis.current = next
     setRefused(null)
     clear()
-    void handleSubmit(submit, () => focusFirstInvalid(formRef.current))()
+    void handleSubmit((values) => run(values, ['diagnosis']), () => focusFirstInvalid(formRef.current))()
   }
 
-  /** بعد مراجعة التعارض: قسما التشخيص من آخر نسخة (أو التشخيص الحالي الجديد)، وبقية ما أُدخل كما هو */
+  /**
+   * بعد مراجعة التعارض: كل قيم التشخيص وأساسه من آخر نسخة (أو التشخيص الحالي الجديد)، ومنها المخفية
+   * والشرطية، وتصبح هي الأصل فلا تُعدّ معدّلة. بقية ما أدخله المستخدم ولم يُحفظ يبقى كما هو.
+   */
   function takeLatest(latest: PatientRecord) {
     diagnosis.current = diagnosisTarget(currentDiagnosis(latest))
-    const saved = formFromRecord(latest)
-    for (const field of DIAGNOSIS_FORM_FIELDS) resetField(field, { defaultValue: saved[field] })
+    rebase(latest, ['diagnosis'])
     setRefused(null)
     clear()
     setBanner(null)

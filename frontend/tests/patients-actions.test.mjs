@@ -538,11 +538,11 @@ test('edit clinical: a refused diagnosis after saved basic data says exactly wha
     assert.equal(page.url(), `${base}/patients/142/edit`)
     assert.doesNotMatch(await page.locator('main').innerText(), /before or equal|diagnosis_date/)
 
-    // الإعادة ترسل الجزأين مرة أخرى، والبيانات الأساسية دون أثر جديد
+    // الإعادة ترسل التشخيص وحده: البيانات الأساسية حُفظت وصارت هي الأصل
     refuse = false
     await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
     await page.waitForURL(`${base}/patients/142`)
-    assert.equal(calls.updatePatient, 2)
+    assert.equal(calls.updatePatient, 1, 'the saved basic data is not sent again')
     assert.equal(calls.updateDiagnosis, 2)
     assert.equal(requestsOf(calls, 'updateDiagnosis').at(-1).json.disease_activity, 'inactive')
   } finally {
@@ -767,5 +767,345 @@ test('live local Laravel: edit, CSV and card on a synthetic patient', { skip: pr
     assert.equal(storage.includes(serial), false)
   } finally {
     await context.close()
+  }
+})
+
+/* ───────────── الحفظ الجزئي والتعارض في صفحة التعديل ───────────── */
+
+/** الأسس بهويتها (الفئة + الرمز): الترتيب لا يهم */
+const byIdentity = (rows) => [...rows].map(({ category, code, details }) => ({ category, code, details: details ?? null })).sort((a, b) => `${a.category}:${a.code}`.localeCompare(`${b.category}:${b.code}`))
+
+/**
+ * خادم مُحاكى للملف كاملاً: الأسطر الجديدة تأخذ معرّفات، والتشخيص بتزامن متفائل (409 لبصمة قديمة).
+ * «مستخدم آخر» يغيّر الحالة على الخادم مباشرة.
+ */
+function editServer() {
+  const record = patientRecord()
+  const [current, past] = record.diagnoses
+  const state = {
+    record: {
+      ...record,
+      diagnoses: [
+        {
+          ...current,
+          findings: [
+            { category: 'dx_evidence', code: 'mri', details: 'آفات نموذجية اصطناعية' },
+            { category: 'dis_region', code: 'spinal_cord', details: 'C3 اصطناعي' },
+            { category: 'exclusion_test', code: 'other', details: 'NMO panel' },
+          ],
+        },
+        past,
+      ],
+    },
+  }
+  let next = 900
+  const ok = () => ({ status: 200, json: { data: state.record } })
+  const editDiagnosis = (id, change) => {
+    state.record = { ...state.record, diagnoses: state.record.diagnoses.map((row) => (row.id === id ? { ...row, ...change(row), revision: `${row.revision}*` } : row)) }
+  }
+  return {
+    state,
+    api: {
+      patient: ok,
+      updatePatient: (route) => {
+        const body = route.request().postDataJSON()
+        state.record = {
+          ...state.record,
+          ...body,
+          allergies: body.allergies.map((row) => ({ ...row, id: row.id ?? next++ })),
+          medications: body.medications.map((row) => ({ ...row, id: row.id ?? next++ })),
+        }
+        return ok()
+      },
+      updateHistory: (route) => {
+        state.record = { ...state.record, history: route.request().postDataJSON() }
+        return ok()
+      },
+      updateDiagnosis: (route) => {
+        const id = Number(new URL(route.request().url()).pathname.split('/').pop())
+        const { revision, ...values } = route.request().postDataJSON()
+        const target = state.record.diagnoses.find((row) => row.id === id)
+        if (!target || target.revision !== revision) return { status: 409, json: { message: 'عُدّل…', reason: 'diagnosis_changed' } }
+        editDiagnosis(id, () => values)
+        return ok()
+      },
+    },
+    /** طبيب آخر يعدّل التشخيص الحالي */
+    otherDoctorEdits: (change) => editDiagnosis(state.record.diagnoses.find((row) => row.is_current).id, change),
+    /** طبيب آخر يسجّل تشخيصاً حالياً جديداً */
+    otherDoctorRegisters: (diagnosis) => {
+      state.record = {
+        ...state.record,
+        diagnoses: [
+          { id: 33, is_current: true, diagnosis_date_precision: 'day', findings: [], revision: 'rev-33-a', ...diagnosis },
+          ...state.record.diagnoses.map((row) => ({ ...row, is_current: false, revision: `${row.revision}~` })),
+        ],
+      }
+    },
+    /** مستخدم آخر يعدّل البيانات الأساسية */
+    otherUserEditsBasic: (change) => {
+      state.record = { ...state.record, ...change }
+    },
+  }
+}
+
+/** GET جديد من «الخادم» عبر الصفحة نفسها */
+const freshGet = (page) => page.evaluate(async () => (await (await fetch('/api/patients/142', { headers: { Accept: 'application/json' } })).json()).data)
+
+test('edit conflict: adopting the latest diagnosis replaces every diagnosis value, hidden details included; saved sections are not resent and another user\'s basic change survives', async () => {
+  const server = editServer()
+  const { context, page, calls, errors } = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(DOCTOR), ...server.api } })
+  try {
+    await page.goto(`${base}/patients/142/edit`)
+    await textbox(page, 'المهنة').fill('مهندسة')
+    await textbox(page, 'سنة أول عرض').fill('2019')
+    await group(page, 'نشاط المرض').getByRole('radio', { name: 'غير نشط' }).check()
+
+    // الطبيب «ب» يغيّر تفاصيل أساس موجود والصفحة مفتوحة عند الطبيب «أ»
+    server.otherDoctorEdits((row) => ({ findings: row.findings.map((finding) => (finding.code === 'mri' ? { ...finding, details: 'وصف الطبيب ب' } : finding)) }))
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    const conflict = page.getByRole('alert').filter({ hasText: 'عدّل مستخدم آخر هذا التشخيص' })
+    await conflict.getByRole('region', { name: 'آخر نسخة محفوظة من التشخيص' }).getByText('وصف الطبيب ب', { exact: false }).waitFor()
+    await page.getByText('حُفظ «البيانات الأساسية» و«تاريخ المرض»، ولم يُحفظ «التشخيص».').waitFor()
+    assert.deepEqual([calls.updatePatient, calls.updateHistory, calls.updateDiagnosis], [1, 1, 1])
+
+    // مستخدم آخر يعدّل البيانات الأساسية أثناء المراجعة
+    server.otherUserEditsBasic({ phone: '0933000111' })
+
+    // «أ» يعتمد آخر نسخة: قيم التشخيص كلها منها، ولا شيء معدّل فيه
+    await conflict.getByRole('button', { name: 'اعتماد آخر نسخة وترك قيمي' }).click()
+    assert.equal(await group(page, 'نشاط المرض').getByRole('radio', { name: 'نشط', exact: true }).isChecked(), true)
+    assert.equal(await textbox(page, 'المهنة').inputValue(), 'مهندسة', 'the saved value stays on screen')
+    // ثم يغيّر نشاط المرض فقط ويحفظ: التشخيص وحده يُرسل
+    await group(page, 'نشاط المرض').getByRole('radio', { name: 'غير نشط' }).check()
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await page.waitForURL(`${base}/patients/142`)
+    assert.deepEqual([calls.updatePatient, calls.updateHistory, calls.updateDiagnosis], [1, 1, 2], 'saved sections are not sent again')
+    const put = requestsOf(calls, 'updateDiagnosis').at(-1)
+    assert.equal(put.json.revision, 'rev-31-a*')
+    assert.equal(put.json.disease_activity, 'inactive')
+
+    // GET جديد: تفاصيل الطبيب «ب» باقية، وتعديل المستخدم الآخر للبيانات الأساسية لم يُكتب فوقه
+    const saved = await freshGet(page)
+    const diagnosis = saved.diagnoses.find((row) => row.is_current)
+    assert.equal(diagnosis.disease_activity, 'inactive')
+    assert.deepEqual(byIdentity(diagnosis.findings), byIdentity([
+      { category: 'dx_evidence', code: 'mri', details: 'وصف الطبيب ب' },
+      { category: 'dis_region', code: 'spinal_cord', details: 'C3 اصطناعي' },
+      { category: 'exclusion_test', code: 'other', details: 'NMO panel' },
+    ]))
+    assert.equal(saved.phone, '0933000111')
+    assert.equal(saved.occupation, 'مهندسة')
+    assert.equal(saved.history.first_symptom_year, 2019)
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('edit conflict: a new current diagnosis registered meanwhile is adopted whole (hidden details and conditional fields), then corrected on its own id', async () => {
+  const server = editServer()
+  const { context, page, calls, errors } = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(DOCTOR), ...server.api } })
+  try {
+    await page.goto(`${base}/patients/142/edit`)
+    await group(page, 'نشاط المرض').getByRole('radio', { name: 'غير نشط' }).check()
+    server.otherDoctorRegisters({
+      diagnosis: 'nmosd',
+      disease_activity: 'active',
+      diagnosis_date: '2026-03-01',
+      diagnosis_date_precision: 'month',
+      findings: [{ category: 'dx_evidence', code: 'aqp4_igg', details: 'إيجابي اصطناعي' }],
+    })
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    const replaced = page.getByRole('alert').filter({ hasText: 'سُجّل تشخيص حالي جديد بعد أن فتحت النموذج' })
+    await replaced.getByRole('region', { name: 'التشخيص الحالي الجديد كما حُفظ' }).getByText('NMOSD').waitFor()
+    assert.equal(requestsOf(calls, 'updateDiagnosis')[0].url.pathname, '/api/patients/142/diagnoses/31')
+
+    await replaced.getByRole('button', { name: /تصحيح التشخيص الحالي الجديد بدل ذلك/ }).click()
+    assert.equal(await combo(page, 'التشخيص').inputValue(), 'nmosd')
+    assert.equal(await group(page, 'نمط التصلب المتعدد (Lublin)').count(), 0, 'the MS-only field is gone with the new diagnosis')
+    assert.equal(await group(page, 'تاريخ التشخيص: ما المعروف منه؟').getByRole('radio', { name: 'الشهر فقط' }).isChecked(), true)
+    assert.equal(await textbox(page, 'سنة التشخيص').inputValue(), '2026')
+    assert.equal(await checks(page, 'المناطق النموذجية المصابة').getByRole('checkbox', { name: 'النخاع الشوكي' }).isChecked(), false, 'nothing left from the old diagnosis')
+    await group(page, 'نشاط المرض').getByRole('radio', { name: 'غير نشط' }).check()
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await page.waitForURL(`${base}/patients/142`)
+
+    const put = requestsOf(calls, 'updateDiagnosis').at(-1)
+    assert.equal(put.url.pathname, '/api/patients/142/diagnoses/33')
+    assert.equal(put.json.revision, 'rev-33-a')
+    assert.equal(put.json.diagnosis, 'nmosd')
+    assert.equal(put.json.phenotype, null)
+    assert.deepEqual(put.json.findings, [{ category: 'dx_evidence', code: 'aqp4_igg', details: 'إيجابي اصطناعي' }], 'the hidden details of the adopted diagnosis are sent, not the old ones')
+    assert.equal(calls.updatePatient + calls.updateHistory, 0)
+    const saved = await freshGet(page)
+    assert.equal(saved.diagnoses.filter((row) => row.is_current).length, 1)
+    assert.deepEqual(saved.diagnoses.find((row) => row.id === 31).findings.map((row) => row.details), ['آفات نموذجية اصطناعية', 'C3 اصطناعي', 'NMO panel'], 'the old diagnosis is untouched')
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('edit partial failure: a 422 after saved sections keeps their server ids, retries only what failed or changed again, and never duplicates a new allergy', async () => {
+  const server = editServer()
+  let refuse = true
+  const { context, page, calls, errors } = await pageFor({
+    reducedMotion: 'reduce',
+    api: {
+      user: signedIn(DOCTOR),
+      ...server.api,
+      updateDiagnosis: (route) =>
+        refuse
+          ? { status: 422, json: { message: 'invalid', errors: { notes: ['The notes field must not be greater than 5000 characters.'] } } }
+          : server.api.updateDiagnosis(route),
+    },
+  })
+  try {
+    await page.goto(`${base}/patients/142/edit`)
+    await page.getByRole('button', { name: 'إضافة حساسية' }).click()
+    await textbox(page, 'مادة الحساسية').nth(1).fill('Sulfa')
+    await textbox(page, 'سنة أول عرض').fill('2019')
+    await group(page, 'نشاط المرض').getByRole('radio', { name: 'غير نشط' }).check()
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await page.getByText('حُفظ «البيانات الأساسية» و«تاريخ المرض»، ولم يُحفظ «التشخيص». راجع الحقول المعلّمة، وبقية ما أدخلته باقٍ في النموذج.').waitFor()
+    assert.deepEqual(requestsOf(calls, 'updatePatient')[0].json.allergies, [{ id: 5, allergen: 'Penicillin', reaction: 'طفح' }, { allergen: 'Sulfa', reaction: null }])
+
+    // تعديل جديد على البيانات الأساسية: تُرسل ثانية بمعرّف الحساسية الذي أعطاه الخادم، فلا تتكرر
+    refuse = false
+    await textbox(page, 'المهنة').fill('مهندسة')
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await page.waitForURL(`${base}/patients/142`)
+    assert.deepEqual([calls.updatePatient, calls.updateHistory, calls.updateDiagnosis], [2, 1, 2], 'history, saved and unchanged, is not resent')
+    const basic = requestsOf(calls, 'updatePatient')[1].json
+    assert.deepEqual(basic.allergies, [{ id: 5, allergen: 'Penicillin', reaction: 'طفح' }, { id: 900, allergen: 'Sulfa', reaction: null }])
+    assert.equal(basic.occupation, 'مهندسة')
+    const saved = await freshGet(page)
+    assert.deepEqual(saved.allergies.map((row) => [row.id, row.allergen]), [[5, 'Penicillin'], [900, 'Sulfa']], 'one Sulfa row, not two')
+    assert.equal(saved.diagnoses.find((row) => row.is_current).disease_activity, 'inactive')
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('live local Laravel: two doctors on one diagnosis in the edit page; adopting the latest keeps the other doctor\'s details, saved sections are not resent', { skip: process.env.PATIENT_LIVE_TEST !== '1' }, async () => {
+  const doctors = [
+    [process.env.TEST_EMAIL, process.env.TEST_PASSWORD],
+    [process.env.SECOND_DOCTOR_EMAIL, process.env.SECOND_DOCTOR_PASSWORD],
+  ]
+  assert.ok(doctors.flat().every(Boolean), 'Set TEST_EMAIL/TEST_PASSWORD and SECOND_DOCTOR_EMAIL/SECOND_DOCTOR_PASSWORD for two local synthetic doctors')
+  const sessions = []
+  for (const [email, password] of doctors) {
+    const context = await getBrowser().newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+    const page = await context.newPage()
+    await page.goto(`${base}/login`)
+    await page.getByLabel('البريد الإلكتروني', { exact: true }).fill(email)
+    await page.getByLabel('كلمة المرور', { exact: true }).fill(password)
+    await page.getByRole('button', { name: 'دخول', exact: true }).click()
+    await page.waitForURL(`${base}/dashboard`)
+    const api = async (method, url, data, headers = {}) => {
+      const xsrf = decodeURIComponent((await context.cookies()).find((cookie) => cookie.name === 'XSRF-TOKEN')?.value ?? '')
+      const response = await page.request.fetch(`${base}/api${url}`, { method, data, headers: { Accept: 'application/json', Origin: base, Referer: `${base}/`, 'X-XSRF-TOKEN': xsrf, ...headers } })
+      return { status: response.status(), body: response.status() === 204 ? null : await response.json() }
+    }
+    sessions.push({ context, page, api })
+  }
+  const [a, b] = sessions
+  const serial = String(Date.now()).slice(-8)
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Damascus', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+  const puts = []
+  a.page.on('request', (request) => {
+    if (request.method() === 'PUT') puts.push(new URL(request.url()).pathname.replace(/\d+/g, ':id'))
+  })
+  try {
+    const created = await a.api('POST', '/patients', {
+      national_id: `08${serial}`,
+      full_name: `مريضة تزامن ${serial.replace(/\d/g, (d) => 'أبتثجحخدذر'[d])}`,
+      sex: 'female',
+      hospital_id: 1,
+      registration_date: today,
+      allergies: [{ allergen: 'Penicillin' }],
+      diagnosis: {
+        diagnosis: 'ms',
+        phenotype: 'rrms',
+        disease_activity: 'active',
+        findings: [
+          { category: 'dx_evidence', code: 'mri', details: 'وصف رنين اصطناعي' },
+          { category: 'dis_region', code: 'spinal_cord', details: 'C3 اصطناعي' },
+        ],
+      },
+    }, { 'Idempotency-Key': crypto.randomUUID() })
+    assert.equal(created.status, 201)
+    const id = created.body.data.id
+
+    // الطبيب «أ» يفتح التعديل: بيانات أساسية وتاريخ مرض وحساسية جديدة ونشاط المرض
+    await a.page.goto(`${base}/patients/${id}/edit`)
+    await textbox(a.page, 'المهنة').fill('مهندسة')
+    await textbox(a.page, 'سنة أول عرض').fill('2019')
+    await a.page.getByRole('button', { name: 'إضافة حساسية' }).click()
+    await textbox(a.page, 'مادة الحساسية').nth(1).fill('Sulfa')
+    await group(a.page, 'نشاط المرض').getByRole('radio', { name: 'غير نشط' }).check()
+
+    // الطبيب «ب» يغيّر تفاصيل أساس موجود والصفحة مفتوحة عند «أ»
+    let current = (await b.api('GET', `/patients/${id}`)).body.data.diagnoses[0]
+    const byB = current.findings.map((row) => (row.code === 'mri' ? { ...row, details: 'وصف الطبيب ب' } : row))
+    assert.equal((await b.api('PUT', `/patients/${id}/diagnoses/${current.id}`, { ...current, findings: byB })).status, 200)
+
+    await a.page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    const conflict = a.page.getByRole('alert').filter({ hasText: 'عدّل مستخدم آخر هذا التشخيص' })
+    await conflict.getByRole('region', { name: 'آخر نسخة محفوظة من التشخيص' }).getByText('وصف الطبيب ب', { exact: false }).waitFor()
+    assert.deepEqual(puts, ['/api/patients/:id', '/api/patients/:id/history', '/api/patients/:id/diagnoses/:id'])
+
+    // «ب» يعدّل البيانات الأساسية أثناء مراجعة «أ»
+    const record = (await b.api('GET', `/patients/${id}`)).body.data
+    assert.equal((await b.api('PUT', `/patients/${id}`, { ...record, phone: '0933000111' })).status, 200)
+
+    // «أ» يعتمد آخر نسخة، ثم يغيّر نشاط المرض فقط ويحفظ
+    await conflict.getByRole('button', { name: 'اعتماد آخر نسخة وترك قيمي' }).click()
+    await group(a.page, 'نشاط المرض').getByRole('radio', { name: 'غير نشط' }).check()
+    await a.page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await a.page.waitForURL(`${base}/patients/${id}`)
+    assert.deepEqual(puts.slice(3), ['/api/patients/:id/diagnoses/:id'], 'only the diagnosis is sent again')
+
+    // GET جديد من الطبيب «ب»
+    let saved = (await b.api('GET', `/patients/${id}`)).body.data
+    current = saved.diagnoses.find((row) => row.is_current)
+    assert.equal(current.disease_activity, 'inactive')
+    assert.deepEqual(current.findings.map((row) => [row.code, row.details]).sort(), [['mri', 'وصف الطبيب ب'], ['spinal_cord', 'C3 اصطناعي']])
+    assert.equal(saved.phone, '0933000111', 'the other doctor\'s basic change is not overwritten')
+    assert.equal(saved.occupation, 'مهندسة')
+    assert.equal(saved.history.first_symptom_year, 2019)
+    assert.deepEqual(saved.allergies.map((row) => row.allergen), ['Penicillin', 'Sulfa'], 'the new allergy is saved once')
+
+    // «ب» يسجّل تشخيصاً حالياً جديداً و«أ» يصحّح القديم: 409، ثم يعتمد الجديد كله ويصحّحه
+    await a.page.goto(`${base}/patients/${id}/edit`)
+    await group(a.page, 'نشاط المرض').getByRole('radio', { name: 'نشط', exact: true }).check()
+    const fresh = await b.api('POST', `/patients/${id}/diagnoses`, {
+      diagnosis: 'nmosd',
+      disease_activity: 'active',
+      findings: [{ category: 'dx_evidence', code: 'aqp4_igg', details: 'إيجابي اصطناعي' }],
+    }, { 'Idempotency-Key': crypto.randomUUID() })
+    assert.equal(fresh.status, 201)
+    await a.page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    const replaced = a.page.getByRole('alert').filter({ hasText: 'سُجّل تشخيص حالي جديد بعد أن فتحت النموذج' })
+    await replaced.getByRole('region', { name: 'التشخيص الحالي الجديد كما حُفظ' }).getByText('NMOSD').waitFor()
+    await replaced.getByRole('button', { name: /تصحيح التشخيص الحالي الجديد بدل ذلك/ }).click()
+    assert.equal(await combo(a.page, 'التشخيص').inputValue(), 'nmosd')
+    await group(a.page, 'نشاط المرض').getByRole('radio', { name: 'غير نشط' }).check()
+    await a.page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await a.page.waitForURL(`${base}/patients/${id}`)
+
+    saved = (await b.api('GET', `/patients/${id}`)).body.data
+    assert.equal(saved.diagnoses.length, 2)
+    assert.equal(saved.diagnoses.filter((row) => row.is_current).length, 1)
+    current = saved.diagnoses.find((row) => row.is_current)
+    assert.equal(current.diagnosis, 'nmosd')
+    assert.equal(current.disease_activity, 'inactive')
+    assert.deepEqual(current.findings.map((row) => [row.code, row.details]), [['aqp4_igg', 'إيجابي اصطناعي']])
+    const old = saved.diagnoses.find((row) => !row.is_current)
+    assert.deepEqual(old.findings.map((row) => [row.code, row.details]).sort(), [['mri', 'وصف الطبيب ب'], ['spinal_cord', 'C3 اصطناعي']], 'the previous diagnosis is untouched')
+  } finally {
+    for (const { context } of sessions) await context.close()
   }
 })
