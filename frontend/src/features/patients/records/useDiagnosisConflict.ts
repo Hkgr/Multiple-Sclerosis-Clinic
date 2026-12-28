@@ -16,8 +16,12 @@ export function useDiagnosisConflict(patientId: number) {
   async function review() {
     setConflict({ status: 'loading' })
     try {
-      const latest = await queryClient.fetchQuery({ queryKey: recordKeys.patient(patientId), queryFn: () => fetchPatient(patientId), staleTime: 0 })
-      void queryClient.invalidateQueries({ queryKey: [...patientKeys.all, patientId] })
+      // جلب مستقل عن استعلام الصفحة: فشله يبقى هنا («تعذّر جلب آخر نسخة»)، ولا يحوّل ملف المريض
+      // المعروض إلى حالة خطأ تستبدل النموذج وما فيه من قيم غير محفوظة. النجاح وحده يحدّث الكاش
+      const latest = await fetchPatient(patientId)
+      queryClient.setQueryData(recordKeys.patient(patientId), latest)
+      // الملخص وبقية أقسام المريض تُعلَّم قديمة دون جلب فوري
+      void queryClient.invalidateQueries({ queryKey: [...patientKeys.all, patientId], refetchType: 'none' })
       setConflict({ status: 'ready', latest })
     } catch {
       setConflict({ status: 'failed' })

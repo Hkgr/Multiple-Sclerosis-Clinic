@@ -391,20 +391,32 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
 
         <fieldset disabled={mutation.isPending || mutation.isSuccess} className="min-w-0 space-y-3">
           <legend className="sr-only">بيانات المريض</legend>
-          {sections.map(({ id, number, title, description, Body }) => (
-            <Section
-              key={id}
-              id={`section-${id}`}
-              number={number}
-              title={title}
-              description={description}
-              kind={id === 'core' ? 'required' : 'optional'}
-              open
-              errorCount={counts[id] ?? 0}
-            >
-              <Body lookups={lookups} mode="edit" />
-            </Section>
-          ))}
+          {sections.map(({ id, number, title, description, Body }) => {
+            // أثناء مراجعة تعارض التشخيص (جلباً أو فشلاً أو جاهزة): «حفظ قيمي فوق آخر نسخة» يرسل التشخيص وحده
+            // ثم يغادر الصفحة، فالأقسام الأخرى مقفلة حتى لا يُكتب فيها ما يضيع. قيمها غير المحفوظة باقية
+            const locked = conflict !== null && id !== 'diagnosis' && id !== 'basis'
+            return (
+              <Section
+                key={id}
+                id={`section-${id}`}
+                number={number}
+                title={title}
+                description={description}
+                kind={id === 'core' ? 'required' : 'optional'}
+                open
+                errorCount={counts[id] ?? 0}
+              >
+                <fieldset disabled={locked} aria-describedby={locked ? `section-${id}-locked` : undefined} className="min-w-0">
+                  {locked && (
+                    <p id={`section-${id}-locked`} className="mb-3 text-xs font-medium text-navy-800/65">
+                      مقفل حتى تحسم تعارض التشخيص أعلاه. قيمه كما هي.
+                    </p>
+                  )}
+                  <Body lookups={lookups} mode="edit" />
+                </fieldset>
+              </Section>
+            )
+          })}
         </fieldset>
 
         <div className="sticky bottom-0 z-10 -mx-4 border-t border-navy-800/[0.08] bg-mist-50/90 px-4 py-3 backdrop-blur-md sm:-mx-6 sm:px-6 lg:mx-0 lg:rounded-t-xl lg:px-4">

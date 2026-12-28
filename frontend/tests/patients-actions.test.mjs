@@ -947,6 +947,89 @@ test('edit conflict: a new current diagnosis registered meanwhile is adopted who
   }
 })
 
+test('edit conflict: while the conflict is reviewed (loading, failed, ready) other sections are locked, so saving the diagnosis alone cannot drop unrelated changes', async () => {
+  const server = editServer()
+  let failing = true
+  let release
+  const held = new Promise((resolve) => {
+    release = resolve
+  })
+  const { context, page, calls, errors } = await pageFor({
+    reducedMotion: 'reduce',
+    api: {
+      user: signedIn(DOCTOR),
+      ...server.api,
+      // الفتح، ثم جلب المراجعة: معلَّق حتى نتحقق من حالة التحميل، ثم يفشل (بمحاولاته التلقائية)، ثم ينجح
+      patient: async (route, count) => {
+        if (count === 1) return server.api.patient(route)
+        await held
+        return failing ? { status: 500, json: {} } : server.api.patient(route)
+      },
+    },
+  })
+  const unrelated = () => [
+    textbox(page, 'المهنة'),
+    textbox(page, 'سنة أول عرض'),
+    page.getByRole('button', { name: 'إضافة حساسية' }),
+    group(page, 'موافقة المريض على استخدام بياناته في البحث العلمي').getByRole('radio', { name: 'نعم' }),
+  ]
+  const assertLocked = async (state) => {
+    for (const control of unrelated()) assert.equal(await control.isEnabled(), false, `unrelated sections are locked while ${state}`)
+    assert.equal(await group(page, 'نشاط المرض').getByRole('radio', { name: 'نشط', exact: true }).isEnabled(), true, `the diagnosis stays editable while ${state}`)
+  }
+  try {
+    await page.goto(`${base}/patients/142/edit`)
+    await group(page, 'نشاط المرض').getByRole('radio', { name: 'غير نشط' }).check()
+    server.otherDoctorEdits(() => ({ notes: 'تعديل الطبيب ب' }))
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+
+    const conflict = page.getByRole('alert').filter({ hasText: 'عدّل مستخدم آخر هذا التشخيص' })
+    await conflict.getByText('جارٍ جلب آخر نسخة محفوظة…').waitFor()
+    await assertLocked('loading')
+    assert.match(await page.locator('#section-core').innerText(), /مقفل حتى تحسم تعارض التشخيص أعلاه/)
+
+    release()
+    await conflict.getByText('تعذّر جلب آخر نسخة محفوظة.').waitFor()
+    await assertLocked('the review failed')
+    assert.equal(await group(page, 'نشاط المرض').getByRole('radio', { name: 'غير نشط' }).isChecked(), true, 'a failed review keeps the form and its values')
+
+    failing = false
+    await conflict.getByRole('button', { name: 'إعادة المحاولة' }).click()
+    await conflict.getByRole('button', { name: 'حفظ قيمي فوق آخر نسخة' }).waitFor()
+    await assertLocked('ready')
+    // الكتابة في قسم آخر غير ممكنة: لا قيمة تُكتب ثم تضيع بمغادرة الصفحة
+    await assert.rejects(textbox(page, 'المهنة').fill('مهندسة', { timeout: 500 }))
+    assert.equal(await textbox(page, 'المهنة').inputValue(), 'معلّمة')
+
+    await conflict.getByRole('button', { name: 'حفظ قيمي فوق آخر نسخة' }).click()
+    await page.waitForURL(`${base}/patients/142`)
+    assert.deepEqual([calls.updatePatient, calls.updateHistory, calls.updateDiagnosis], [0, 0, 2])
+    assert.equal(server.state.record.diagnoses.find((row) => row.is_current).disease_activity, 'inactive')
+    assert.deepEqual(errors.filter((error) => !/500/.test(error)), [])
+  } finally {
+    await context.close()
+  }
+
+  // بعد «اعتماد آخر نسخة» ينتهي التعارض، فتعود الأقسام قابلة للتعديل
+  const again = editServer()
+  const second = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(DOCTOR), ...again.api } })
+  try {
+    await second.page.goto(`${base}/patients/142/edit`)
+    await group(second.page, 'نشاط المرض').getByRole('radio', { name: 'غير نشط' }).check()
+    again.otherDoctorEdits(() => ({ notes: 'تعديل الطبيب ب' }))
+    await second.page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    const conflict = second.page.getByRole('alert').filter({ hasText: 'عدّل مستخدم آخر هذا التشخيص' })
+    await conflict.getByRole('button', { name: 'اعتماد آخر نسخة وترك قيمي' }).click()
+    await textbox(second.page, 'المهنة').fill('مهندسة')
+    assert.equal(await second.page.getByText('مقفل حتى تحسم تعارض التشخيص أعلاه', { exact: false }).count(), 0)
+    await second.page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await second.page.waitForURL(`${base}/patients/142`)
+    assert.equal(again.state.record.occupation, 'مهندسة', 'a change made after the conflict is saved, not lost')
+  } finally {
+    await second.context.close()
+  }
+})
+
 test('edit partial failure: a 422 after saved sections keeps their server ids, retries only what failed or changed again, and never duplicates a new allergy', async () => {
   const server = editServer()
   let refuse = true
