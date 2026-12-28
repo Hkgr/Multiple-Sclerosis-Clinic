@@ -22,7 +22,7 @@
 | `src/features/dashboard/` | الصفحة الرئيسية: `api.ts` (العقود بـ zod)، `hooks.ts`، والمكوّنات |
 | `src/features/lookups/` | `GET /lookups` مرة لكل جلسة، و`useLookupLabel()` لعرض التسمية العربية لأي `code` |
 | `src/lib/request.ts` | `getParsed(url, schema)`: أي جواب لا يطابق العقد يصبح رسالة «تعذّرت قراءة استجابة الخادم» |
-| `src/pages/PlaceholderPage.tsx` | صفحة «قيد البناء» لكل عنصر لم يُبنَ بعد، مع إجراءات العنصر المسموحة. «المرضى» صار صفحة فعلية: [patients.md](patients.md) |
+| `src/pages/PlaceholderPage.tsx` | صفحة «قيد البناء» لكل عنصر لم يُبنَ بعد، مع إجراءات العنصر المسموحة. «المرضى» صار صفحة فعلية: [patients.md](patients.md)، وكذلك «المواعيد» و«استقبال المرضى» |
 
 ## الصلاحيات والقائمة
 
@@ -31,7 +31,8 @@
 | العنصر | المسار | الصلاحية |
 |---|---|---|
 | لوحة التحكم | `/dashboard` | أي مستخدم مسجّل |
-| المواعيد والزيارات | `/appointments` | `patients.view` |
+| استقبال المرضى | `/reception` | `patients.view` ([reception.md](reception.md)) |
+| المواعيد | `/appointments` | `patients.view` ([appointments.md](appointments.md)) |
 | تنبيهات السلامة | `/alerts` | `patients.view` |
 | المرضى | `/patients` | `patients.view` |
 | العلاج والتسريبات | `/treatments` | `patients.view` |

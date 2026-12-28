@@ -21,6 +21,8 @@ const PatientWorkspace = lazy(() => import('./features/patients/workspace/Patien
 const UnknownTab = lazy(() => import('./features/patients/workspace/UnknownTab'))
 const PatientEditPage = lazy(() => import('./features/patients/records/PatientEditPage'))
 const PatientCardPage = lazy(() => import('./features/patients/records/PatientCardPage'))
+const AppointmentsPage = lazy(() => import('./features/appointments/AppointmentsPage'))
+const ReceptionPage = lazy(() => import('./features/appointments/ReceptionPage'))
 
 function RootLayout() {
   return (
@@ -58,6 +60,11 @@ const router = createBrowserRouter(
           </Route>
           <Route element={<RequirePermission permission={['patients.view', 'patients.manage']} />}>
             <Route path="/patients/:patientId/edit" element={<PatientEditPage />} />
+          </Route>
+          {/* العرض لمن يرى المرضى، والحجز وتغيير الحالة لمن يملك care.manage (والخادم يتحقق دائماً) */}
+          <Route element={<RequirePermission permission="patients.view" />}>
+            <Route path="/appointments" element={<AppointmentsPage />} />
+            <Route path="/reception" element={<ReceptionPage />} />
           </Route>
           {PLACEHOLDER_ITEMS.map((item) => (
             <Route key={item.to} element={<RequirePermission permission={item.permission} />}>

@@ -800,7 +800,7 @@ test('leaving a modified form asks first; a clean form leaves freely', async () 
     assert.equal(page.url(), `${base}/patients/new`)
     assert.equal(await textbox(page, 'الاسم الكامل').inputValue(), 'مسودة')
 
-    await page.getByRole('navigation', { name: 'القائمة الرئيسية' }).getByRole('link', { name: 'المرضى' }).click()
+    await page.getByRole('navigation', { name: 'القائمة الرئيسية' }).getByRole('link', { name: 'المرضى', exact: true }).click()
     await dialog.getByRole('button', { name: 'مغادرة دون حفظ' }).click()
     await page.waitForURL(`${base}/patients`)
   } finally {
@@ -939,7 +939,7 @@ test('after saving: «register another» and «later» never discard a modified 
     assert.equal(await sdmt.inputValue(), '٤٥')
 
     // التنقل داخل النظام
-    await page.getByRole('navigation', { name: 'القائمة الرئيسية' }).getByRole('link', { name: 'المرضى' }).click()
+    await page.getByRole('navigation', { name: 'القائمة الرئيسية' }).getByRole('link', { name: 'المرضى', exact: true }).click()
     await dialog.waitFor()
     await dialog.getByRole('button', { name: 'متابعة التعديل' }).click()
     assert.equal(page.url(), `${base}/patients/new`)
