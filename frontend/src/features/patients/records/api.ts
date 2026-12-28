@@ -138,6 +138,17 @@ const diagnosisSchema = z.object({
   findings: z.array(findingSchema).default([]),
 })
 
+const historySchema = z.object({
+  first_symptom_year: number,
+  first_symptom_month: number,
+  first_attack_severity: text,
+  first_attack_recovery: text,
+  prior_dmt: text,
+  relapses_before_registration: number,
+  relapses_12m_before_registration: number,
+  symptoms: z.array(z.object({ neuro_system: z.string(), details: text })).default([]),
+})
+
 const patientSchema = z.object({
   id: z.number(),
   code: z.string(),
@@ -174,11 +185,13 @@ const patientSchema = z.object({
   comorbidities: z.array(z.object({ comorbidity: z.string(), details: text })).default([]),
   allergies: z.array(z.object({ id: z.number(), allergen: z.string(), reaction: text })).default([]),
   medications: z.array(z.object({ id: z.number(), drug_name: z.string(), dose: text, is_current: z.boolean() })).default([]),
+  history: historySchema.nullish(),
   diagnoses: z.array(diagnosisSchema).default([]),
 })
 
 export type PatientRecord = z.infer<typeof patientSchema>
 export type DiagnosisRecord = z.infer<typeof diagnosisSchema>
+export type HistoryRecord = z.infer<typeof historySchema>
 
 export async function fetchPatient(id: number): Promise<PatientRecord> {
   return (await getParsed(`/patients/${id}`, z.object({ data: patientSchema }))).data
@@ -192,10 +205,9 @@ export async function fetchPatientCard(id: number): Promise<PatientCard> {
   return (await getParsed(`/patients/${id}/export`, z.object({ data: cardSchema }))).data
 }
 
-/** تعديل البيانات الأساسية 1.1. التعديل نفسه بكل الحقول، فإعادته بعد انقطاع لا تكرر شيئاً */
-export async function updatePatient(id: number, body: UpdateBody): Promise<PatientRecord> {
+async function sendParsed(method: 'put' | 'post', url: string, body: UpdateBody): Promise<PatientRecord> {
   try {
-    const response = await api.put<unknown>(`/patients/${id}`, body)
+    const response = await api[method]<unknown>(url, body)
     const parsed = z.object({ data: patientSchema }).safeParse(response.data)
     if (!parsed.success) throw new ApiError('invalid-response', response.status)
     return parsed.data.data
@@ -203,3 +215,15 @@ export async function updatePatient(id: number, body: UpdateBody): Promise<Patie
     throw toApiError(error)
   }
 }
+
+/**
+ * التعديل: كل طلب يرسل حالة قسمه كاملة، فإعادته بعد انقطاع لا تكرر شيئاً، وإعادته دون تغيير لا تُسجّل شيئاً.
+ * - البيانات الأساسية 1.1: PUT /patients/{id}
+ * - تاريخ المرض 1.2: PUT /patients/{id}/history
+ * - التشخيص الحالي وأساسه: تصحيحه أو استكماله PUT /patients/{id}/diagnoses/{id}
+ *   (مريض بلا تشخيص: POST يُنشئ تشخيصه الحالي)
+ */
+export const updatePatient = (id: number, body: UpdateBody) => sendParsed('put', `/patients/${id}`, body)
+export const updateHistory = (id: number, body: UpdateBody) => sendParsed('put', `/patients/${id}/history`, body)
+export const saveDiagnosis = (id: number, diagnosisId: number | null, body: UpdateBody) =>
+  diagnosisId === null ? sendParsed('post', `/patients/${id}/diagnoses`, body) : sendParsed('put', `/patients/${id}/diagnoses/${diagnosisId}`, body)

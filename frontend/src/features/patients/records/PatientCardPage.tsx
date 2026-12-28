@@ -6,6 +6,7 @@ import { toApiError } from '../../../lib/apiError'
 import { formatLongDate } from '../../../lib/format'
 import { usePageTitle } from '../../../lib/usePageTitle'
 import { useCurrentUser } from '../../auth/hooks'
+import { useLookups } from '../../lookups/hooks'
 import type { PatientCard } from './api'
 import { backLink, parseId } from './display'
 import { usePatientCard } from './hooks'
@@ -19,6 +20,9 @@ import { PatientSheet } from './PatientSheet'
 export default function PatientCardPage() {
   const id = parseId(useParams().patientId)
   const card = usePatientCard(id)
+  // التسميات العربية من القوائم: البطاقة لا تظهر ولا تُطبع قبلها، كي لا تُطبع الرموز الخام
+  const lookups = useLookups()
+  const ready = card.data !== undefined && lookups.data !== undefined
   // الرمز وحده (لا الاسم) في العنوان، وهو الاسم المقترح لملف PDF
   usePageTitle(card.data ? `بطاقة المريض ${card.data.code}` : 'بطاقة المريض')
 
@@ -35,7 +39,7 @@ export default function PatientCardPage() {
             <button
               type="button"
               onClick={() => window.print()}
-              disabled={!card.data}
+              disabled={!ready}
               className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-navy-800 px-4 text-sm font-semibold text-white transition-colors hover:bg-navy-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Printer className="size-4" aria-hidden="true" />
@@ -48,7 +52,7 @@ export default function PatientCardPage() {
       <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6 print:max-w-none print:p-0">
         {id === null ? (
           <NotFound />
-        ) : card.isPending ? (
+        ) : card.isPending || (lookups.isPending && !card.isError) ? (
           <div role="status" aria-label="جارٍ تحميل بطاقة المريض" className="space-y-4">
             <Skeleton className="h-28 w-full rounded-2xl" />
             <Skeleton className="h-96 w-full rounded-2xl" />
@@ -61,6 +65,10 @@ export default function PatientCardPage() {
               <InlineError message={`تعذّر تحميل بطاقة المريض. ${card.error.message}`} onRetry={() => void card.refetch()} />
             </Card>
           )
+        ) : lookups.isError ? (
+          <Card>
+            <InlineError message="تعذّر تحميل تسميات البطاقة. أعد المحاولة قبل الطباعة." onRetry={() => void lookups.refetch()} />
+          </Card>
         ) : (
           <Sheet card={card.data} />
         )}

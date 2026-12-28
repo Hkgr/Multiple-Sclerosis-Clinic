@@ -3,7 +3,7 @@ import { Card } from '../../../components/ui/PageState'
 import { formatCount, formatPartialDate, MONTH_NAMES } from '../../../lib/format'
 import { useLookupLabel, useLookups } from '../../lookups/hooks'
 import { DIS_REGIONS_TOTAL, FIELD_LABELS, FINDING_CATEGORIES } from '../registration/patientValues'
-import type { DiagnosisRecord } from './api'
+import type { DiagnosisRecord, HistoryRecord } from './api'
 import type { SheetPatient } from './display'
 import { currentDiagnosis, diagnosisText, hospitalName } from './display'
 
@@ -95,6 +95,10 @@ export function PatientSheet({ patient, nationalId }: { patient: SheetPatient; n
           )}
         </Panel>
 
+        <Panel title="تاريخ المرض">
+          {patient.history ? <History history={patient.history} /> : <p className="text-sm text-navy-800/65">لم يُسجَّل تاريخ المرض.</p>}
+        </Panel>
+
         <Panel title="السوابق والحساسية والأدوية">
           <Facts>
             <Fact label="الأمراض المرافقة" wide>
@@ -184,6 +188,30 @@ function Diagnosis({ diagnosis }: { diagnosis: DiagnosisRecord }) {
         </div>
       )}
     </>
+  )
+}
+
+function History({ history }: { history: HistoryRecord }) {
+  const label = useLookupLabel()
+  const first = history.first_symptom_year
+    ? history.first_symptom_month
+      ? `${MONTH_NAMES[history.first_symptom_month - 1] ?? history.first_symptom_month} ${history.first_symptom_year}`
+      : String(history.first_symptom_year)
+    : null
+  return (
+    <Facts>
+      <Fact label="أول عرض">{first}</Fact>
+      <Fact label={FIELD_LABELS.prior_dmt}>{label('yes_no_unknown', history.prior_dmt)}</Fact>
+      <Fact label="نوع العرض الأول" wide>
+        {history.symptoms.length > 0 ? (
+          <List items={history.symptoms.map((row) => ({ key: row.neuro_system, text: label('neuro_system', row.neuro_system), note: row.details }))} />
+        ) : null}
+      </Fact>
+      <Fact label={FIELD_LABELS.first_attack_severity}>{label('severity_unknown', history.first_attack_severity)}</Fact>
+      <Fact label={FIELD_LABELS.first_attack_recovery}>{label('recovery', history.first_attack_recovery)}</Fact>
+      <Fact label="الانتكاسات قبل التسجيل">{number(history.relapses_before_registration)}</Fact>
+      <Fact label="منها في آخر 12 شهراً">{number(history.relapses_12m_before_registration)}</Fact>
+    </Facts>
   )
 }
 

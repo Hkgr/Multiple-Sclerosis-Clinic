@@ -5,12 +5,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { base, cardOf, fixtures, getBrowser, pageFor, patientRecord, signedIn, updatedRecord } from './helpers.mjs'
+import { base, cardOf, fixtures, getBrowser, pageFor, patientRecord, signedIn, updatedRecord, withDiagnosis } from './helpers.mjs'
 
 const DOCTOR = ['patients.view', 'patients.manage', 'clinical.manage', 'care.manage', 'alerts.handle', 'reports.view', 'data.export']
 const NURSE = ['patients.view', 'care.manage']
 const DATA_ENTRY = ['patients.view', 'patients.manage', 'clinical.manage', 'care.manage']
 const NURSE_ROLE = { code: 'nurse', name_ar: 'ممرض/ة', name_en: 'Nurse' }
+const checks = (page, name) => page.getByRole('group', { name, exact: true })
+const sectionHeading = (page, title) => page.getByRole('heading', { name: new RegExp(title) })
 
 const textbox = (page, name) => page.getByRole('textbox', { name, exact: true })
 const combo = (page, name) => page.getByRole('combobox', { name, exact: true })
@@ -269,8 +271,9 @@ test('edit: loads the saved record, sends all basic fields with row ids, then re
     assert.equal(await page.getByRole('checkbox', { name: 'لا توجد أمراض مرافقة (سُئل المريض)' }).isChecked(), true)
     assert.equal(await textbox(page, 'مادة الحساسية').inputValue(), 'Penicillin')
     assert.equal(await textbox(page, 'تاريخ الموافقة').inputValue(), '2026-12-01')
-    // لا تشخيص ولا ملف هنا
-    assert.equal(await combo(page, 'التشخيص').count(), 0)
+    // التشخيص في القسم 05 لا في 01، ولا ملف موافقة هنا
+    assert.equal(await page.locator('#section-core').getByRole('combobox', { name: 'التشخيص', exact: true }).count(), 0)
+    assert.equal(await page.locator('#section-diagnosis').getByRole('combobox', { name: 'التشخيص', exact: true }).inputValue(), 'ms')
     assert.equal(await page.getByText('نسخة الموافقة الموقّعة (اختياري)').count(), 0)
     await page.screenshot({ path: 'test-results/patient-edit.png', fullPage: true })
 
@@ -328,7 +331,8 @@ test('edit: loads the saved record, sends all basic fields with row ids, then re
       { id: 7, drug_name: 'Vitamin D', dose: '50000 IU', is_current: true },
       { drug_name: 'Omega 3', dose: null, is_current: true },
     ])
-    assert.equal('diagnosis' in body || 'history' in body || 'diagnostic_tests' in body, false, 'diagnosis is not edited here')
+    assert.equal('diagnosis' in body || 'history' in body || 'diagnostic_tests' in body, false, 'the basic request carries no diagnosis')
+    assert.equal(calls.updateHistory + calls.updateDiagnosis + calls.createDiagnosis, 0, 'untouched clinical sections are not sent')
     assert.equal(page.url().includes('00012345678'), false)
     assert.deepEqual(errors, [])
   } finally {
@@ -376,7 +380,7 @@ test('edit: server refusals land on their fields, a dropped connection keeps the
     await textbox(page, 'الرقم الوطني').fill('00099999999')
     await page.getByRole('radio', { name: 'أنثى', exact: true }).check()
     await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
-    await page.getByText(/لم يتأكد حفظ التعديلات\..*الإعادة آمنة/).waitFor()
+    await page.getByText(/لم يتأكد حفظ «البيانات الأساسية»\..*الإعادة آمنة/).waitFor()
     assert.equal(await textbox(page, 'الرقم الوطني').inputValue(), '00099999999')
     assert.equal(await page.getByRole('button', { name: 'حفظ التعديلات' }).isEnabled(), true)
     assert.equal(calls.updatePatient, 2)
@@ -403,6 +407,159 @@ test('edit: server refusals land on their fields, a dropped connection keeps the
     await missing.page.getByRole('heading', { name: 'لم يُعثر على هذا المريض' }).waitFor()
   } finally {
     await missing.context.close()
+  }
+})
+
+test('edit clinical: complete sections 04 and 05 after registration, only the changed parts are sent', async () => {
+  let current = patientRecord()
+  const order = []
+  const { context, page, calls, errors } = await pageFor({
+    reducedMotion: 'reduce',
+    api: {
+      user: signedIn(DOCTOR),
+      patient: () => ({ status: 200, json: { data: current } }),
+      updateHistory: (route) => {
+        order.push('history')
+        current = { ...current, history: route.request().postDataJSON() }
+        return { status: 200, json: { data: current } }
+      },
+      updateDiagnosis: (route) => {
+        order.push('diagnosis')
+        current = withDiagnosis(current, route.request().postDataJSON())
+        return { status: 200, json: { data: current } }
+      },
+    },
+  })
+  try {
+    await page.goto(`${base}/patients/142/edit`)
+    await textbox(page, 'الرقم الوطني').waitFor()
+    // الأرقام نفسها في نموذج التسجيل
+    for (const [id, number] of [['history', '04'], ['diagnosis', '05'], ['basis', '06'], ['consent', '07']]) {
+      assert.equal((await page.locator(`#section-${id}-heading`).innerText()).trim().startsWith(number), true, `${id} is ${number}`)
+    }
+
+    // التشخيص الحالي المحفوظ في القسمين 05 و06
+    assert.equal(await combo(page, 'التشخيص').inputValue(), 'ms')
+    assert.equal(await group(page, 'نمط التصلب المتعدد (Lublin)').getByRole('radio', { name: /RRMS/ }).isChecked(), true)
+    assert.equal(await group(page, 'نشاط المرض').getByRole('radio', { name: 'نشط', exact: true }).isChecked(), true)
+    assert.equal(await group(page, 'تاريخ التشخيص: ما المعروف منه؟').getByRole('radio', { name: 'الشهر فقط' }).isChecked(), true)
+    assert.equal(await textbox(page, 'سنة التشخيص').inputValue(), '2021')
+    assert.equal(await combo(page, 'شهر التشخيص').inputValue(), '5')
+    assert.equal(await group(page, 'الانتشار في المكان (DIS)').getByRole('radio', { name: 'نعم' }).isChecked(), true)
+    assert.equal(await checks(page, 'المناطق النموذجية المصابة').getByRole('checkbox', { name: 'حول البطينات' }).isChecked(), true)
+    assert.equal(await textbox(page, 'حدّد «أخرى»').inputValue(), 'NMO panel')
+    // لا فحوص تشخيصية هنا
+    assert.equal(await page.getByText('نتائج الفحوص التشخيصية', { exact: true }).count(), 0)
+
+    // استكمال: تاريخ المرض، والنمط، وتاريخ التشخيص باليوم
+    await textbox(page, 'سنة أول عرض').fill('2019')
+    await combo(page, 'شهر أول عرض').selectOption('9')
+    await group(page, 'علاج DMT قبل التسجيل').getByRole('radio', { name: 'لا' }).check()
+    await checks(page, 'نوع العرض الأول (يمكن اختيار أكثر من نوع)').getByRole('checkbox', { name: 'بصري' }).check()
+    await textbox(page, 'عدد الانتكاسات الكلي قبل التسجيل').fill('3')
+    await textbox(page, 'الانتكاسات في آخر 12 شهراً').fill('1')
+    await group(page, 'نمط التصلب المتعدد (Lublin)').getByRole('radio', { name: /SPMS/ }).check()
+    await group(page, 'تاريخ التشخيص: ما المعروف منه؟').getByRole('radio', { name: 'اليوم معروف' }).check()
+    await page.getByLabel('تاريخ التشخيص', { exact: true }).fill('2021-05-14')
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+
+    await page.waitForURL(`${base}/patients/142`)
+    assert.equal(calls.updatePatient, 0, 'the untouched basic data is not sent')
+    assert.deepEqual(order, ['history', 'diagnosis'])
+    const [history] = requestsOf(calls, 'updateHistory')
+    assert.equal(history.url.pathname, '/api/patients/142/history')
+    assert.deepEqual(history.json, {
+      first_symptom_year: 2019,
+      first_symptom_month: 9,
+      first_attack_severity: null,
+      first_attack_recovery: null,
+      prior_dmt: 'no',
+      relapses_before_registration: 3,
+      relapses_12m_before_registration: 1,
+      symptoms: [{ neuro_system: 'visual', details: null }],
+    })
+    const [diagnosis] = requestsOf(calls, 'updateDiagnosis')
+    assert.equal(diagnosis.method, 'PUT')
+    assert.equal(diagnosis.url.pathname, '/api/patients/142/diagnoses/31', 'the current diagnosis is corrected, not a new one')
+    assert.deepEqual(diagnosis.json, {
+      diagnosis: 'ms',
+      diagnosis_other: null,
+      phenotype: 'spms',
+      disease_activity: 'active',
+      diagnosis_date: '2021-05-14',
+      diagnosis_date_precision: 'day',
+      mcdonald_2024_met: 'yes',
+      diagnostic_pathway: null,
+      dis_met: true,
+      dit_met: 'yes',
+      alternatives_excluded: 'yes',
+      notes: null,
+      findings: [
+        { category: 'dis_region', code: 'periventricular' },
+        { category: 'dis_region', code: 'cortical_juxtacortical' },
+        { category: 'exclusion_test', code: 'other', details: 'NMO panel' },
+      ],
+    })
+
+    // الملف المحدَّث يعرض تاريخ المرض والنمط الجديد
+    await page.getByRole('region', { name: 'تاريخ المرض' }).getByText('أيلول 2019').waitFor()
+    assert.match(await page.getByRole('region', { name: 'تاريخ المرض' }).innerText(), /بصري[\s\S]*3[\s\S]*1/)
+    assert.match(await page.getByRole('region', { name: 'مريضة اختبار اصطناعية' }).innerText(), /SPMS/)
+    assert.match(await page.getByRole('region', { name: 'التشخيص الحالي' }).innerText(), /14 أيار 2021/)
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('edit clinical: a refused diagnosis after saved basic data says exactly what was saved; no clinical sections without clinical.manage', async () => {
+  let refuse = true
+  const { context, page, calls } = await pageFor({
+    reducedMotion: 'reduce',
+    api: {
+      user: signedIn(DOCTOR),
+      updateDiagnosis: (route) =>
+        refuse
+          ? { status: 422, json: { message: 'invalid', errors: { diagnosis_date: ['The diagnosis date field must be a date before or equal to today.'] } } }
+          : { status: 200, json: { data: withDiagnosis(fixtures.patient, route.request().postDataJSON()) } },
+    },
+  })
+  try {
+    await page.goto(`${base}/patients/142/edit`)
+    await textbox(page, 'المهنة').fill('مهندسة')
+    await group(page, 'نشاط المرض').getByRole('radio', { name: 'غير نشط' }).check()
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await page.getByText('حُفظ «البيانات الأساسية»، ولم يُحفظ «التشخيص». راجع الحقول المعلّمة، وبقية ما أدخلته باقٍ في النموذج.').waitFor()
+    await page.getByText('تحقق من قيمة «سنة التشخيص».').waitFor()
+    assert.equal(page.url(), `${base}/patients/142/edit`)
+    assert.doesNotMatch(await page.locator('main').innerText(), /before or equal|diagnosis_date/)
+
+    // الإعادة ترسل الجزأين مرة أخرى، والبيانات الأساسية دون أثر جديد
+    refuse = false
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await page.waitForURL(`${base}/patients/142`)
+    assert.equal(calls.updatePatient, 2)
+    assert.equal(calls.updateDiagnosis, 2)
+    assert.equal(requestsOf(calls, 'updateDiagnosis').at(-1).json.disease_activity, 'inactive')
+  } finally {
+    await context.close()
+  }
+
+  // من يعدّل البيانات الأساسية دون صلاحية سريرية: لا أقسام 04-06 ولا طلباتها
+  const basicOnly = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(['patients.view', 'patients.manage']) } })
+  try {
+    await basicOnly.page.goto(`${base}/patients/142/edit`)
+    await textbox(basicOnly.page, 'الرقم الوطني').waitFor()
+    assert.equal(await sectionHeading(basicOnly.page, 'التشخيص ونمط المرض').count(), 0)
+    assert.equal(await sectionHeading(basicOnly.page, 'تاريخ المرض').count(), 0)
+    await basicOnly.page.getByText('تاريخ المرض والتشخيص يعدّلهما من يملك صلاحية البيانات السريرية.', { exact: false }).waitFor()
+    await textbox(basicOnly.page, 'المهنة').fill('مهندسة')
+    await basicOnly.page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await basicOnly.page.waitForURL(`${base}/patients/142`)
+    assert.equal(basicOnly.calls.updatePatient, 1)
+    assert.equal(basicOnly.calls.updateHistory + basicOnly.calls.updateDiagnosis, 0)
+  } finally {
+    await basicOnly.context.close()
   }
 })
 
@@ -476,6 +633,28 @@ test('patient card: masked national ID, print button, print layout, audited requ
   } finally {
     await missing.context.close()
   }
+
+  // القوائم لم تصل: لا بطاقة بالرموز الخام ولا طباعة، ثم إعادة المحاولة تُظهرها بالتسميات
+  let lookupsUp = false
+  const unlabeled = await pageFor({
+    reducedMotion: 'reduce',
+    api: { user: signedIn(DOCTOR), lookups: () => (lookupsUp ? { status: 200, json: fixtures.lookups } : { status: 500, json: { message: 'Server Error' } }) },
+  })
+  try {
+    const { page } = unlabeled
+    await page.goto(`${base}/patients/142/print`)
+    await page.getByText('تعذّر تحميل تسميات البطاقة.', { exact: false }).waitFor({ timeout: 15000 })
+    assert.equal(await page.getByRole('article', { name: 'بطاقة المريض' }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'طباعة / حفظ PDF' }).isDisabled(), true)
+    lookupsUp = true
+    await page.getByRole('button', { name: 'إعادة المحاولة' }).click()
+    const card = page.getByRole('article', { name: 'بطاقة المريض' })
+    await card.waitFor()
+    assert.match(await card.innerText(), /التصلب المتعدد \(MS\)/)
+    assert.equal(await page.getByRole('button', { name: 'طباعة / حفظ PDF' }).isEnabled(), true)
+  } finally {
+    await unlabeled.context.close()
+  }
 })
 
 test('card data shape: the helper card never carries the full national ID', () => {
@@ -530,6 +709,13 @@ test('live local Laravel: edit, CSV and card on a synthetic patient', { skip: pr
     await page.getByRole('button', { name: 'إضافة دواء' }).click()
     await page.getByRole('textbox', { name: 'اسم الدواء' }).fill('Vitamin D')
     await textbox(page, 'الطول').fill('170')
+    // استكمال القسمين 04 و05 بعد التسجيل
+    await textbox(page, 'سنة أول عرض').fill('2018')
+    await textbox(page, 'عدد الانتكاسات الكلي قبل التسجيل').fill('0')
+    await group(page, 'نمط التصلب المتعدد (Lublin)').getByRole('radio', { name: /SPMS/ }).check()
+    await group(page, 'نشاط المرض').getByRole('radio', { name: 'غير نشط' }).check()
+    await group(page, 'تاريخ التشخيص: ما المعروف منه؟').getByRole('radio', { name: 'السنة فقط' }).check()
+    await textbox(page, 'سنة التشخيص').fill('2020')
     await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
     await page.waitForURL(`${base}/patients/${id}`)
     await page.getByRole('heading', { name: `${name} معدّل`, level: 1 }).waitFor()
@@ -537,7 +723,13 @@ test('live local Laravel: edit, CSV and card on a synthetic patient', { skip: pr
     assert.deepEqual(saved.data.allergies.map((row) => row.allergen), ['Penicillin'])
     assert.deepEqual(saved.data.medications.map((row) => row.drug_name), ['Vitamin D'])
     assert.equal(saved.data.height_cm, 170)
-    assert.equal(saved.data.diagnoses.length, 1, 'the diagnosis is untouched')
+    assert.equal(saved.data.diagnoses.length, 1, 'the current diagnosis is corrected in place, not duplicated')
+    assert.equal(saved.data.diagnoses[0].phenotype, 'spms')
+    assert.equal(saved.data.diagnoses[0].disease_activity, 'inactive')
+    assert.equal(saved.data.diagnoses[0].diagnosis_date, '2020-01-01')
+    assert.equal(saved.data.diagnoses[0].diagnosis_date_precision, 'year')
+    assert.equal(saved.data.history.first_symptom_year, 2018)
+    assert.equal(saved.data.history.relapses_before_registration, 0, 'zero stays zero')
 
     // CSV من الخادم الحقيقي: BOM، الرقم مخفي، والبحث مطبّق
     await page.goto(`${base}/patients`)
@@ -560,6 +752,10 @@ test('live local Laravel: edit, CSV and card on a synthetic patient', { skip: pr
     await card.getByRole('heading', { name: `${name} معدّل`, level: 1 }).waitFor()
     assert.equal((await card.innerText()).includes(nationalId), false)
     await card.getByText(`•••${nationalId.slice(-3)}`).waitFor()
+    // التسميات العربية من القوائم الحقيقية حاضرة لحظة ظهور البطاقة، لا الرموز
+    const cardText = await card.innerText()
+    assert.match(cardText, /غير نشط/)
+    assert.doesNotMatch(cardText, /\b(?:inactive|spms|female)\b/)
     await page.screenshot({ path: 'test-results/patient-card-live.png', fullPage: true })
 
     assert.equal(consoleLines.some((line) => line.includes(serial)), false)
