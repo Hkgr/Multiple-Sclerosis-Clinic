@@ -27,6 +27,9 @@ class RealConcurrencyTest extends TestCase
 {
     private const WORKERS = 6;
 
+    /** أقصى انتظار لإقلاع كل العمليات عند الحاجز (ثانية). البطء يؤخر السباق فقط */
+    private const READY_TIMEOUT = 120;
+
     private string $workDir;
 
     private User $doctor;
@@ -91,6 +94,24 @@ class RealConcurrencyTest extends TestCase
         $this->assertSame(1, DB::table('patients')->count());
         $this->assertSame(1, DB::table('diagnoses')->count());
         $this->assertSame(1, DB::table('idempotency_keys')->count());
+    }
+
+    public function test_a_slow_starting_worker_delays_the_race_instead_of_failing_it(): void
+    {
+        // كان السبب في فشل متقطع: لحظة بدء ثابتة تسبق إقلاع عملية بطيئة. الحاجز الآن ينتظر آخر عملية
+        $key = (string) Str::uuid();
+        $results = $this->race(fn (int $worker) => [
+            'uri' => '/api/patients',
+            'body' => $this->patient('300400500'),
+            'key' => $key,
+            'boot_delay' => $worker === 1 ? 2.0 : 0,
+        ], workers: 3);
+
+        $readyAt = array_column($results, 'ready_at');
+        $this->assertGreaterThan(1.9, $readyAt[0] - max(array_slice($readyAt, 1)), 'the first worker really was late');
+        $this->assertGreaterThan($readyAt[0], $results[1]['start_at'], 'the others waited for it');
+        $this->assertSame([201 => 3], $this->statusCounts($results));
+        $this->assertSame(1, DB::table('patients')->count());
     }
 
     public function test_retries_arriving_before_during_and_after_the_first_commit_all_get_the_same_patient(): void
@@ -186,13 +207,19 @@ class RealConcurrencyTest extends TestCase
      */
     private function race(callable $specFor, int $workers = self::WORKERS, int $staggerMs = 0): array
     {
-        $startAt = microtime(true) + 8 + $workers * 0.3; // وقت كافٍ لإقلاع كل العمليات قبل الحاجز
+        // حاجز جاهزية لكل سباق: لحظة البدء تُحدَّد بعد إقلاع كل العمليات، لا بوقت ثابت مسبقاً
+        $barrier = $this->workDir.'/barrier-'.Str::random(6);
+        File::ensureDirectoryExists($barrier);
         $specs = [];
         foreach (range(1, $workers) as $worker) {
             $spec = $specFor($worker) + [
                 'user_id' => $this->doctor->id,
                 'disk_root' => $this->workDir.'/disk',
-                'start_at' => $startAt + ($worker - 1) * $staggerMs / 1000,
+                'barrier' => $barrier,
+                'worker' => $worker,
+                'workers' => $workers,
+                'offset' => ($worker - 1) * $staggerMs / 1000,
+                'ready_timeout' => self::READY_TIMEOUT,
             ];
             $specs[$worker] = $this->workDir."/spec-$worker.json";
             File::put($specs[$worker], json_encode($spec, JSON_UNESCAPED_UNICODE));
@@ -201,7 +228,7 @@ class RealConcurrencyTest extends TestCase
         $env = $this->workerEnvironment();
         $pool = Process::pool(function (Pool $pool) use ($specs, $env) {
             foreach ($specs as $worker => $spec) {
-                $pool->as("w$worker")->path(base_path())->env($env)->timeout(120)
+                $pool->as("w$worker")->path(base_path())->env($env)->timeout(self::READY_TIMEOUT + 60)
                     ->command([PHP_BINARY, 'tests/Concurrency/request-worker.php', $spec]);
             }
         })->start()->wait();
@@ -218,9 +245,12 @@ class RealConcurrencyTest extends TestCase
 
         $this->assertCount($workers, array_unique(array_column($results, 'pid')), 'each request ran in its own process');
         $this->assertCount($workers, array_unique(array_column($results, 'connection_id')), 'each process had its own database connection');
+        // كل العمال اتفقوا على اللحظة نفسها، وكانوا جاهزين قبلها، وبدؤوا عندها
+        $bases = array_map(fn ($result, $index) => round($result['start_at'] - $index * $staggerMs / 1000, 3), $results, array_keys($results));
+        $this->assertCount(1, array_unique($bases), 'all workers shared one start time');
         foreach ($results as $index => $result) {
-            $planned = $startAt + $index * $staggerMs / 1000;
-            $this->assertLessThan(0.5, $result['started'] - $planned, 'every worker was ready before its start time');
+            $this->assertLessThan($result['start_at'], $result['ready_at'], "worker $index was ready before the start");
+            $this->assertLessThan(0.25, $result['started'] - $result['start_at'], "worker $index started on time");
         }
 
         if ($staggerMs === 0) {
