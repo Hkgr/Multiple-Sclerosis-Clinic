@@ -8,13 +8,14 @@
 | `GET /patients` | `patients.view` | القائمة والبحث |
 | `GET /patients/export` | `patients.view` و`data.export` | القائمة بالفلاتر نفسها ملف CSV (10 طلبات في الدقيقة) |
 | `GET /patients/{id}` | `patients.view` | ملف المريض (يُسجَّل العرض في سجل العمليات) |
+| `GET /patients/{id}/summary` | `patients.view` | الملخص السريري لرأس ملف المريض ونظرته العامة ([أدناه](#الملخص-السريري-get-patientsidsummary)) |
 | `GET /patients/{id}/export` | `patients.view` و`data.export` | بطاقة المريض للطباعة: الملف دون الرقم الوطني الكامل (30 في الدقيقة) |
 | `POST /patients` | `patients.manage` و`clinical.manage` | تسجيل مريض مع تشخيصه. يقبل `Idempotency-Key` |
 | `PUT /patients/{id}` | `patients.manage` | تعديل البيانات الأساسية (1.1) |
 | `PUT /patients/{id}/history` | `clinical.manage` | تاريخ المرض (1.2) |
-| `POST /patients/{id}/diagnoses` | `clinical.manage` | تشخيص جديد، والقديم يبقى بـ `is_current: false` |
+| `POST /patients/{id}/diagnoses` | `clinical.manage` | تشخيص جديد، والقديم يبقى بـ `is_current: false`. يقبل `Idempotency-Key`، والجواب ملف المريض كاملاً |
 | `PUT /patients/{id}/diagnoses/{id}` | `clinical.manage` | تصحيح خطأ إدخال في تشخيص موجود |
-| `GET`, `POST /patients/{id}/diagnostic-tests` | `patients.view`, `clinical.manage` | فحوص التشخيص (1.4) |
+| `GET`, `POST /patients/{id}/diagnostic-tests` | `patients.view`, `clinical.manage` | فحوص التشخيص (1.4). `POST` يقبل `Idempotency-Key` |
 | `PUT /patients/{id}/diagnostic-tests/{id}` | `clinical.manage` | تعديل فحص. الحذف `DELETE` يحتاج `patients.delete` |
 | `DELETE /patients/{id}` | `patients.delete` | حذف قابل للاستعادة |
 | `POST /patients/{id}/restore` | `patients.delete` | استعادة مريض محذوف |
@@ -140,7 +141,7 @@ Idempotency-Key: 2f0c6c0e-8a59-4a55-b0f8-3f6f3c9a1d27
 - المفتاح يخص المستخدم ونوع الطلب (والمريض في الطلبات المتداخلة)، ويُحفظ مع السجل في المعاملة نفسها. وطلبان متزامنان بالمفتاح نفسه ينتجان سجلاً واحداً.
 - بصمة الطلب SHA-256 لحقوله (ولمحتوى الملف في المرفقات). المفاتيح تُحذف بعد 7 أيام (`model:prune` يومياً، ويحتاج cron لـ `schedule:run`).
 - المفتاح اختياري: بدونه يعمل الطلب كما كان.
-- يقبله: `POST /patients`، و`POST /patients/{id}/assessments`، و`POST /patients/{id}/attachments`.
+- يقبله: `POST /patients`، و`POST /patients/{id}/assessments`، و`POST /patients/{id}/attachments`، و`POST /patients/{id}/diagnoses`، و`POST /patients/{id}/diagnostic-tests`.
 - وجود مريض بالرقم الوطني نفسه **ليس** دليلاً على نجاح المحاولة الحالية، لذلك لا تبحث الواجهة بالرقم الوطني لتتحقق.
 - الـ 409 جواب نهائي: المريض المحذوف يُستعاد بـ `POST /patients/{id}/restore` لمن يملك `patients.delete`، ورقمه الوطني يبقى محجوزاً له. التقييم أو المرفق المحذوف يُعاد إنشاؤه، إن لزم، بمحاولة جديدة ومفتاح جديد.
 
@@ -183,13 +184,47 @@ Idempotency-Key: 2f0c6c0e-8a59-4a55-b0f8-3f6f3c9a1d27
 - الفحص السلبي أو الذي لم يُجرَ يمكن إعادته.
 - الشرط يُفحص تحت قفل على صف المريض، فطلبان متزامنان لا ينتجان إيجابيين.
 
+## الملخص السريري: `GET /patients/{id}/summary`
+
+ما يعرضه رأس ملف المريض ونظرته العامة، بطلب واحد وعدد استعلامات ثابت (9) مهما كثرت السجلات. يحتاج `patients.view`، ومريض محذوف أو غير موجود يرجع 404، ولا يحمل الرقم الوطني. لا يُسجَّل في سجل العمليات وحده: عرض الملف (`GET /patients/{id}`) هو المسجَّل.
+
+```json
+{
+  "data": {
+    "today": "2026-12-28",
+    "follow_up_status": "active",
+    "follow_up_status_date": null,
+    "diagnosis": { "id": 31, "diagnosis": "ms", "diagnosis_other": null, "phenotype": "rrms", "disease_activity": "active", "diagnosis_date": "2021-05-01", "diagnosis_date_precision": "month" },
+    "edss": {
+      "current": { "assessment_id": 3, "date": "2026-11-02", "context": "visit", "edss": 3.5 },
+      "previous": { "assessment_id": 2, "date": "2026-05-14", "context": "other", "edss": 3 },
+      "change": 0.5,
+      "history": [{ "assessment_id": 1, "date": "2025-03-01", "context": "baseline", "edss": 2.5 }]
+    },
+    "relapses": { "recorded_total": 2, "recorded_last_12m": 1, "last_onset_date": "2026-08-20", "before_registration": 3, "in_12m_before_registration": 1 },
+    "treatment": { "current": [{ "id": 4, "medication": "Ocrelizumab", "dose_regimen": "600 mg", "start_date": "2025-04-01" }], "last_infusion_date": "2026-10-15" },
+    "mri": { "last_scan_date": "2026-09-01", "radiological_activity": "active" },
+    "labs": [{ "code": "WBC", "unit": "×10³/µL", "date": "2026-10-10", "value": 5.4, "qualitative_result": null }],
+    "last_visit": { "id": 12, "date": "2026-11-02", "disease_status": "stable", "treatment_decision": "continue", "treatment_decision_other": null, "clinical_notes": null, "requested_tests": [{ "code": "mri", "details": null }], "requested_referrals": [] },
+    "next_follow_up": { "date": "2027-01-15", "time": "10:30" },
+    "last_education_date": null
+  }
+}
+```
+
+- **EDSS:** من `v_edss_history` بكل المصادر بترتيب زمني (التاريخ ثم المعرّف). التقييم بلا EDSS لا يدخل، والصفر قيمة. `change` = الحالي − السابق مقرّباً لمنزلة واحدة، أو `null` إن لم توجد قيمتان. لا يصف الخادم الفرق بتحسن أو تدهور.
+- **الانتكاسات:** `recorded_*` من سجلات الانتكاسات في النظام، والانتكاسة الكاذبة (`pseudo_relapse = yes`) لا تُحتسب. «آخر 12 شهراً» بتاريخ العيادة (`alerts.timezone`، دمشق). `before_registration` و`in_12m_before_registration` من تاريخ المرض عند التسجيل، منفصلان عنها. الصفر يعني «لا انتكاسات مسجّلة في النظام»، لا «بلا انتكاسات».
+- **التحاليل:** آخر قيمة لكل من WBC وHB وPLT وALC بوحدتها من `lab_tests`. تحليل بلا نتيجة يرجع بـ `value` و`date` = `null`. لا حدود ولا تفسير.
+- **المتابعة:** `next_follow_up` أقرب موعد مجدول من تاريخ العيادة فصاعداً.
+- التواريخ كما حُفظت، ودقة تاريخ التشخيص في `diagnosis_date_precision`.
+
 ## التعديل (`PUT`)
 
 **أرسل كل حقول القسم**، و`null` للفارغ. الحقل الناقص يرجع خطأ 422 حتى لا تضيع بيانات بالخطأ.
 
 - `allergies` و`medications`: أعد إرسال `id` للسطر الموجود. السطر بلا `id` يُضاف، والسطر الغائب عن القائمة يُحذف.
 - `comorbidities` و`symptoms` و`findings`: تُستبدل القائمة كلها.
-- الاستثناء: `POST /patients/{id}/diagnoses` يقبل الحقول الناقصة لأنه سجل جديد.
+- الاستثناء: `POST /patients/{id}/diagnoses` يقبل الحقول الناقصة لأنه سجل جديد. يقفل صف المريض أثناء الإنشاء، فتشخيصان جديدان متزامنان يبقيان معاً في السجل وواحد منهما فقط حالي (`RealConcurrencyTest`).
 
 ## قواعد
 

@@ -34,6 +34,8 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         // قبل /{patient} حتى لا تُقرأ export كمعرّف مريض
         Route::get('/export', 'export')->middleware([$can(Permission::ViewPatients), $can(Permission::ExportData), 'throttle:10,1']);
         Route::get('/{patient}', 'show')->middleware($can(Permission::ViewPatients));
+        // الملخص السريري لتبويب «نظرة عامة» (القسم 0 في السجل)، دون الرقم الوطني
+        Route::get('/{patient}/summary', 'summary')->middleware($can(Permission::ViewPatients));
         Route::get('/{patient}/export', 'card')->middleware([$can(Permission::ViewPatients), $can(Permission::ExportData), 'throttle:30,1']);
         // التسجيل يتضمن التشخيص، لذلك يحتاج الصلاحيتين
         Route::post('/', 'store')->middleware([$can(Permission::ManagePatients), $can(Permission::ManageClinical), 'idempotent:patients']);
@@ -43,7 +45,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
 
         Route::middleware($can(Permission::ManageClinical))->group(function () {
             Route::put('/{patient}/history', 'updateHistory');
-            Route::post('/{patient}/diagnoses', 'storeDiagnosis');
+            Route::post('/{patient}/diagnoses', 'storeDiagnosis')->middleware('idempotent:diagnoses');
             Route::put('/{patient}/diagnoses/{diagnosis}', 'updateDiagnosis');
         });
     });
@@ -60,7 +62,10 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         ];
 
         // الإنشاء الذي قد يُعاد بعد انقطاع الاتصال يقبل Idempotency-Key
-        $idempotent = ['assessments' => 'idempotent:assessments', 'labs' => 'idempotent:labs', 'pregnancies' => 'idempotent:pregnancies'];
+        $idempotent = [
+            'assessments' => 'idempotent:assessments', 'labs' => 'idempotent:labs', 'pregnancies' => 'idempotent:pregnancies',
+            'diagnostic-tests' => 'idempotent:diagnostic-tests',
+        ];
 
         foreach ($sections as $name => [$controller, $manage]) {
             Route::apiResource($name, $controller)->only(['index', 'show'])->middleware($can(Permission::ViewPatients));

@@ -297,8 +297,8 @@ const NUMERIC_LABELS: Record<string, { label: string; unit?: string }> = {
   rnfl_left_um: { label: 'RNFL يسار', unit: 'µm' },
 }
 
-/** فحص واحد من 1.4. «لم يُجرَ» يخفي التاريخ والطريقة والقيم، وتبقى الملاحظات */
-function DiagnosticTestCard({ lookups, rule }: SectionProps & { rule: DiagnosticTestRule }) {
+/** فحص واحد من 1.4. «لم يُجرَ» يخفي التاريخ والطريقة والقيم، وتبقى الملاحظات. في التسجيل وفي تبويب الفحوص */
+export function DiagnosticTestCard({ lookups, rule }: SectionProps & { rule: DiagnosticTestRule }) {
   const result = useWatch<PatientFormValues, `tests.${string}.result`>({ name: `tests.${rule.code}.result` })
   const name = lookupOptions(lookups, 'diagnostic_test').find((option) => option.code === rule.code)?.label_ar ?? rule.code
   const results = options(lookups, 'diagnostic_test_result').filter((option) => rule.results.includes(option.value))

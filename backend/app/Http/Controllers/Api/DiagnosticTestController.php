@@ -7,6 +7,7 @@ use App\Http\Requests\DiagnosticTestRequest;
 use App\Http\Resources\DiagnosticTestResource;
 use App\Models\DiagnosticTest;
 use App\Models\Patient;
+use App\Support\Idempotency;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
@@ -25,15 +26,14 @@ class DiagnosticTestController extends Controller
         return new DiagnosticTestResource($diagnosticTest);
     }
 
+    /** إعادة الطلب نفسه (Idempotency-Key نفسه) بعد انقطاع الاتصال تعيد الفحص نفسه ولا تكرره */
     public function store(DiagnosticTestRequest $request, Patient $patient): JsonResponse
     {
-        $test = DB::transaction(function () use ($request, $patient) {
+        return Idempotency::create($request, 'diagnostic-tests', function () use ($request, $patient) {
             $this->lockAndCheck($patient, $request->validated());
 
             return $patient->diagnosticTests()->create($request->validated());
         });
-
-        return (new DiagnosticTestResource($test->fresh()))->response()->setStatusCode(201);
     }
 
     public function update(DiagnosticTestRequest $request, Patient $patient, DiagnosticTest $diagnosticTest): DiagnosticTestResource

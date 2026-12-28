@@ -707,8 +707,10 @@ test('07 research consent: explicit only, date and signed copy with «yes», upl
     assert.equal(requestsOf(calls, 'downloadAttachment')[0].url.pathname, '/api/patients/501/attachments/31/file')
     assert.equal(await page.locator('a[href*="/attachments/"]').count(), 0)
 
+    // الحذف بعد تأكيد صريح
     await panel.getByRole('button', { name: 'حذف المرفق موافقة موقعة.pdf' }).click()
-    await page.waitForFunction(() => true)
+    await page.getByRole('dialog', { name: 'حذف المرفق' }).getByRole('button', { name: 'حذف المرفق' }).click()
+    await page.getByText('حُذف المرفق.').waitFor()
     assert.equal(requestsOf(calls, 'deleteAttachment')[0].url.pathname, '/api/patients/501/attachments/31')
     assert.equal(calls.createPatient, 1)
     assert.deepEqual(errors, [])

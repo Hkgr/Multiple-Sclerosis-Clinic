@@ -18,7 +18,7 @@ class AssessmentController extends Controller
     /** كل تقييمات المريض من كل المصادر، الأحدث أولاً: لمخطط EDSS. */
     public function index(Patient $patient): AnonymousResourceCollection
     {
-        return AssessmentResource::collection($patient->assessments()->latest('assessment_date')->latest('id')->get());
+        return AssessmentResource::collection($patient->assessments()->with('assessor:id,name')->latest('assessment_date')->latest('id')->get());
     }
 
     public function show(Patient $patient, NeuroAssessment $assessment): AssessmentResource
@@ -50,6 +50,6 @@ class AssessmentController extends Controller
 
     private function ensureStandalone(NeuroAssessment $assessment): void
     {
-        abort_if($assessment->visit_id || $assessment->infusion_id || $assessment->relapse_id, 409, __('visits.assessment_belongs_to_visit'));
+        abort_if($assessment->isLinked(), 409, __('visits.assessment_belongs_to_visit'));
     }
 }

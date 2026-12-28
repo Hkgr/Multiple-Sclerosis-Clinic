@@ -11,7 +11,8 @@ const diagnosticTestRuleSchema = z.object({
   fields: z.array(z.string()),
   no_repeat_when: z.array(z.string()),
 })
-const attachmentLimitsSchema = z.object({ max_kb: z.number(), types: z.array(z.string()) })
+/** manage: صلاحية رفع كل نوع مرفق وحذفه، من الخادم (Attachment::MANAGE) */
+const attachmentLimitsSchema = z.object({ max_kb: z.number(), types: z.array(z.string()), manage: z.record(z.string(), z.string()).default({}) })
 
 export const lookupsSchema = z.object({
   data: z.object({
@@ -20,7 +21,7 @@ export const lookupsSchema = z.object({
     hospitals: z.array(hospitalSchema).default([]),
     doctors: z.array(doctorSchema).default([]),
     diagnostic_tests: z.array(diagnosticTestRuleSchema).default([]),
-    attachments: attachmentLimitsSchema.default({ max_kb: 0, types: [] }),
+    attachments: attachmentLimitsSchema.default({ max_kb: 0, types: [], manage: {} }),
   }),
 })
 

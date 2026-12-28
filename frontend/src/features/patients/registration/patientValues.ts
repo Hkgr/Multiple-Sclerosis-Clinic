@@ -405,23 +405,7 @@ function validate(values: PatientFormValues, testRules: DiagnosticTestRule[], mo
   for (const rule of testRules) {
     const test = values.tests[rule.code]
     if (!test) continue
-    if (clean(test.notes).length > 500) add(['tests', rule.code, 'notes'], 'الحد الأقصى 500 محرف.')
-    if (testIsNotDone(test)) continue
-    let hasValue = false
-    for (const field of rule.fields) {
-      if (!(field in NUMERIC_TEST_FIELDS)) continue
-      const value = test[field as NumericTestField]
-      if (isBlank(value)) continue
-      hasValue = true
-      const issue = rangeIssue(value, NUMERIC_TEST_FIELDS[field as NumericTestField])
-      if (issue) add(['tests', rule.code, field], issue)
-    }
-    if (!isBlank(test.test_date)) {
-      const issue = pastDateIssue(clean(test.test_date), '1950-01-01')
-      if (issue) add(['tests', rule.code, 'test_date'], issue)
-    }
-    const extra = (rule.fields.includes('method') && test.method !== '') || !isBlank(test.test_date) || !isBlank(test.notes)
-    if (!test.result && !hasValue && extra) add(['tests', rule.code, 'result'], 'أدخل نتيجة الفحص، أو امسح التاريخ والملاحظات.')
+    for (const issue of testIssues(test, rule)) add(['tests', rule.code, issue.field], issue.message)
   }
 
   // 07: الموافقة لا تُفترض، والتاريخ والملف مع «نعم» فقط
@@ -429,6 +413,53 @@ function validate(values: PatientFormValues, testRules: DiagnosticTestRule[], mo
 
   return issues
 }
+
+/**
+ * فحص واحد من 1.4 بقواعد التسجيل نفسها: في نموذج التسجيل، وفي تبويب الفحوص (required = سجل يُحفظ وحده،
+ * فيلزم فيه نتيجة أو قيمة). الخادم يبقى المرجع، ومنه قاعدة عدم إعادة الفحص الإيجابي.
+ */
+export function testIssues(test: DiagnosticTestValues, rule: DiagnosticTestRule, required = false): { field: keyof DiagnosticTestValues; message: string }[] {
+  const issues: { field: keyof DiagnosticTestValues; message: string }[] = []
+  if (clean(test.notes).length > 500) issues.push({ field: 'notes', message: 'الحد الأقصى 500 محرف.' })
+  if (testIsNotDone(test)) return issues
+  let hasValue = false
+  for (const field of rule.fields) {
+    if (!(field in NUMERIC_TEST_FIELDS)) continue
+    const value = test[field as NumericTestField]
+    if (isBlank(value)) continue
+    hasValue = true
+    const issue = rangeIssue(value, NUMERIC_TEST_FIELDS[field as NumericTestField])
+    if (issue) issues.push({ field: field as NumericTestField, message: issue })
+  }
+  if (!isBlank(test.test_date)) {
+    const issue = pastDateIssue(clean(test.test_date), '1950-01-01')
+    if (issue) issues.push({ field: 'test_date', message: issue })
+  }
+  const extra = (rule.fields.includes('method') && test.method !== '') || !isBlank(test.test_date) || !isBlank(test.notes)
+  if (!test.result && !hasValue && (extra || required)) {
+    issues.push({ field: 'result', message: required ? 'أدخل نتيجة الفحص أو قيمته.' : 'أدخل نتيجة الفحص، أو امسح التاريخ والملاحظات.' })
+  }
+  return issues
+}
+
+/** التشخيص وأساسه وحدهما (القسمان 05 و06 دون الفحوص): لتصحيح التشخيص الحالي أو تسجيل تشخيص جديد */
+export function diagnosisFormSchema() {
+  return z.custom<PatientFormValues>().superRefine((values, context) => {
+    for (const issue of validate(values, [], 'edit', true)) {
+      const root = String(issue.path[0])
+      const section = sectionOf(issue.path.join('.'))
+      if (root === 'diagnosis' || root === 'diagnosis_other' || section === 'diagnosis' || section === 'basis') {
+        context.addIssue({ code: 'custom', path: issue.path, message: issue.message })
+      }
+    }
+  })
+}
+
+/** حقول القسمين 05 و06 في النموذج، لتفريغها عند تسجيل تشخيص جديد */
+export const DIAGNOSIS_FORM_FIELDS = [
+  'diagnosis', 'diagnosis_other', ...SECTION_FIELDS.diagnosis,
+  ...SECTION_FIELDS.basis.filter((field) => field !== 'tests' && field !== 'findings_error'),
+] as (keyof PatientFormValues)[]
 
 /** schema لـ zodResolver: القيم تمر كما هي، والأخطاء بمساراتها في النموذج */
 export function patientFormSchema(testRules: DiagnosticTestRule[], mode: FormMode = 'create', withDiagnosis = mode === 'create') {
@@ -677,20 +708,46 @@ export function findingRows(values: PatientFormValues): JsonBody[] {
 export function diagnosticTestRows(values: PatientFormValues, testRules: DiagnosticTestRule[]): JsonBody[] {
   return testRules.flatMap((rule) => {
     const test = values.tests[rule.code]
-    if (!test) return []
-    const row: JsonBody = {}
-    put(row, 'result', test.result)
-    if (!testIsNotDone(test)) {
-      if (rule.fields.includes('method')) put(row, 'method', test.method)
-      put(row, 'test_date', test.test_date)
-      for (const field of rule.fields) {
-        if (field in NUMERIC_TEST_FIELDS) putNumber(row, field, test[field as NumericTestField])
-      }
-    }
-    put(row, 'notes', test.notes)
-    return Object.keys(row).length > 0 ? [{ test_type: rule.code, ...row }] : []
+    const row = test ? testRow(test, rule) : null
+    return row ? [row] : []
   })
 }
+
+/** فحص واحد للإنشاء: ما أُدخل فقط بحقوله المسموحة، أو null إن لم يُدخل شيء */
+export function testRow(test: DiagnosticTestValues, rule: DiagnosticTestRule): JsonBody | null {
+  const row: JsonBody = {}
+  put(row, 'result', test.result)
+  if (!testIsNotDone(test)) {
+    if (rule.fields.includes('method')) put(row, 'method', test.method)
+    put(row, 'test_date', test.test_date)
+    for (const field of rule.fields) {
+      if (field in NUMERIC_TEST_FIELDS) putNumber(row, field, test[field as NumericTestField])
+    }
+  }
+  put(row, 'notes', test.notes)
+  return Object.keys(row).length > 0 ? { test_type: rule.code, ...row } : null
+}
+
+/**
+ * تصحيح فحص محفوظ (PUT): كل الحقول، وnull للفارغ (يمسح المحفوظ). «لم يُجرَ» يمسح التاريخ والطريقة والقيم،
+ * والحقول التي لا تخص الفحص تُرسل null. إعادة الطلب نفسه لا تغيّر شيئاً.
+ */
+export function testUpdateBody(test: DiagnosticTestValues, rule: DiagnosticTestRule): UpdateBody {
+  const done = !testIsNotDone(test)
+  const field = (name: keyof DiagnosticTestValues) => (done && rule.fields.includes(name) ? nullableNumber(test[name]) : null)
+  return {
+    test_type: rule.code,
+    result: nullableText(test.result),
+    method: done && rule.fields.includes('method') ? nullableText(test.method) : null,
+    test_date: done ? nullableText(test.test_date) : null,
+    kflc_index: field('kflc_index'),
+    rnfl_right_um: field('rnfl_right_um'),
+    rnfl_left_um: field('rnfl_left_um'),
+    notes: nullableText(test.notes),
+  }
+}
+
+export const emptyTestValues = (): DiagnosticTestValues => emptyTest()
 
 /** عدد مناطق DIS المحددة من خمس: قيمة مشتقة للعرض فقط، لا تستنتج استيفاء DIS */
 export const DIS_REGIONS_TOTAL = 5

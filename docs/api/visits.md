@@ -9,8 +9,8 @@
 | `POST /patients/{id}/visits` | `clinical.manage` | زيارة جديدة |
 | `PUT /patients/{id}/visits/{id}` | `clinical.manage` | تعديل |
 | `DELETE /patients/{id}/visits/{id}` | `patients.delete` | حذف |
-| `GET /patients/{id}/assessments` | `patients.view` | كل التقييمات من كل المصادر: لمخطط EDSS |
-| `POST`, `PUT`, `DELETE /patients/{id}/assessments` | مثل الزيارات | تقييم مستقل: `context` = `baseline` أو `other`. يحتاج نتيجة واحدة على الأقل (التاريخ والفاحص والملاحظات وحدها لا تكفي). `POST` يقبل `Idempotency-Key` ([patients.md](patients.md#idempotency-key-إعادة-الطلب-بعد-انقطاع-الاتصال)) |
+| `GET /patients/{id}/assessments` | `patients.view` | كل التقييمات من كل المصادر: لمخطط EDSS. كل تقييم يحمل `assessor` (`{id, name}` أو `null`) و`source_locked` (`true` للمرتبط بزيارة أو تسريبة أو انتكاسة) |
+| `POST`, `PUT`, `DELETE /patients/{id}/assessments` | مثل الزيارات | تقييم مستقل. `PUT` يحتاج كل الحقول (`null` للفارغ)، والتقييم المرتبط يرجع 409 على `PUT` و`DELETE`: `context` = `baseline` أو `other`. يحتاج نتيجة واحدة على الأقل (التاريخ والفاحص والملاحظات وحدها لا تكفي). `POST` يقبل `Idempotency-Key` ([patients.md](patients.md#idempotency-key-إعادة-الطلب-بعد-انقطاع-الاتصال)) |
 | `GET /appointments` | `patients.view` | مواعيد اليوم، أو فترة، أو مريض |
 | `POST /appointments` | `care.manage` | حجز موعد |
 | `PUT /appointments/{id}` | `care.manage` | تعديل أو نقل |

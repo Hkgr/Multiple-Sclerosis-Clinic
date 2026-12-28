@@ -2624,7 +2624,13 @@
                 "application\/pdf",
                 "image\/jpeg",
                 "image\/png"
-            ]
+            ],
+            "manage": {
+                "research_consent": "patients.manage",
+                "other": "patients.manage",
+                "mri": "clinical.manage",
+                "lab": "care.manage"
+            }
         }
     }
 }

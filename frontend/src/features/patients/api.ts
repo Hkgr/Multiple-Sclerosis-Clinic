@@ -45,7 +45,7 @@ export function newAttemptKey(): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
-async function createParsed<S extends z.ZodType>(
+export async function createParsed<S extends z.ZodType>(
   url: string,
   body: JsonBody | FormData,
   schema: S,

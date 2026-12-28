@@ -4,10 +4,13 @@ namespace App\Support;
 
 use App\Http\Resources\AssessmentResource;
 use App\Http\Resources\AttachmentResource;
+use App\Http\Resources\DiagnosticTestResource;
 use App\Http\Resources\LabPanelResource;
 use App\Http\Resources\PatientResource;
 use App\Http\Resources\PregnancyResource;
 use App\Models\Attachment;
+use App\Models\Diagnosis;
+use App\Models\DiagnosticTest;
 use App\Models\IdempotencyKey;
 use App\Models\LabPanel;
 use App\Models\NeuroAssessment;
@@ -15,6 +18,7 @@ use App\Models\Patient;
 use App\Models\Pregnancy;
 use Closure;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -23,7 +27,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
- * طلبات الإنشاء التي قد تُعاد بعد انقطاع الاتصال: المريض والتقييم الأساسي والمرفق والتحاليل والحمل.
+ * طلبات الإنشاء التي قد تُعاد بعد انقطاع الاتصال: المريض والتقييم الأساسي والمرفق والتحاليل والحمل والتشخيص الجديد والفحص التشخيصي.
  *
  * المتصفح يرسل Idempotency-Key ثابتاً للمحاولة نفسها. إن وصل الطلب الأول وحُفظ، فإعادته
  * بالمفتاح نفسه تعيد السجل نفسه (Idempotent-Replayed: true) ولا تُنشئ نسخة ثانية.
@@ -42,7 +46,12 @@ class Idempotency
         'attachments' => [Attachment::class, AttachmentResource::class],
         'labs' => [LabPanel::class, LabPanelResource::class],
         'pregnancies' => [Pregnancy::class, PregnancyResource::class],
+        'diagnoses' => [Diagnosis::class, PatientResource::class],
+        'diagnostic-tests' => [DiagnosticTest::class, DiagnosticTestResource::class],
     ];
+
+    /** أنواع يُعاد فيها السجل المالك لا السجل المُنشأ: التشخيص الجديد يُعيد ملف المريض كاملاً */
+    private const PRESENT = ['diagnoses' => 'patient'];
 
     private const ATTRIBUTE = 'idempotency';
 
@@ -162,11 +171,16 @@ class Idempotency
     private static function respond(string $type, int $id, bool $replayed = false): JsonResponse
     {
         [$model, $resource] = self::TYPES[$type];
-        $record = $model::withTrashed()->find($id);
+        $softDeletes = in_array(SoftDeletes::class, class_uses_recursive($model), true);
+        $record = ($softDeletes ? $model::withTrashed() : $model::query())->find($id);
 
-        if ($record === null || $record->trashed()) {
+        if ($record === null || ($softDeletes && $record->trashed())) {
             return response()->json(['message' => __('validation.idempotency_deleted'), 'reason' => 'deleted'], 409)
                 ->header(self::REPLAYED_HEADER, 'true');
+        }
+
+        if (isset(self::PRESENT[$type])) {
+            $record = $record->{self::PRESENT[$type]};
         }
 
         $response = (new $resource($record))->response()->setStatusCode(201);

@@ -27,7 +27,7 @@ class AttachmentController extends Controller
         $filters = $request->validate(['category' => ['nullable', FormRules::lookup('attachment_category')]]);
 
         return AttachmentResource::collection(
-            $patient->attachments()
+            $patient->attachments()->with('creator:id,name')
                 ->when($filters['category'] ?? null, fn ($query, $category) => $query->where('category', $category))
                 ->latest('id')->get()
         );

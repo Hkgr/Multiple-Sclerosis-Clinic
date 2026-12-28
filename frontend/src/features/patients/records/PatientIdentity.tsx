@@ -1,57 +1,11 @@
 import { useState, type ReactNode } from 'react'
-import { ArrowRight, Eye, EyeOff, Pencil, Printer, SearchX, UserRound } from 'lucide-react'
-import { Link, useParams } from 'react-router-dom'
-import { Card, InlineError, Skeleton } from '../../../components/ui/PageState'
-import { toApiError } from '../../../lib/apiError'
+import { Eye, EyeOff, SearchX, UserRound } from 'lucide-react'
+import { Card } from '../../../components/ui/PageState'
 import { ageFrom, formatCount } from '../../../lib/format'
-import { usePageTitle } from '../../../lib/usePageTitle'
-import { usePermissions } from '../../auth/hooks'
 import { useLookupLabel } from '../../lookups/hooks'
-import type { PatientRecord } from './api'
-import { backLink, currentDiagnosis, diagnosisText, FOLLOW_UP_TONE, parseId, type SheetPatient } from './display'
-import { usePatient } from './hooks'
-import { PatientSheet } from './PatientSheet'
+import { currentDiagnosis, diagnosisText, FOLLOW_UP_TONE, type SheetPatient } from './display'
 
-const action =
-  'inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-navy-800/15 bg-white px-3.5 text-sm font-medium text-navy-800 transition-colors hover:border-navy-800/30 hover:bg-mist-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500'
-
-export default function PatientProfilePage() {
-  // العنوان عام: اسم المريض لا يدخل سجل المتصفح ولا عناوين التبويبات
-  usePageTitle('ملف المريض')
-  const id = parseId(useParams().patientId)
-  const patient = usePatient(id)
-
-  if (id === null) return <NotFound />
-
-  return (
-    <div className="mx-auto max-w-6xl">
-      <Link to="/patients" className={backLink}>
-        <ArrowRight className="size-4" aria-hidden="true" />
-        العودة إلى المرضى
-      </Link>
-
-      {patient.isPending ? (
-        <div role="status" aria-label="جارٍ تحميل ملف المريض" className="mt-3 space-y-4">
-          <Skeleton className="h-28 w-full rounded-2xl" />
-          <div className="grid gap-4 lg:grid-cols-2">
-            <Skeleton className="h-64 w-full rounded-2xl" />
-            <Skeleton className="h-64 w-full rounded-2xl" />
-          </div>
-        </div>
-      ) : patient.isError ? (
-        toApiError(patient.error).status === 404 ? (
-          <NotFound />
-        ) : (
-          <Card className="mt-3">
-            <InlineError message={`تعذّر تحميل ملف المريض. ${patient.error.message}`} onRetry={() => void patient.refetch()} />
-          </Card>
-        )
-      ) : (
-        <Profile patient={patient.data} />
-      )}
-    </div>
-  )
-}
+/* هوية المريض: مشتركة بين ملف المريض وصفحة التعديل وبطاقة الطباعة */
 
 export function NotFound() {
   return (
@@ -60,36 +14,6 @@ export function NotFound() {
       <h1 className="font-display text-lg font-semibold">لم يُعثر على هذا المريض</h1>
       <p className="max-w-sm text-sm leading-relaxed text-navy-800/65">ربما حُذف سجله، أو أن الرابط غير صحيح. ابحث عنه في قائمة المرضى.</p>
     </Card>
-  )
-}
-
-function Profile({ patient }: { patient: PatientRecord }) {
-  const { can } = usePermissions()
-  const canEdit = can('patients.manage')
-  const canExport = can('data.export')
-
-  return (
-    <>
-      <PatientHeader patient={patient}>
-        {(canEdit || canExport) && (
-          <div className="flex flex-wrap gap-2">
-            {canEdit && (
-              <Link to={`/patients/${patient.id}/edit`} className={action}>
-                <Pencil className="size-4" aria-hidden="true" />
-                تعديل البيانات
-              </Link>
-            )}
-            {canExport && (
-              <Link to={`/patients/${patient.id}/print`} className={action}>
-                <Printer className="size-4" aria-hidden="true" />
-                تصدير البطاقة
-              </Link>
-            )}
-          </div>
-        )}
-      </PatientHeader>
-      <PatientSheet patient={patient} nationalId={<NationalId value={patient.national_id} />} />
-    </>
   )
 }
 
@@ -128,7 +52,7 @@ export function PatientHeader({ patient, children }: { patient: SheetPatient; ch
 }
 
 /** الرقم الوطني مخفي افتراضياً (عدا آخر 3 للرقم الطويل)، ويظهر كاملاً عند الطلب فقط */
-function NationalId({ value }: { value: string }) {
+export function NationalId({ value }: { value: string }) {
   const [shown, setShown] = useState(false)
   const masked = value.length >= 7 ? `${'•'.repeat(value.length - 3)}${value.slice(-3)}` : '•'.repeat(value.length)
   return (

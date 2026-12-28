@@ -501,11 +501,13 @@ test('edit clinical: complete sections 04 and 05 after registration, only the ch
       ],
     })
 
-    // الملف المحدَّث يعرض تاريخ المرض والنمط الجديد
+    // الملف المحدَّث يعرض النمط الجديد في الرأس، وتاريخ المرض والتشخيص في تبويبهما
+    await page.getByRole('navigation', { name: 'أقسام ملف المريض' }).getByRole('link', { name: 'التاريخ المرضي والتشخيص' }).click()
+    await page.waitForURL(`${base}/patients/142/clinical-history`)
     await page.getByRole('region', { name: 'تاريخ المرض' }).getByText('أيلول 2019').waitFor()
     assert.match(await page.getByRole('region', { name: 'تاريخ المرض' }).innerText(), /بصري[\s\S]*3[\s\S]*1/)
     assert.match(await page.getByRole('region', { name: 'مريضة اختبار اصطناعية' }).innerText(), /SPMS/)
-    assert.match(await page.getByRole('region', { name: 'التشخيص الحالي' }).innerText(), /14 أيار 2021/)
+    assert.match(await page.getByRole('region', { name: 'التشخيص الحالي وأساسه' }).innerText(), /14 أيار 2021/)
     assert.deepEqual(errors, [])
   } finally {
     await context.close()

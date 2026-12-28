@@ -196,6 +196,21 @@ class RealConcurrencyTest extends TestCase
         $this->assertSame($stored, $onDisk, 'every record has its file and no file lacks a record');
     }
 
+    public function test_concurrent_new_diagnoses_keep_every_one_in_history_and_exactly_one_current(): void
+    {
+        $patient = $this->registerPatient(['diagnosis' => ['diagnosis' => 'cis']]);
+        $results = $this->race(fn (int $worker) => [
+            'uri' => "/api/patients/$patient/diagnoses",
+            'body' => ['diagnosis' => 'ms', 'phenotype' => 'rrms', 'notes' => "تشخيص متزامن $worker"],
+            'key' => (string) Str::uuid(),
+        ]);
+
+        $this->assertSame([201 => self::WORKERS], $this->statusCounts($results), 'each legitimate new diagnosis is recorded');
+        $this->assertSame(self::WORKERS + 1, DB::table('diagnoses')->where('patient_id', $patient)->count(), 'no diagnosis is overwritten');
+        $this->assertSame(1, DB::table('diagnoses')->where('patient_id', $patient)->where('is_current', true)->count());
+        $this->assertSame('cis', DB::table('diagnoses')->where('patient_id', $patient)->orderBy('id')->value('diagnosis'), 'the first diagnosis stays in the history');
+    }
+
     /* ───────────── أدوات ───────────── */
 
     /**

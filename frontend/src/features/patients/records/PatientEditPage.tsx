@@ -33,7 +33,7 @@ import { recordKeys, saveDiagnosis, updateHistory, updatePatient, type PatientRe
 import { backLink, currentDiagnosis, parseId } from './display'
 import { formFromRecord } from './editValues'
 import { usePatient } from './hooks'
-import { NotFound } from './PatientProfilePage'
+import { NotFound } from './PatientIdentity'
 
 /** أجزاء الحفظ: لكل منها طلبه على الخادم وصلاحيته */
 type Block = 'basic' | 'history' | 'diagnosis'

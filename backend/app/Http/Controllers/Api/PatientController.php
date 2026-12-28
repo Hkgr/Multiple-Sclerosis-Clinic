@@ -15,6 +15,7 @@ use App\Models\Diagnosis;
 use App\Models\DiseaseHistory;
 use App\Models\Patient;
 use App\Services\AlertService;
+use App\Services\PatientSummary;
 use App\Support\ArabicText;
 use App\Support\Clinic;
 use App\Support\Digits;
@@ -119,6 +120,15 @@ class PatientController extends Controller
         return new PatientResource($patient);
     }
 
+    /**
+     * الملخص السريري (القسم 0). لا يُسجَّل كعرض مستقل، كبقية أقسام الملف (التقييمات والفحوص والمرفقات):
+     * فتح الملف نفسه (show) هو ما يُسجَّل.
+     */
+    public function summary(Patient $patient, PatientSummary $summary): JsonResponse
+    {
+        return response()->json(['data' => $summary->for($patient)]);
+    }
+
     /** بطاقة المريض للطباعة أو الحفظ PDF: الملف نفسه، والرقم الوطني مخفي (آخر 3 فقط)، ويُسجَّل كطباعة */
     public function card(Request $request, Patient $patient): JsonResponse
     {
@@ -187,16 +197,20 @@ class PatientController extends Controller
         return new PatientResource($patient->fresh());
     }
 
-    /** تشخيص جديد: يبقى القديم في السجل ويصبح غير حالي. */
+    /**
+     * تشخيص جديد: يبقى القديم في السجل ويصبح غير حالي.
+     * إعادة الطلب نفسه (Idempotency-Key نفسه) بعد انقطاع الاتصال تعيد الملف ولا تسجّل التشخيص مرتين.
+     */
     public function storeDiagnosis(DiagnosisRequest $request, Patient $patient): JsonResponse
     {
-        DB::transaction(function () use ($request, $patient) {
+        return Idempotency::create($request, 'diagnoses', function () use ($request, $patient) {
             Patient::lockForUpdate()->findOrFail($patient->id); // طلبان معاً لا ينتجان تشخيصين حاليين
             $patient->currentDiagnosis()->first()?->update(['is_current' => false]);
-            $this->saveDiagnosis(new Diagnosis(['patient_id' => $patient->id, 'is_current' => true]), $request->validated());
-        });
+            $diagnosis = new Diagnosis(['patient_id' => $patient->id, 'is_current' => true]);
+            $this->saveDiagnosis($diagnosis, $request->validated());
 
-        return (new PatientResource($patient->fresh()))->response()->setStatusCode(201);
+            return $diagnosis;
+        });
     }
 
     /** تصحيح خطأ إدخال في تشخيص موجود. تغيّر التشخيص نفسه يكون بـ storeDiagnosis. */

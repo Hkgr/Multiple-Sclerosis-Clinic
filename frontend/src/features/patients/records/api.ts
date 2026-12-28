@@ -149,7 +149,7 @@ const historySchema = z.object({
   symptoms: z.array(z.object({ neuro_system: z.string(), details: text })).default([]),
 })
 
-const patientSchema = z.object({
+export const patientSchema = z.object({
   id: z.number(),
   code: z.string(),
   national_id: z.string(),

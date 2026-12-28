@@ -35,6 +35,8 @@ class LookupController extends Controller
             'attachments' => [
                 'max_kb' => Attachment::maxKilobytes(),
                 'types' => array_keys(Attachment::TYPES),
+                // صلاحية رفع كل نوع وحذفه، من مصدرها في الخادم (Attachment::MANAGE)
+                'manage' => array_map(fn ($permission) => $permission->value, Attachment::MANAGE),
             ],
             'doctors' => User::where('is_active', true)->whereRelation('role', 'code', 'doctor')->orderBy('name')->get(['id', 'name']),
         ]]);

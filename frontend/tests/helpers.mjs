@@ -157,6 +157,7 @@ const ROUTES = {
   'GET /api/lookups': 'lookups',
   'GET /api/appointments': 'appointments',
   'GET /api/alerts/summary': 'alertsSummary',
+  'GET /api/alerts': 'alerts',
   'GET /api/patients': 'patients',
   'POST /api/patients': 'createPatient',
   // مسار ثابت: لا يُقرأ كمعرّف مريض
@@ -164,11 +165,18 @@ const ROUTES = {
   'GET /api/patients/:id': 'patient',
   'PUT /api/patients/:id': 'updatePatient',
   'GET /api/patients/:id/export': 'patientCard',
+  'GET /api/patients/:id/summary': 'summary',
   'PUT /api/patients/:id/history': 'updateHistory',
   'POST /api/patients/:id/diagnoses': 'createDiagnosis',
   'PUT /api/patients/:id/diagnoses/:diagnosis': 'updateDiagnosis',
   'GET /api/patients/:id/assessments': 'assessments',
   'POST /api/patients/:id/assessments': 'createAssessment',
+  'PUT /api/patients/:id/assessments/:assessment': 'updateAssessment',
+  'DELETE /api/patients/:id/assessments/:assessment': 'deleteAssessment',
+  'GET /api/patients/:id/diagnostic-tests': 'diagnosticTests',
+  'POST /api/patients/:id/diagnostic-tests': 'createDiagnosticTest',
+  'PUT /api/patients/:id/diagnostic-tests/:test': 'updateDiagnosticTest',
+  'DELETE /api/patients/:id/diagnostic-tests/:test': 'deleteDiagnosticTest',
   'GET /api/patients/:id/attachments': 'attachments',
   'POST /api/patients/:id/attachments': 'uploadAttachment',
   'GET /api/patients/:id/attachments/:file/file': 'downloadAttachment',
@@ -181,6 +189,8 @@ function routeName(method, pathname) {
     .replace(/^\/api\/patients\/\d+\//, '/api/patients/:id/')
     .replace(/^(\/api\/patients\/:id\/attachments\/)\d+/, '$1:file')
     .replace(/^(\/api\/patients\/:id\/diagnoses\/)\d+$/, '$1:diagnosis')
+    .replace(/^(\/api\/patients\/:id\/assessments\/)\d+$/, '$1:assessment')
+    .replace(/^(\/api\/patients\/:id\/diagnostic-tests\/)\d+$/, '$1:test')
   return ROUTES[`${method} ${path}`]
 }
 
@@ -218,6 +228,8 @@ export async function pageFor({ api = {}, ...options } = {}) {
     lookups: () => ({ status: 200, json: fixtures.lookups }),
     appointments: () => ({ status: 200, json: fixtures.appointments }),
     alertsSummary: () => ({ status: 200, json: fixtures.alertsSummary }),
+    alerts: () => ({ status: 200, json: { data: [], meta: { total: 0 } } }),
+    summary: () => ({ status: 200, json: { data: summaryOf() } }),
     patients: () => ({ status: 200, json: fixtures.patients }),
     patient: () => ({ status: 200, json: { data: fixtures.patient } }),
     updatePatient: (route) => ({ status: 200, json: { data: updatedRecord(fixtures.patient, route.request().postDataJSON()) } }),
@@ -242,6 +254,12 @@ export async function pageFor({ api = {}, ...options } = {}) {
       const body = route.request().postDataJSON()
       return { status: 201, json: { data: { id: 9, context: body.context, assessment_date: body.assessment_date } } }
     },
+    updateAssessment: (route) => ({ status: 200, json: { data: assessmentRecord({ id: Number(route.request().url().split('/').pop()), ...route.request().postDataJSON() }) } }),
+    deleteAssessment: () => ({ status: 204 }),
+    diagnosticTests: () => ({ status: 200, json: { data: [] } }),
+    createDiagnosticTest: (route) => ({ status: 201, json: { data: diagnosticTest({ id: 61, ...route.request().postDataJSON() }) } }),
+    updateDiagnosticTest: (route) => ({ status: 200, json: { data: diagnosticTest({ id: Number(route.request().url().split('/').pop()), ...route.request().postDataJSON() }) } }),
+    deleteDiagnosticTest: () => ({ status: 204 }),
     attachments: () => ({ status: 200, json: { data: [] } }),
     uploadAttachment: (route) => ({ status: 201, json: { data: attachment(31, route.request().postDataBuffer()) } }),
     downloadAttachment: () => ({ status: 200, body: '%PDF-1.4 synthetic', headers: { 'content-type': 'application/pdf' } }),
@@ -289,6 +307,43 @@ export function withDiagnosis(record, body) {
   const current = record.diagnoses.find((row) => row.is_current)
   const saved = { id: current?.id ?? 77, is_current: true, diagnosis_date_precision: 'day', ...body }
   return { ...record, diagnoses: current ? record.diagnoses.map((row) => (row === current ? saved : row)) : [saved, ...record.diagnoses] }
+}
+
+/** الملخص السريري كما يعيده GET /patients/{id}/summary. الافتراضي: مريض بلا سجلات سريرية بعد */
+export function summaryOf(overrides = {}) {
+  return {
+    today: '2026-12-28',
+    follow_up_status: 'active',
+    follow_up_status_date: null,
+    diagnosis: { id: 31, diagnosis: 'ms', diagnosis_other: null, phenotype: 'rrms', disease_activity: 'active', diagnosis_date: '2021-05-01', diagnosis_date_precision: 'month' },
+    edss: { current: null, previous: null, change: null, history: [] },
+    relapses: { recorded_total: 0, recorded_last_12m: 0, last_onset_date: null, before_registration: null, in_12m_before_registration: null },
+    treatment: { current: [], last_infusion_date: null },
+    mri: { last_scan_date: null, radiological_activity: null },
+    labs: ['WBC', 'HB', 'PLT', 'ALC'].map((code) => ({ code, unit: null, date: null, value: null, qualitative_result: null })),
+    last_visit: null,
+    next_follow_up: null,
+    last_education_date: null,
+    ...overrides,
+  }
+}
+
+/** تقييم عصبي اصطناعي كما يعيده AssessmentResource */
+export function assessmentRecord(overrides = {}) {
+  const fields = [
+    'fs_pyramidal', 'fs_cerebellar', 'fs_brainstem', 'fs_sensory', 'fs_bowel_bladder', 'fs_visual', 'fs_cerebral', 'edss',
+    'walking_distance_m', 'walking_aid', 'power_upper_right', 'power_upper_left', 'power_lower_right', 'power_lower_left',
+    'visual_acuity_right', 'visual_acuity_left', 'rapd', 'color_vision_right', 'color_vision_left', 't25fw_steps',
+    't25fw_trial1_sec', 't25fw_trial2_sec', 'sdmt_correct', 'phq9_severity', 'notes', 'visit_id', 'infusion_id', 'relapse_id', 'assessed_by',
+  ]
+  const record = { id: 1, assessment_date: '2026-01-10', context: 'baseline', assessor: null, t25fw_unable: false, ...Object.fromEntries(fields.map((field) => [field, null])), ...overrides }
+  record.source_locked = overrides.source_locked ?? Boolean(record.visit_id || record.infusion_id || record.relapse_id)
+  return record
+}
+
+/** فحص تشخيصي اصطناعي كما يعيده DiagnosticTestResource */
+export function diagnosticTest(overrides = {}) {
+  return { id: 1, test_type: 'ocb', test_date: null, result: null, method: null, kflc_index: null, rnfl_right_um: null, rnfl_left_um: null, notes: null, ...overrides }
 }
 
 /** مرفق اصطناعي كما يعيده الخادم (دون مسار الملف) */

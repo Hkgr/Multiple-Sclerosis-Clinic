@@ -1,4 +1,4 @@
-import { emptyPatientForm, FINDING_CATEGORIES, FINDING_OTHER, type FindingCategory, type PatientFormValues } from '../registration/patientValues'
+import { DIAGNOSIS_FORM_FIELDS, emptyPatientForm, FINDING_CATEGORIES, FINDING_OTHER, type FindingCategory, type PatientFormValues } from '../registration/patientValues'
 import type { DiagnosisRecord, HistoryRecord, PatientRecord } from './api'
 import { currentDiagnosis } from './display'
 
@@ -112,4 +112,10 @@ export function formFromRecord(record: PatientRecord): PatientFormValues {
     ...historyValues(record.history),
     ...diagnosisValues(currentDiagnosis(record)),
   }
+}
+
+/** «تسجيل تشخيص جديد»: بقية القيم من الملف كما هي، والتشخيص وأساسه (05 و06) فارغان */
+export function newDiagnosisForm(record: PatientRecord): PatientFormValues {
+  const empty = emptyPatientForm([])
+  return { ...formFromRecord(record), ...Object.fromEntries(DIAGNOSIS_FORM_FIELDS.map((field) => [field, empty[field]])) }
 }

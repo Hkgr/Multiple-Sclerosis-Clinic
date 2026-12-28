@@ -7,135 +7,170 @@ import type { DiagnosisRecord, HistoryRecord } from './api'
 import type { SheetPatient } from './display'
 import { currentDiagnosis, diagnosisText, hospitalName } from './display'
 
-
 /**
  * لوحات ملف المريض للقراءة: في صفحة الملف وفي بطاقة الطباعة.
  * عند الطباعة: عمودان، دون ظلال، ولا تنقسم لوحة بين صفحتين.
  */
 export function PatientSheet({ patient, nationalId }: { patient: SheetPatient; nationalId: ReactNode }) {
-  const label = useLookupLabel()
-  const lookups = useLookups()
-  const current = currentDiagnosis(patient)
-  const earlier = patient.diagnoses.filter((diagnosis) => diagnosis !== current)
-  const followUp = patient.follow_up_status ? label('follow_up_status', patient.follow_up_status) : null
-
   return (
     <div className="mt-4 grid items-start gap-4 lg:grid-cols-2 print:mt-3 print:grid-cols-2 print:gap-3">
       <div className="space-y-4 print:space-y-3">
-        <Panel title="البيانات الأساسية">
-          <Facts>
-            <Fact label="الرقم الوطني">{nationalId}</Fact>
-            <Fact label="المستشفى">{hospitalName(lookups.data, patient.hospital_id)}</Fact>
-            <Fact label="تاريخ التسجيل">{formatPartialDate(patient.registration_date, patient.registration_date_precision)}</Fact>
-            <Fact label="رقم الهاتف" ltr>
-              {patient.phone}
-            </Fact>
-            <Fact label="هاتف قريب للتواصل" ltr>
-              {patient.relative_phone}
-            </Fact>
-            <Fact label="المحافظة">{label('governorate', patient.governorate)}</Fact>
-            <Fact label="مدينة أو ريف">{label('area_type', patient.area_type)}</Fact>
-            <Fact label="الميلاد">{birth(patient)}</Fact>
-          </Facts>
-        </Panel>
-
-        <Panel title="الوضع الاجتماعي والمهني">
-          <Facts>
-            <Fact label="الحالة الاجتماعية">{label('marital_status', patient.marital_status)}</Fact>
-            <Fact label="المستوى التعليمي">{label('education_level', patient.education_level)}</Fact>
-            <Fact label="المهنة">{patient.occupation}</Fact>
-            <Fact label="الوضع الوظيفي">{label('employment_status', patient.employment_status)}</Fact>
-          </Facts>
-        </Panel>
-
-        <Panel title="القياسات والعوامل المرتبطة">
-          <Facts>
-            <Fact label="التدخين">{label('smoking_status', patient.smoking_status)}</Fact>
-            <Fact label="علب-سنة">{number(patient.pack_years)}</Fact>
-            <Fact label="الطول">{number(patient.height_cm, 'سم')}</Fact>
-            <Fact label="الوزن عند التسجيل">{number(patient.weight_kg, 'كغ')}</Fact>
-            <Fact label={FIELD_LABELS.family_history_ms}>{label('yes_no_unknown', patient.family_history_ms)}</Fact>
-            <Fact label={FIELD_LABELS.ebv_history}>{label('yes_no_unknown', patient.ebv_history)}</Fact>
-            {patient.sex === 'female' && <Fact label="الحالة الإنجابية">{label('reproductive_status', patient.reproductive_status)}</Fact>}
-          </Facts>
-        </Panel>
-
-        <Panel title="المتابعة والموافقة">
-          <Facts>
-            <Fact label="حالة المتابعة">{followUp}</Fact>
-            <Fact label="تاريخ حالة المتابعة">{formatPartialDate(patient.follow_up_status_date)}</Fact>
-            <Fact label="موافقة البحث العلمي">
-              {patient.research_consent === true ? 'نعم' : patient.research_consent === false ? 'لا' : 'لم تُسجَّل صراحة'}
-            </Fact>
-            {patient.research_consent === true && <Fact label="تاريخ الموافقة">{formatPartialDate(patient.consent_date)}</Fact>}
-            <Fact label="ملاحظات عامة" wide>
-              {patient.notes && <span className="whitespace-pre-line">{patient.notes}</span>}
-            </Fact>
-          </Facts>
-        </Panel>
+        <BasicPanel patient={patient} nationalId={nationalId} />
+        <SocialPanel patient={patient} />
+        <MeasuresPanel patient={patient} />
+        <FollowUpPanel patient={patient} />
       </div>
 
       <div className="space-y-4 print:space-y-3">
-        <Panel title="التشخيص الحالي">
-          {current ? <Diagnosis diagnosis={current} /> : <p className="text-sm text-navy-800/65">لم يُسجَّل تشخيص.</p>}
-          {earlier.length > 0 && (
-            <div className="mt-4 border-t border-navy-800/[0.06] pt-4">
-              <h3 className="text-sm font-semibold">تشخيصات سابقة</h3>
-              <ul className="mt-2 space-y-1.5 text-sm text-navy-800/80">
-                {earlier.map((item) => (
-                  <li key={item.id}>
-                    <bdi>{diagnosisText(label, item)}</bdi>
-                    {item.diagnosis_date && (
-                      <span className="text-navy-800/55"> · {formatPartialDate(item.diagnosis_date, item.diagnosis_date_precision)}</span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </Panel>
-
+        <DiagnosisPanel patient={patient} />
         <Panel title="تاريخ المرض">
-          {patient.history ? <History history={patient.history} /> : <p className="text-sm text-navy-800/65">لم يُسجَّل تاريخ المرض.</p>}
+          {patient.history ? <HistoryDetails history={patient.history} /> : <p className="text-sm text-navy-800/65">لم يُسجَّل تاريخ المرض.</p>}
         </Panel>
-
-        <Panel title="السوابق والحساسية والأدوية">
-          <Facts>
-            <Fact label="الأمراض المرافقة" wide>
-              {patient.no_comorbidities ? (
-                'لا توجد (سُئل المريض)'
-              ) : patient.comorbidities.length > 0 ? (
-                <List items={patient.comorbidities.map((row) => ({ key: row.comorbidity, text: label('comorbidity', row.comorbidity), note: row.details }))} />
-              ) : null}
-            </Fact>
-            <Fact label="الحساسية الدوائية" wide>
-              {patient.no_known_allergies ? (
-                'لا توجد حساسية دوائية معروفة'
-              ) : patient.allergies.length > 0 ? (
-                <List items={patient.allergies.map((row) => ({ key: String(row.id), text: row.allergen, note: row.reaction, ltr: true }))} />
-              ) : null}
-            </Fact>
-            <Fact label="الأدوية الدائمة" wide>
-              {patient.medications.length > 0 ? (
-                <List
-                  items={patient.medications.map((row) => ({
-                    key: String(row.id),
-                    text: row.drug_name,
-                    note: [row.dose, row.is_current ? null : 'سابق'].filter(Boolean).join(' · ') || null,
-                    ltr: true,
-                  }))}
-                />
-              ) : null}
-            </Fact>
-          </Facts>
-        </Panel>
-
+        <ListsPanel patient={patient} />
       </div>
     </div>
   )
 }
 
-function Diagnosis({ diagnosis }: { diagnosis: DiagnosisRecord }) {
+/* ───────────── اللوحات: مشتركة بين الملف وتبويباته وبطاقة الطباعة ───────────── */
+
+export function BasicPanel({ patient, nationalId }: { patient: SheetPatient; nationalId: ReactNode }) {
+  const label = useLookupLabel()
+  const lookups = useLookups()
+  return (
+    <Panel title="البيانات الأساسية">
+      <Facts>
+        <Fact label="الرقم الوطني">{nationalId}</Fact>
+        <Fact label="المستشفى">{hospitalName(lookups.data, patient.hospital_id)}</Fact>
+        <Fact label="تاريخ التسجيل">{formatPartialDate(patient.registration_date, patient.registration_date_precision)}</Fact>
+        <Fact label="رقم الهاتف" ltr>
+          {patient.phone}
+        </Fact>
+        <Fact label="هاتف قريب للتواصل" ltr>
+          {patient.relative_phone}
+        </Fact>
+        <Fact label="المحافظة">{label('governorate', patient.governorate)}</Fact>
+        <Fact label="مدينة أو ريف">{label('area_type', patient.area_type)}</Fact>
+        <Fact label="الميلاد">{birth(patient)}</Fact>
+      </Facts>
+    </Panel>
+  )
+}
+
+export function SocialPanel({ patient }: { patient: SheetPatient }) {
+  const label = useLookupLabel()
+  return (
+    <Panel title="الوضع الاجتماعي والمهني">
+      <Facts>
+        <Fact label="الحالة الاجتماعية">{label('marital_status', patient.marital_status)}</Fact>
+        <Fact label="المستوى التعليمي">{label('education_level', patient.education_level)}</Fact>
+        <Fact label="المهنة">{patient.occupation}</Fact>
+        <Fact label="الوضع الوظيفي">{label('employment_status', patient.employment_status)}</Fact>
+      </Facts>
+    </Panel>
+  )
+}
+
+export function MeasuresPanel({ patient }: { patient: SheetPatient }) {
+  const label = useLookupLabel()
+  return (
+    <Panel title="القياسات والعوامل المرتبطة">
+      <Facts>
+        <Fact label="التدخين">{label('smoking_status', patient.smoking_status)}</Fact>
+        <Fact label="علب-سنة">{number(patient.pack_years)}</Fact>
+        <Fact label="الطول">{number(patient.height_cm, 'سم')}</Fact>
+        <Fact label="الوزن عند التسجيل">{number(patient.weight_kg, 'كغ')}</Fact>
+        <Fact label={FIELD_LABELS.family_history_ms}>{label('yes_no_unknown', patient.family_history_ms)}</Fact>
+        <Fact label={FIELD_LABELS.ebv_history}>{label('yes_no_unknown', patient.ebv_history)}</Fact>
+        {patient.sex === 'female' && <Fact label="الحالة الإنجابية">{label('reproductive_status', patient.reproductive_status)}</Fact>}
+      </Facts>
+    </Panel>
+  )
+}
+
+export function FollowUpPanel({ patient }: { patient: SheetPatient }) {
+  const label = useLookupLabel()
+  const followUp = patient.follow_up_status ? label('follow_up_status', patient.follow_up_status) : null
+  return (
+    <Panel title="المتابعة والموافقة">
+      <Facts>
+        <Fact label="حالة المتابعة">{followUp}</Fact>
+        <Fact label="تاريخ حالة المتابعة">{formatPartialDate(patient.follow_up_status_date)}</Fact>
+        <Fact label="موافقة البحث العلمي">
+          {patient.research_consent === true ? 'نعم' : patient.research_consent === false ? 'لا' : 'لم تُسجَّل صراحة'}
+        </Fact>
+        {patient.research_consent === true && <Fact label="تاريخ الموافقة">{formatPartialDate(patient.consent_date)}</Fact>}
+        <Fact label="ملاحظات عامة" wide>
+          {patient.notes && <span className="whitespace-pre-line">{patient.notes}</span>}
+        </Fact>
+      </Facts>
+    </Panel>
+  )
+}
+
+/** التشخيص الحالي مع أسسه، والتشخيصات السابقة باختصار. actions: أزرار في رأس اللوحة */
+export function DiagnosisPanel({ patient, actions }: { patient: SheetPatient; actions?: ReactNode }) {
+  const label = useLookupLabel()
+  const current = currentDiagnosis(patient)
+  const earlier = patient.diagnoses.filter((diagnosis) => diagnosis !== current)
+  return (
+    <Panel title="التشخيص الحالي" actions={actions}>
+      {current ? <DiagnosisDetails diagnosis={current} /> : <p className="text-sm text-navy-800/65">لم يُسجَّل تشخيص.</p>}
+      {earlier.length > 0 && (
+        <div className="mt-4 border-t border-navy-800/[0.06] pt-4">
+          <h3 className="text-sm font-semibold">تشخيصات سابقة</h3>
+          <ul className="mt-2 space-y-1.5 text-sm text-navy-800/80">
+            {earlier.map((item) => (
+              <li key={item.id}>
+                <bdi>{diagnosisText(label, item)}</bdi>
+                {item.diagnosis_date && <span className="text-navy-800/55"> · {formatPartialDate(item.diagnosis_date, item.diagnosis_date_precision)}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Panel>
+  )
+}
+
+/** السوابق والحساسية والأدوية. «لا توجد» (سُئل المريض) تختلف عن «—» (لم يُسجَّل) */
+export function ListsPanel({ patient }: { patient: SheetPatient }) {
+  const label = useLookupLabel()
+  return (
+    <Panel title="السوابق والحساسية والأدوية">
+      <Facts>
+        <Fact label="الأمراض المرافقة" wide>
+          {patient.no_comorbidities ? (
+            'لا توجد (سُئل المريض)'
+          ) : patient.comorbidities.length > 0 ? (
+            <List items={patient.comorbidities.map((row) => ({ key: row.comorbidity, text: label('comorbidity', row.comorbidity), note: row.details }))} />
+          ) : null}
+        </Fact>
+        <Fact label="الحساسية الدوائية" wide>
+          {patient.no_known_allergies ? (
+            'لا توجد حساسية دوائية معروفة'
+          ) : patient.allergies.length > 0 ? (
+            <List items={patient.allergies.map((row) => ({ key: String(row.id), text: row.allergen, note: row.reaction, ltr: true }))} />
+          ) : null}
+        </Fact>
+        <Fact label="الأدوية الدائمة" wide>
+          {patient.medications.length > 0 ? (
+            <List
+              items={patient.medications.map((row) => ({
+                key: String(row.id),
+                text: row.drug_name,
+                note: [row.dose, row.is_current ? null : 'سابق'].filter(Boolean).join(' · ') || null,
+                ltr: true,
+              }))}
+            />
+          ) : null}
+        </Fact>
+      </Facts>
+    </Panel>
+  )
+}
+
+export function DiagnosisDetails({ diagnosis }: { diagnosis: DiagnosisRecord }) {
   const label = useLookupLabel()
   const regions = diagnosis.findings.filter((finding) => finding.category === 'dis_region').length
   const dis = diagnosis.dis_met === true ? 'نعم' : diagnosis.dis_met === false ? 'لا' : null
@@ -191,7 +226,7 @@ function Diagnosis({ diagnosis }: { diagnosis: DiagnosisRecord }) {
   )
 }
 
-function History({ history }: { history: HistoryRecord }) {
+export function HistoryDetails({ history }: { history: HistoryRecord }) {
   const label = useLookupLabel()
   const first = history.first_symptom_year
     ? history.first_symptom_month
@@ -217,24 +252,28 @@ function History({ history }: { history: HistoryRecord }) {
 
 /* ───────────── عناصر العرض ───────────── */
 
-function Panel({ title, children }: { title: string; children: ReactNode }) {
+/** لوحة بعنوان يسمّيها لقارئ الشاشة. actions: أزرار صغيرة في رأسها (لا تُطبع) */
+export function Panel({ title, children, actions, className = '' }: { title: string; children: ReactNode; actions?: ReactNode; className?: string }) {
   const id = `panel-${title.replace(/\s+/g, '-')}`
   return (
-    <Card className="p-5 print:break-inside-avoid print:rounded-xl print:p-3.5 print:shadow-none print:ring-navy-800/20" aria-labelledby={id}>
-      <h2 id={id} className="mb-4 font-display text-base font-semibold print:mb-2.5 print:text-sm">
-        {title}
-      </h2>
+    <Card className={`p-5 print:break-inside-avoid print:rounded-xl print:p-3.5 print:shadow-none print:ring-navy-800/20 ${className}`} aria-labelledby={id}>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2 print:mb-2.5">
+        <h2 id={id} className="font-display text-base font-semibold print:text-sm">
+          {title}
+        </h2>
+        {actions && <div className="flex flex-wrap gap-2 print:hidden">{actions}</div>}
+      </div>
       {children}
     </Card>
   )
 }
 
-function Facts({ children }: { children: ReactNode }) {
+export function Facts({ children }: { children: ReactNode }) {
   return <dl className="grid grid-cols-1 gap-x-6 gap-y-3.5 sm:grid-cols-2 print:grid-cols-2 print:gap-x-4 print:gap-y-2">{children}</dl>
 }
 
 /** حقل للقراءة: القيمة الفارغة تظهر «—» وتُقرأ «غير مسجّل» */
-function Fact({ label, children, ltr = false, wide = false }: { label: string; children: ReactNode; ltr?: boolean; wide?: boolean }) {
+export function Fact({ label, children, ltr = false, wide = false }: { label: string; children: ReactNode; ltr?: boolean; wide?: boolean }) {
   const empty = children === null || children === undefined || children === ''
   return (
     <div className={wide ? 'sm:col-span-2 print:col-span-2' : undefined}>
@@ -256,7 +295,7 @@ function Fact({ label, children, ltr = false, wide = false }: { label: string; c
   )
 }
 
-function List({ items }: { items: { key: string; text: string | null; note?: string | null; ltr?: boolean }[] }) {
+export function List({ items }: { items: { key: string; text: string | null; note?: string | null; ltr?: boolean }[] }) {
   return (
     <ul className="space-y-1">
       {items.map((item) => (

@@ -1,20 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { CircleAlert, Download, FileText, LoaderCircle, RotateCcw, Trash2, TriangleAlert, Upload } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { Download, FileText, RotateCcw, Trash2, Upload } from 'lucide-react'
 import { FilePicker } from '../../../components/attachments/FilePicker'
 import { formatSize } from '../../../components/attachments/fileRules'
+import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { toApiError } from '../../../lib/apiError'
-import { localizeServerMessage } from '../../../lib/serverMessages'
 import type { Work } from '../../../lib/useWorkGuard'
 import type { AttachmentLimits } from '../../lookups/api'
-import { attachmentKeys, deleteAttachment, downloadAttachment, fetchAttachments, isUncertain, newAttemptKey, uploadAttachment, type Attachment } from '../api'
-
-type Status =
-  | { kind: 'idle' }
-  | { kind: 'uploading'; percent: number }
-  | { kind: 'uncertain' }
-  | { kind: 'error'; message: string }
-  | { kind: 'done'; replayed: boolean }
+import { attachmentKeys, deleteAttachment, downloadAttachment, fetchAttachments, type Attachment } from '../api'
+import { useConfirmDelete } from '../workspace/useConfirmDelete'
+import { UploadFeedback } from './UploadFeedback'
+import { useAttachmentUpload } from './useAttachmentUpload'
 
 type AttachmentPanelProps = {
   patientId: number
@@ -31,80 +27,28 @@ type AttachmentPanelProps = {
 }
 
 /**
- * مرفقات المريض من نوع واحد: رفع مع تقدم، وإعادة محاولة آمنة بالمفتاح نفسه، وتنزيل وحذف.
- * مكوّن عام: يُستخدم لاحقاً لتقارير MRI والتحاليل بتغيير category فقط.
+ * مرفقات المريض من نوع واحد: رفع مع تقدم، وإعادة محاولة آمنة بالمفتاح نفسه، وتنزيل وحذف بعد تأكيد.
+ * في آخر التسجيل (الموافقة البحثية). تبويب المرفقات في ملف المريض يعرض كل الأنواع بالمنطق نفسه (useAttachmentUpload).
  */
 export function AttachmentPanel({ patientId, category, title, limits, initialFile = null, canManage, hint, onWorkChange }: AttachmentPanelProps) {
-  const queryClient = useQueryClient()
-  const [file, setFile] = useState<File | null>(initialFile)
-  const [status, setStatus] = useState<Status>({ kind: 'idle' })
+  const { file, choose, status, upload, uploading, uncertain, work } = useAttachmentUpload(patientId, initialFile)
   const [listError, setListError] = useState<string | null>(null)
-  const attempt = useRef<{ file: File; key: string } | null>(null)
-  const busy = useRef(false)
   const autoStarted = useRef(false)
+  const removal = useConfirmDelete<Attachment>(patientId, (id) => deleteAttachment(patientId, id), { done: 'حُذف المرفق.' })
 
   const list = useQuery({
     queryKey: [...attachmentKeys.patient(patientId), category],
     queryFn: () => fetchAttachments(patientId, category),
   })
 
-  async function upload(chosen: File) {
-    if (busy.current) return
-    busy.current = true
-    // المفتاح ثابت للملف نفسه: إعادة المحاولة بعد انقطاع لا تُنشئ مرفقاً ثانياً
-    if (attempt.current?.file !== chosen) attempt.current = { file: chosen, key: newAttemptKey() }
-    setStatus({ kind: 'uploading', percent: 0 })
-    try {
-      const { replayed } = await uploadAttachment(patientId, { file: chosen, category }, attempt.current.key, (percent) =>
-        setStatus({ kind: 'uploading', percent }),
-      )
-      attempt.current = null
-      setFile(null)
-      setStatus({ kind: 'done', replayed })
-      void queryClient.invalidateQueries({ queryKey: attachmentKeys.patient(patientId) })
-    } catch (error) {
-      const apiError = toApiError(error)
-      if (isUncertain(apiError)) {
-        setStatus({ kind: 'uncertain' })
-      } else if (apiError.kind === 'validation') {
-        const [key, messages] = Object.entries(apiError.fieldErrors)[0] ?? ['file', []]
-        attempt.current = null
-        setStatus({ kind: 'error', message: localizeServerMessage(messages[0] ?? '', key, key === 'category' ? 'نوع المرفق' : 'الملف') })
-      } else if (apiError.kind === 'too-large') {
-        attempt.current = null
-        setStatus({ kind: 'error', message: 'الملف أكبر مما يقبله الخادم. اختر ملفاً أصغر.' })
-      } else if (apiError.kind === 'conflict') {
-        // المحاولة رفعت الملف فعلاً ثم حُذف: لا يُعرض نجاح ولا يُرفع من جديد بالمفتاح نفسه
-        attempt.current = null
-        setStatus({ kind: 'error', message: 'تبيّن أن هذا الملف رُفع في المحاولة السابقة ثم حُذف بعد ذلك، فلم يُرفع من جديد. ارفعه مجدداً إن كان مطلوباً.' })
-      } else if (apiError.kind === 'throttled') {
-        setStatus({ kind: 'error', message: 'رُفعت ملفات كثيرة خلال وقت قصير. انتظر دقيقة ثم أعد المحاولة.' })
-      } else {
-        setStatus({ kind: 'error', message: apiError.message })
-      }
-    } finally {
-      busy.current = false
-    }
-  }
-
   useEffect(() => {
     if (initialFile && canManage && !autoStarted.current) {
       autoStarted.current = true
-      void upload(initialFile)
+      void upload(initialFile, category)
     }
     // مرة واحدة عند الظهور: الملف المختار قبل الحفظ
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-
-  async function remove(attachment: Attachment) {
-    setListError(null)
-    try {
-      await deleteAttachment(patientId, attachment.id)
-      void queryClient.invalidateQueries({ queryKey: attachmentKeys.patient(patientId) })
-    } catch (error) {
-      setListError(`تعذّر حذف المرفق. ${toApiError(error).message}`)
-    }
-  }
 
   async function download(attachment: Attachment) {
     setListError(null)
@@ -115,9 +59,7 @@ export function AttachmentPanel({ patientId, category, title, limits, initialFil
     }
   }
 
-  const uploading = status.kind === 'uploading'
   const attachments = list.data ?? []
-  const work: Work = uploading ? 'pending' : status.kind === 'uncertain' ? 'uncertain' : file ? 'dirty' : 'clean'
 
   useEffect(() => onWorkChange?.(work), [work, onWorkChange])
   useEffect(() => () => onWorkChange?.('clean'), [onWorkChange])
@@ -152,7 +94,7 @@ export function AttachmentPanel({ patientId, category, title, limits, initialFil
               {canManage && (
                 <button
                   type="button"
-                  onClick={() => void remove(attachment)}
+                  onClick={() => removal.ask(attachment)}
                   aria-label={`حذف المرفق ${attachment.original_name}`}
                   className="grid size-9 place-items-center rounded-lg text-navy-800/55 hover:bg-crimson-500/10 hover:text-crimson-600 focus-visible:outline-2 focus-visible:outline-crimson-500"
                 >
@@ -176,46 +118,15 @@ export function AttachmentPanel({ patientId, category, title, limits, initialFil
             limits={limits}
             file={file}
             // رفع غير مؤكد مرتبط بملفه ومفتاحه: لا يُستبدل الملف قبل التحقق
-            disabled={uploading || status.kind === 'uncertain'}
-            onChange={(picked) => {
-              setFile(picked)
-              setStatus({ kind: 'idle' })
-            }}
+            disabled={uploading || uncertain}
+            onChange={choose}
           />
-
-          {uploading && (
-            <div role="status" aria-live="polite" className="space-y-1.5">
-              <div className="flex items-center gap-2 text-sm text-navy-800/70">
-                <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
-                جارٍ الرفع… <span className="tabular-nums">{status.percent}%</span>
-              </div>
-              <div className="h-1.5 overflow-hidden rounded-full bg-navy-800/10" aria-hidden="true">
-                <div className="h-full rounded-full bg-myelin-500 transition-[width]" style={{ width: `${status.percent}%` }} />
-              </div>
-            </div>
-          )}
-          {status.kind === 'done' && (
-            <p role="status" className="text-sm font-medium text-myelin-600">
-              {status.replayed ? 'تبيّن أن الملف رُفع في المحاولة السابقة، ولم يُكرَّر.' : 'رُفع الملف.'}
-            </p>
-          )}
-          {status.kind === 'error' && (
-            <p role="alert" className="flex items-start gap-2 text-sm text-crimson-600">
-              <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              {status.message}
-            </p>
-          )}
-          {status.kind === 'uncertain' && (
-            <div role="alert" className="flex items-start gap-2 rounded-xl bg-gold-400/15 p-3 text-sm text-[#6b480c] ring-1 ring-gold-500/40">
-              <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-              انقطع الاتصال قبل تأكيد الرفع. إعادة المحاولة آمنة: إن كان الملف قد وصل فلن يُكرَّر.
-            </div>
-          )}
+          <UploadFeedback status={status} />
 
           {file && !uploading && (
             <button
               type="button"
-              onClick={() => void upload(file)}
+              onClick={() => void upload(file, category)}
               className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-navy-800 px-4 text-sm font-semibold text-white hover:bg-navy-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500"
             >
               {status.kind === 'uncertain' || status.kind === 'error' ? <RotateCcw className="size-4" aria-hidden="true" /> : <Upload className="size-4" aria-hidden="true" />}
@@ -224,6 +135,20 @@ export function AttachmentPanel({ patientId, category, title, limits, initialFil
           )}
         </div>
       )}
+
+      <ConfirmDialog
+        open={removal.target !== null}
+        title="حذف المرفق"
+        confirmLabel="حذف المرفق"
+        pending={removal.pending}
+        error={removal.error}
+        onConfirm={removal.confirm}
+        onCancel={removal.cancel}
+      >
+        <p>
+          سيُحذف الملف <bdi dir="auto">{removal.target?.original_name}</bdi> من ملف المريض، ولن يمكن تنزيله بعد ذلك.
+        </p>
+      </ConfirmDialog>
     </section>
   )
 }
