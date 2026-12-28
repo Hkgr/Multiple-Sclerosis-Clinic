@@ -1,5 +1,6 @@
-import { emptyPatientForm, type PatientFormValues } from '../registration/patientValues'
-import type { PatientRecord } from './api'
+import { emptyPatientForm, FINDING_CATEGORIES, FINDING_OTHER, type FindingCategory, type PatientFormValues } from '../registration/patientValues'
+import type { DiagnosisRecord, HistoryRecord, PatientRecord } from './api'
+import { currentDiagnosis } from './display'
 
 const PRECISIONS = ['day', 'month', 'year'] as const
 type Precision = (typeof PRECISIONS)[number]
@@ -8,8 +9,62 @@ const isPrecision = (value: string): value is Precision => (PRECISIONS as readon
 const text = (value: string | null | undefined) => value ?? ''
 const number = (value: number | null | undefined) => (value === null || value === undefined ? '' : String(value))
 
+function partial(value: string | null | undefined, precision: string) {
+  if (!value) return { precision: '' as const, day: '', month: '', year: '' }
+  const [year = '', month = ''] = value.split('-')
+  if (precision === 'year') return { precision: 'year' as const, day: '', month: '', year }
+  if (precision === 'month') return { precision: 'month' as const, day: '', month: String(Number(month)), year }
+  return { precision: 'day' as const, day: value, month: '', year: '' }
+}
+
+function historyValues(history: HistoryRecord | null | undefined): Partial<PatientFormValues> {
+  if (!history) return {}
+  return {
+    first_symptom_year: number(history.first_symptom_year),
+    first_symptom_month: number(history.first_symptom_month),
+    first_attack_severity: text(history.first_attack_severity),
+    first_attack_recovery: text(history.first_attack_recovery),
+    prior_dmt: text(history.prior_dmt),
+    relapses_before_registration: number(history.relapses_before_registration),
+    relapses_12m_before_registration: number(history.relapses_12m_before_registration),
+    symptom_codes: history.symptoms.map((row) => row.neuro_system),
+    symptom_details: Object.fromEntries(history.symptoms.map((row) => [row.neuro_system, text(row.details)])),
+  }
+}
+
+function diagnosisValues(diagnosis: DiagnosisRecord | null): Partial<PatientFormValues> {
+  if (!diagnosis) return {}
+  const date = partial(diagnosis.diagnosis_date, diagnosis.diagnosis_date_precision)
+  const findings = Object.fromEntries(
+    FINDING_CATEGORIES.map((category) => [category, diagnosis.findings.filter((row) => row.category === category).map((row) => row.code)]),
+  ) as Record<FindingCategory, string[]>
+  const findingOther: Partial<Record<FindingCategory, string>> = {}
+  for (const row of diagnosis.findings) {
+    const category = row.category as FindingCategory
+    if (row.code === 'other' && FINDING_OTHER[category]) findingOther[category] = text(row.details)
+  }
+  return {
+    diagnosis: diagnosis.diagnosis,
+    diagnosis_other: text(diagnosis.diagnosis_other),
+    phenotype: text(diagnosis.phenotype),
+    disease_activity: text(diagnosis.disease_activity),
+    date_precision: date.precision,
+    date_day: date.day,
+    date_month: date.month,
+    date_year: date.year,
+    mcdonald_2024_met: text(diagnosis.mcdonald_2024_met),
+    diagnostic_pathway: text(diagnosis.diagnostic_pathway),
+    dis_met: diagnosis.dis_met === true ? 'yes' : diagnosis.dis_met === false ? 'no' : '',
+    dit_met: text(diagnosis.dit_met),
+    alternatives_excluded: text(diagnosis.alternatives_excluded),
+    diagnosis_notes: text(diagnosis.notes),
+    findings,
+    finding_other: findingOther,
+  }
+}
+
 /**
- * قيم نموذج التعديل من ملف المريض المحفوظ: البيانات الأساسية 1.1 وقوائمها فقط.
+ * قيم نموذج التعديل من ملف المريض المحفوظ: البيانات الأساسية 1.1 وقوائمها، وتاريخ المرض، والتشخيص الحالي وأساسه.
  * أسطر الحساسية والأدوية تحمل record_id، فيعرف الخادم ما يُعدَّل وما يُضاف وما يُحذف.
  */
 export function formFromRecord(record: PatientRecord): PatientFormValues {
@@ -54,5 +109,7 @@ export function formFromRecord(record: PatientRecord): PatientFormValues {
     medications: record.medications.map((row) => ({ record_id: row.id, drug_name: row.drug_name, dose: text(row.dose), is_current: row.is_current })),
     research_consent: record.research_consent === true ? 'yes' : record.research_consent === false ? 'no' : '',
     consent_date: text(record.consent_date),
+    ...historyValues(record.history),
+    ...diagnosisValues(currentDiagnosis(record)),
   }
 }

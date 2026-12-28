@@ -164,6 +164,9 @@ const ROUTES = {
   'GET /api/patients/:id': 'patient',
   'PUT /api/patients/:id': 'updatePatient',
   'GET /api/patients/:id/export': 'patientCard',
+  'PUT /api/patients/:id/history': 'updateHistory',
+  'POST /api/patients/:id/diagnoses': 'createDiagnosis',
+  'PUT /api/patients/:id/diagnoses/:diagnosis': 'updateDiagnosis',
   'GET /api/patients/:id/assessments': 'assessments',
   'POST /api/patients/:id/assessments': 'createAssessment',
   'GET /api/patients/:id/attachments': 'attachments',
@@ -177,6 +180,7 @@ function routeName(method, pathname) {
     .replace(/^\/api\/patients\/\d+$/, '/api/patients/:id')
     .replace(/^\/api\/patients\/\d+\//, '/api/patients/:id/')
     .replace(/^(\/api\/patients\/:id\/attachments\/)\d+/, '$1:file')
+    .replace(/^(\/api\/patients\/:id\/diagnoses\/)\d+$/, '$1:diagnosis')
   return ROUTES[`${method} ${path}`]
 }
 
@@ -218,6 +222,9 @@ export async function pageFor({ api = {}, ...options } = {}) {
     patient: () => ({ status: 200, json: { data: fixtures.patient } }),
     updatePatient: (route) => ({ status: 200, json: { data: updatedRecord(fixtures.patient, route.request().postDataJSON()) } }),
     patientCard: () => ({ status: 200, json: { data: cardOf(fixtures.patient) } }),
+    updateHistory: (route) => ({ status: 200, json: { data: { ...fixtures.patient, history: route.request().postDataJSON() } } }),
+    updateDiagnosis: (route) => ({ status: 200, json: { data: withDiagnosis(fixtures.patient, route.request().postDataJSON()) } }),
+    createDiagnosis: (route) => ({ status: 201, json: { data: withDiagnosis(fixtures.patient, route.request().postDataJSON()) } }),
     exportPatients: () => ({
       status: 200,
       body: '\uFEFFرمز المريض,الاسم الكامل\nMS-0142,مريضة اختبار اصطناعية\n',
@@ -275,6 +282,13 @@ export function updatedRecord(record, body) {
     allergies: body.allergies.map((row) => ({ ...row, id: row.id ?? next++ })),
     medications: body.medications.map((row) => ({ ...row, id: row.id ?? next++ })),
   }
+}
+
+/** السجل بعد تصحيح تشخيصه الحالي (أو إنشائه إن لم يكن له تشخيص) */
+export function withDiagnosis(record, body) {
+  const current = record.diagnoses.find((row) => row.is_current)
+  const saved = { id: current?.id ?? 77, is_current: true, diagnosis_date_precision: 'day', ...body }
+  return { ...record, diagnoses: current ? record.diagnoses.map((row) => (row === current ? saved : row)) : [saved, ...record.diagnoses] }
 }
 
 /** مرفق اصطناعي كما يعيده الخادم (دون مسار الملف) */

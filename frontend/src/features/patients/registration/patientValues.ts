@@ -272,10 +272,13 @@ export const testIsNotDone = (test: DiagnosticTestValues) => test.result === NOT
 
 type Issue = { path: (string | number)[]; message: string }
 
-/** create: تسجيل مريض جديد (مع التشخيص). edit: تعديل البيانات الأساسية 1.1 فقط، والتشخيص له شاشته */
+/**
+ * create: تسجيل مريض جديد (مع التشخيص).
+ * edit: تعديل مريض مسجّل. التشخيص مطلوب فقط إن كان يُعدَّل في الصفحة (withDiagnosis)، والفحوص لا تُعدَّل هنا.
+ */
 export type FormMode = 'create' | 'edit'
 
-function validate(values: PatientFormValues, testRules: DiagnosticTestRule[], mode: FormMode): Issue[] {
+function validate(values: PatientFormValues, testRules: DiagnosticTestRule[], mode: FormMode, withDiagnosis: boolean): Issue[] {
   const issues: Issue[] = []
   const add = (path: string | (string | number)[], message: string) =>
     issues.push({ path: Array.isArray(path) ? path : path.split('.'), message })
@@ -326,7 +329,7 @@ function validate(values: PatientFormValues, testRules: DiagnosticTestRule[], mo
       add('registration_year', 'التاريخ لا يمكن أن يكون في المستقبل.')
     }
   }
-  if (mode === 'create') {
+  if (withDiagnosis) {
     if (!values.diagnosis) add('diagnosis', 'اختر التشخيص.')
     if (values.diagnosis === 'other') text('diagnosis_other', 150, true, 'التشخيص الآخر')
   }
@@ -428,9 +431,9 @@ function validate(values: PatientFormValues, testRules: DiagnosticTestRule[], mo
 }
 
 /** schema لـ zodResolver: القيم تمر كما هي، والأخطاء بمساراتها في النموذج */
-export function patientFormSchema(testRules: DiagnosticTestRule[], mode: FormMode = 'create') {
+export function patientFormSchema(testRules: DiagnosticTestRule[], mode: FormMode = 'create', withDiagnosis = mode === 'create') {
   return z.custom<PatientFormValues>().superRefine((values, context) => {
-    for (const issue of validate(values, testRules, mode)) context.addIssue({ code: 'custom', path: issue.path, message: issue.message })
+    for (const issue of validate(values, testRules, mode, withDiagnosis)) context.addIssue({ code: 'custom', path: issue.path, message: issue.message })
   })
 }
 
@@ -613,6 +616,47 @@ export function toUpdatePayload(values: PatientFormValues): UpdateBody {
       dose: text(row.dose),
       is_current: row.is_current,
     })),
+  }
+}
+
+const nullableText = (value: string) => (clean(value) === '' ? null : clean(value))
+const nullableNumber = (value: string) => (clean(value) === '' ? null : Number(clean(value)))
+
+/** PUT /patients/{id}/history: كل حقول 1.2، و[] لأنواع العرض الأول إن لم يُختر شيء */
+export function toHistoryPayload(values: PatientFormValues): UpdateBody {
+  return {
+    first_symptom_year: nullableNumber(values.first_symptom_year),
+    first_symptom_month: nullableNumber(values.first_symptom_month),
+    first_attack_severity: nullableText(values.first_attack_severity),
+    first_attack_recovery: nullableText(values.first_attack_recovery),
+    prior_dmt: nullableText(values.prior_dmt),
+    relapses_before_registration: nullableNumber(values.relapses_before_registration),
+    relapses_12m_before_registration: nullableNumber(values.relapses_12m_before_registration),
+    symptoms: [...new Set(values.symptom_codes)].map((code) => ({ neuro_system: code, details: nullableText(values.symptom_details[code] ?? '') })),
+  }
+}
+
+/**
+ * التشخيص الحالي وأساسه (القسمان 05 و06 دون الفحوص) بكل حقوله، وnull للفارغ.
+ * النمط مع MS فقط، والتشخيص الآخر مع «أخرى» فقط، والتاريخ بدقته.
+ */
+export function toDiagnosisPayload(values: PatientFormValues): UpdateBody {
+  const diagnosed = diagnosisDate(values)
+  return {
+    diagnosis: values.diagnosis,
+    diagnosis_other: values.diagnosis === 'other' ? nullableText(values.diagnosis_other) : null,
+    phenotype: values.diagnosis === 'ms' ? nullableText(values.phenotype) : null,
+    disease_activity: nullableText(values.disease_activity),
+    diagnosis_date: diagnosed?.date ?? null,
+    // الدقة مع التاريخ فقط (الخادم يجعلها day دونه)
+    ...(diagnosed && { diagnosis_date_precision: diagnosed.precision }),
+    mcdonald_2024_met: nullableText(values.mcdonald_2024_met),
+    diagnostic_pathway: nullableText(values.diagnostic_pathway),
+    dis_met: values.dis_met === '' ? null : values.dis_met === 'yes',
+    dit_met: nullableText(values.dit_met),
+    alternatives_excluded: nullableText(values.alternatives_excluded),
+    notes: nullableText(values.diagnosis_notes),
+    findings: findingRows(values),
   }
 }
 

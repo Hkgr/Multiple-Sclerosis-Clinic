@@ -16,22 +16,91 @@ import { useWorkGuard } from '../../../lib/useWorkGuard'
 import type { Lookups } from '../../lookups/api'
 import { useLookups } from '../../lookups/hooks'
 import { patientKeys } from '../api'
-import { formPathForServerKey, labelForPath, patientFormSchema, sectionOf, toUpdatePayload, type PatientFormValues, type SectionId } from '../registration/patientValues'
-import { ConsentSection, CoreFields, ListsSection, PersonalSection } from '../registration/sections'
-import { recordKeys, updatePatient, type PatientRecord } from './api'
-import { backLink, parseId } from './display'
+import { usePermissions } from '../../auth/hooks'
+import {
+  formPathForServerKey,
+  labelForPath,
+  patientFormSchema,
+  sectionOf,
+  toDiagnosisPayload,
+  toHistoryPayload,
+  toUpdatePayload,
+  type PatientFormValues,
+  type SectionId,
+} from '../registration/patientValues'
+import { BasisSection, ConsentSection, CoreFields, DiagnosisSection, HistorySection, ListsSection, PersonalSection } from '../registration/sections'
+import { recordKeys, saveDiagnosis, updateHistory, updatePatient, type PatientRecord } from './api'
+import { backLink, currentDiagnosis, parseId } from './display'
 import { formFromRecord } from './editValues'
 import { usePatient } from './hooks'
 import { NotFound } from './PatientProfilePage'
 
-type EditSection = { id: Extract<SectionId, 'core' | 'personal' | 'lists' | 'consent'>; number: string; title: string; description: string; Body: typeof CoreFields }
+/** أجزاء الحفظ: لكل منها طلبه على الخادم وصلاحيته */
+type Block = 'basic' | 'history' | 'diagnosis'
+const BLOCK_ORDER: Block[] = ['basic', 'history', 'diagnosis']
+const BLOCK_NAMES: Record<Block, string> = { basic: 'البيانات الأساسية', history: 'تاريخ المرض', diagnosis: 'التشخيص' }
 
+type EditSection = {
+  id: Exclude<SectionId, 'consent'> | 'consent'
+  number: string
+  title: string
+  description: string
+  Body: typeof CoreFields
+  /** clinical: يحتاج clinical.manage */
+  clinical?: boolean
+}
+
+// الأرقام نفسها في نموذج التسجيل
 const SECTIONS: EditSection[] = [
   { id: 'core', number: '01', title: 'البيانات الأساسية', description: 'الهوية والمستشفى وتاريخ التسجيل.', Body: CoreFields },
   { id: 'personal', number: '02', title: 'المعلومات الشخصية والاجتماعية', description: 'التواصل والسكن والعمل والقياسات وحالة المتابعة.', Body: PersonalSection },
   { id: 'lists', number: '03', title: 'السوابق المرضية والحساسية والأدوية', description: '«لم يُسجّل» يبقى مختلفاً عن «لا يوجد».', Body: ListsSection },
-  { id: 'consent', number: '04', title: 'الموافقة البحثية', description: 'موافقة صريحة. نسخة الموافقة الموقّعة من المرفقات.', Body: ConsentSection },
+  { id: 'history', number: '04', title: 'تاريخ المرض', description: 'أول عرض والنوبة الأولى والانتكاسات قبل التسجيل.', Body: HistorySection, clinical: true },
+  {
+    id: 'diagnosis',
+    number: '05',
+    title: 'التشخيص ونمط المرض',
+    description: 'تصحيح التشخيص الحالي أو استكماله: النمط ونشاط المرض وتاريخ التشخيص.',
+    Body: DiagnosisSection,
+    clinical: true,
+  },
+  {
+    id: 'basis',
+    number: '06',
+    title: 'أساس التشخيص',
+    description: 'معايير McDonald 2024 والانتشار في المكان والزمن والأدلة. نتائج الفحوص لا تُعدَّل هنا.',
+    Body: BasisSection,
+    clinical: true,
+  },
+  { id: 'consent', number: '07', title: 'الموافقة البحثية', description: 'موافقة صريحة. نسخة الموافقة الموقّعة من المرفقات.', Body: ConsentSection },
 ]
+
+/** القسم الذي يظهر فيه الحقل في صفحة التعديل: التشخيص نفسه في 05 لا في 01 */
+function sectionFor(path: string): SectionId {
+  const root = path.split('.')[0]
+  return root === 'diagnosis' || root === 'diagnosis_other' ? 'diagnosis' : sectionOf(path)
+}
+
+function blockOf(root: string): Block {
+  const section = sectionFor(root)
+  if (section === 'history') return 'history'
+  if (section === 'diagnosis' || section === 'basis') return 'diagnosis'
+  return 'basic'
+}
+
+/** فشل جزء بعد أن حُفظ ما قبله: يُقال بالضبط ما حُفظ وما لم يُحفظ */
+class BlockError extends Error {
+  readonly block: Block
+  readonly saved: Block[]
+  readonly cause: unknown
+
+  constructor(block: Block, saved: Block[], cause: unknown) {
+    super('block failed')
+    this.block = block
+    this.saved = saved
+    this.cause = cause
+  }
+}
 
 function errorPaths(errors: FieldErrors, prefix = ''): string[] {
   const paths: string[] = []
@@ -90,10 +159,16 @@ export default function PatientEditPage() {
 function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const { can } = usePermissions()
+  const clinical = can('clinical.manage')
+  const sections = SECTIONS.filter((section) => !section.clinical || clinical)
   const formRef = useRef<HTMLFormElement>(null)
+  // التشخيص الحالي الذي يُصحَّح. مريض بلا تشخيص: يُنشأ أول مرة، ثم يُصحَّح هو
+  const diagnosisId = useRef(currentDiagnosis(record)?.id ?? null)
   const [banner, setBanner] = useState<string | null>(null)
   const [generalErrors, setGeneralErrors] = useState<string[]>([])
-  const schema = useMemo(() => patientFormSchema([], 'edit'), [])
+  // الصلاحيات ثابتة طوال الجلسة: schema واحد للنموذج
+  const [schema] = useState(() => patientFormSchema([], 'edit', clinical))
   const defaults = useMemo(() => formFromRecord(record), [record])
 
   const form = useForm<PatientFormValues>({
@@ -104,8 +179,33 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
     shouldFocusError: false,
   })
   const { formState, handleSubmit, setError } = form
+  const dirtyRoots = Object.keys(formState.dirtyFields)
 
-  const mutation = useMutation({ mutationFn: (values: PatientFormValues) => updatePatient(record.id, toUpdatePayload(values)), retry: false })
+  /** الأجزاء المعدّلة فقط، بالترتيب. إعادة جزء حُفظ قبل فشل ما بعده لا تكرر شيئاً */
+  async function saveBlocks({ values, blocks }: { values: PatientFormValues; blocks: Block[] }): Promise<PatientRecord> {
+    let latest = record
+    const saved: Block[] = []
+    for (const block of blocks) {
+      try {
+        if (block === 'basic') latest = await updatePatient(record.id, toUpdatePayload(values))
+        else if (block === 'history') latest = await updateHistory(record.id, toHistoryPayload(values))
+        else {
+          latest = await saveDiagnosis(record.id, diagnosisId.current, toDiagnosisPayload(values))
+          diagnosisId.current = currentDiagnosis(latest)?.id ?? diagnosisId.current
+        }
+      } catch (error) {
+        if (saved.length > 0) {
+          queryClient.setQueryData(recordKeys.patient(record.id), latest)
+          void queryClient.invalidateQueries({ queryKey: patientKeys.all })
+        }
+        throw new BlockError(block, saved, error)
+      }
+      saved.push(block)
+    }
+    return latest
+  }
+
+  const mutation = useMutation({ mutationFn: saveBlocks, retry: false })
 
   const { dialog } = useWorkGuard({
     page: mutation.isPending ? 'pending' : formState.isDirty && !mutation.isSuccess ? 'dirty' : 'clean',
@@ -117,56 +217,66 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
   }, [mutation.isSuccess, navigate, record.id])
 
   const paths = errorPaths(formState.errors)
-  const counts = paths.reduce<Record<string, number>>((all, path) => ({ ...all, [sectionOf(path)]: (all[sectionOf(path)] ?? 0) + 1 }), {})
+  const counts = paths.reduce<Record<string, number>>((all, path) => ({ ...all, [sectionFor(path)]: (all[sectionFor(path)] ?? 0) + 1 }), {})
   const totalErrors = paths.length + generalErrors.length
 
   function submit(values: PatientFormValues) {
     if (mutation.isPending) return
     setBanner(null)
     setGeneralErrors([])
-    mutation.mutate(values, {
-      onSuccess: (saved) => {
-        queryClient.setQueryData(recordKeys.patient(saved.id), saved)
-        void queryClient.invalidateQueries({ queryKey: patientKeys.all })
-        void queryClient.invalidateQueries({ queryKey: ['alerts'] })
-        toast.success('حُفظت تعديلات بيانات المريض.')
-      },
-      onError: (error) => {
-        const apiError = toApiError(error)
-        if (apiError.kind === 'validation') {
-          const general: string[] = []
-          const fields: string[] = []
-          for (const [key, messages] of Object.entries(apiError.fieldErrors)) {
-            const path = formPathForServerKey(key, values, [])
-            const message = localizeServerMessage(messages[0] ?? '', key, path ? labelForPath(path) : null)
-            if (path) {
-              setError(path as keyof PatientFormValues, { type: 'server', message })
-              fields.push(path)
-            } else {
-              general.push(message)
+    const changed = new Set(dirtyRoots.map(blockOf))
+    const blocks = BLOCK_ORDER.filter((block) => changed.has(block) && (block === 'basic' || clinical))
+    if (blocks.length === 0) {
+      toast.info('لا تعديلات لحفظها.')
+      return
+    }
+    mutation.mutate(
+      { values, blocks },
+      {
+        onSuccess: (saved) => {
+          queryClient.setQueryData(recordKeys.patient(saved.id), saved)
+          void queryClient.invalidateQueries({ queryKey: patientKeys.all })
+          void queryClient.invalidateQueries({ queryKey: ['alerts'] })
+          toast.success('حُفظت تعديلات بيانات المريض.')
+        },
+        onError: (error) => {
+          const { block, saved, cause } = error instanceof BlockError ? error : new BlockError('basic', [], error)
+          const apiError = toApiError(cause)
+          // ما حُفظ قبل الفشل يُقال صراحة، وإعادة الحفظ ترسله مرة أخرى دون أثر
+          const done = saved.length > 0 ? `حُفظ ${saved.map((item) => `«${BLOCK_NAMES[item]}»`).join(' و')}، ` : ''
+          const failed = saved.length === 0 && block === 'basic' ? 'لم تُحفظ التعديلات' : `${saved.length > 0 ? 'و' : ''}لم يُحفظ «${BLOCK_NAMES[block]}»`
+          if (apiError.kind === 'validation') {
+            const general: string[] = []
+            for (const [key, messages] of Object.entries(apiError.fieldErrors)) {
+              // طلبا التاريخ والتشخيص يرجعان المفاتيح دون بادئة القسم
+              const serverKey = block === 'history' ? `history.${key}` : block === 'diagnosis' ? `diagnosis.${key}` : key
+              const path = formPathForServerKey(serverKey, values, [])
+              const message = localizeServerMessage(messages[0] ?? '', key, path ? labelForPath(path) : null)
+              if (path) setError(path as keyof PatientFormValues, { type: 'server', message })
+              else general.push(message)
             }
+            setGeneralErrors(general)
+            setBanner(`${done}${failed}. راجع الحقول المعلّمة، وبقية ما أدخلته باقٍ في النموذج.`)
+            focusFirstInvalid(formRef.current)
+            return
           }
-          setGeneralErrors(general)
-          setBanner('لم تُحفظ التعديلات. راجع الحقول المعلّمة، وبقية ما أدخلته باقٍ في النموذج.')
-          focusFirstInvalid(formRef.current)
-          return
-        }
-        if (apiError.kind === 'forbidden') {
-          setBanner('لم تُحفظ التعديلات: حسابك لا يملك صلاحية تعديل بيانات المرضى.')
-          return
-        }
-        if (apiError.status === 404) {
-          setBanner('لم تُحفظ التعديلات: لم يعد سجل هذا المريض موجوداً (ربما حُذف).')
-          return
-        }
-        if (apiError.kind === 'unauthenticated') {
-          toast.error('انتهت الجلسة ولم تُحفظ التعديلات. سجّل الدخول ثم أعد التعديل.')
-          return
-        }
-        // التعديل يرسل الحالة كاملة، فإعادته بعد انقطاع لا تكرر شيئاً
-        setBanner(`لم يتأكد حفظ التعديلات. ${apiError.message} أعد الحفظ: الإعادة آمنة ولا تكرر شيئاً.`)
+          if (apiError.kind === 'forbidden') {
+            setBanner(`${done}${failed}: حسابك لا يملك صلاحية تعديل ${block === 'basic' ? 'بيانات المرضى' : 'البيانات السريرية'}.`)
+            return
+          }
+          if (apiError.status === 404) {
+            setBanner(`${done}${failed}: لم يعد هذا السجل موجوداً (ربما حُذف).`)
+            return
+          }
+          if (apiError.kind === 'unauthenticated') {
+            toast.error(`انتهت الجلسة. ${done}${failed}. سجّل الدخول ثم أعد التعديل.`)
+            return
+          }
+          // كل طلب يرسل حالة قسمه كاملة، فإعادته بعد انقطاع لا تكرر شيئاً
+          setBanner(`${done}لم يتأكد حفظ «${BLOCK_NAMES[block]}». ${apiError.message} أعد الحفظ: الإعادة آمنة ولا تكرر شيئاً.`)
+        },
       },
-    })
+    )
   }
 
   return (
@@ -176,7 +286,9 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
       </p>
       <p className="mt-3 flex items-start gap-2 rounded-xl bg-mist-100/70 px-3 py-2.5 text-sm leading-relaxed text-navy-800/75">
         <Info className="mt-0.5 size-4 shrink-0 text-myelin-600" aria-hidden="true" />
-        هنا البيانات الأساسية وقوائمها. التشخيص وتاريخ المرض والفحوص تُعدَّل من شاشاتها السريرية، ولا يغيّرها هذا الحفظ.
+        {clinical
+          ? 'تُحفظ الأقسام التي عدّلتها فقط. القسمان 05 و06 يصحّحان التشخيص الحالي أو يستكملانه. نتائج الفحوص التشخيصية لا تُعدَّل من هذه الصفحة.'
+          : 'هنا البيانات الأساسية وقوائمها. تاريخ المرض والتشخيص يعدّلهما من يملك صلاحية البيانات السريرية.'}
       </p>
 
       <form
@@ -200,7 +312,7 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
 
         <fieldset disabled={mutation.isPending || mutation.isSuccess} className="min-w-0 space-y-3">
           <legend className="sr-only">بيانات المريض</legend>
-          {SECTIONS.map(({ id, number, title, description, Body }) => (
+          {sections.map(({ id, number, title, description, Body }) => (
             <Section
               key={id}
               id={`section-${id}`}

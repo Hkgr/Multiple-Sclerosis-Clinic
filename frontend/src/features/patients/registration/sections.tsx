@@ -27,11 +27,11 @@ const subheading = 'col-span-full mt-1 border-t border-navy-800/[0.06] pt-4 text
 
 /* ───────────── 01 البيانات الأساسية ───────────── */
 
-export function CoreFields({ lookups, mode = 'create' }: SectionProps) {
+/** التشخيص (والتشخيص الآخر): في القسم 01 عند التسجيل، وفي القسم 05 عند التعديل */
+function DiagnosisChoice({ lookups }: SectionProps) {
   const { setValue } = useFormContext<PatientFormValues>()
-  const [diagnosis, precision] = useWatch<PatientFormValues, ['diagnosis', 'registration_precision']>({ name: ['diagnosis', 'registration_precision'] })
+  const diagnosis = useWatch<PatientFormValues, 'diagnosis'>({ name: 'diagnosis' })
   const previous = useRef(diagnosis)
-  const hospitals: Option[] = lookups.hospitals.map((hospital) => ({ value: String(hospital.id), label: hospital.name_ar }))
 
   // تغيير التشخيص يمسح النمط والتشخيص الآخر السابقين، فلا تبقى قيمة لا تنطبق
   useEffect(() => {
@@ -40,6 +40,18 @@ export function CoreFields({ lookups, mode = 'create' }: SectionProps) {
     setValue('phenotype', '', { shouldDirty: true })
     setValue('diagnosis_other', '', { shouldDirty: true })
   }, [diagnosis, setValue])
+
+  return (
+    <>
+      <SelectField name="diagnosis" label="التشخيص" required options={options(lookups, 'diagnosis')} placeholder="اختر التشخيص" />
+      {diagnosis === 'other' && <TextField name="diagnosis_other" label="التشخيص الآخر" required className="sm:col-span-1 lg:col-span-2" />}
+    </>
+  )
+}
+
+export function CoreFields({ lookups, mode = 'create' }: SectionProps) {
+  const precision = useWatch<PatientFormValues, 'registration_precision'>({ name: 'registration_precision' })
+  const hospitals: Option[] = lookups.hospitals.map((hospital) => ({ value: String(hospital.id), label: hospital.name_ar }))
 
   return (
     <div className={grid}>
@@ -58,12 +70,7 @@ export function CoreFields({ lookups, mode = 'create' }: SectionProps) {
       {precision === 'month' && <SelectField name="registration_month" label="شهر التسجيل" required options={MONTH_OPTIONS} ltrOptions placeholder="اختر الشهر" />}
       {precision === 'year' && <span className="hidden lg:block" aria-hidden="true" />}
 
-      {mode === 'create' && (
-        <>
-          <SelectField name="diagnosis" label="التشخيص" required options={options(lookups, 'diagnosis')} placeholder="اختر التشخيص" />
-          {diagnosis === 'other' && <TextField name="diagnosis_other" label="التشخيص الآخر" required className="sm:col-span-1 lg:col-span-2" />}
-        </>
-      )}
+      {mode === 'create' && <DiagnosisChoice lookups={lookups} />}
     </div>
   )
 }
@@ -243,15 +250,16 @@ export function HistorySection({ lookups }: SectionProps) {
 
 /* ───────────── 05 التشخيص ونمط المرض ───────────── */
 
-export function DiagnosisSection({ lookups }: SectionProps) {
+export function DiagnosisSection({ lookups, mode = 'create' }: SectionProps) {
   const [diagnosis, precision] = useWatch<PatientFormValues, ['diagnosis', 'date_precision']>({ name: ['diagnosis', 'date_precision'] })
   return (
     <div className={grid}>
+      {mode === 'edit' && <DiagnosisChoice lookups={lookups} />}
       {diagnosis === 'ms' ? (
         <RadioChips className="col-span-full" name="phenotype" legend="نمط التصلب المتعدد (Lublin)" options={options(lookups, 'phenotype')} allowClear ltrLabels />
       ) : (
         <p className="col-span-full rounded-xl bg-mist-50 px-3 py-2 text-sm text-navy-800/65">
-          نمط التصلب المتعدد يظهر عند اختيار التشخيص <bdi dir="ltr">MS</bdi> في القسم 01.
+          نمط التصلب المتعدد يظهر عند اختيار التشخيص <bdi dir="ltr">MS</bdi> {mode === 'edit' ? 'أعلاه' : 'في القسم 01'}.
         </p>
       )}
       <RadioChips name="disease_activity" legend="نشاط المرض" options={options(lookups, 'disease_activity')} allowClear />
@@ -338,7 +346,7 @@ function DiagnosticTestCard({ lookups, rule }: SectionProps & { rule: Diagnostic
   )
 }
 
-export function BasisSection({ lookups }: SectionProps) {
+export function BasisSection({ lookups, mode = 'create' }: SectionProps) {
   const regions = useWatch<PatientFormValues, 'findings.dis_region'>({ name: 'findings.dis_region' })
   const findingsError = useFieldError('findings_error')
 
@@ -362,10 +370,14 @@ export function BasisSection({ lookups }: SectionProps) {
       <RadioChips name="alternatives_excluded" legend="استبعاد التشخيصات البديلة" options={options(lookups, 'alternatives_excluded')} allowClear />
       <FindingGroup lookups={lookups} category="exclusion_test" legend="فحوص الاستبعاد المُجراة" hint="يسجّل أن الفحص أُجري فقط. نتائج الدم لها شاشتها الخاصة لاحقاً." />
 
-      <p className={subheading}>نتائج الفحوص التشخيصية</p>
-      {lookups.diagnostic_tests.map((rule) => (
-        <DiagnosticTestCard key={rule.code} lookups={lookups} rule={rule} />
-      ))}
+      {mode === 'create' && (
+        <>
+          <p className={subheading}>نتائج الفحوص التشخيصية</p>
+          {lookups.diagnostic_tests.map((rule) => (
+            <DiagnosticTestCard key={rule.code} lookups={lookups} rule={rule} />
+          ))}
+        </>
+      )}
       <div className="col-span-full">
         <FieldError id="findings-error" message={findingsError} />
       </div>
