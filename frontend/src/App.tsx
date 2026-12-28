@@ -1,6 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { createBrowserRouter, createRoutesFromElements, Navigate, Outlet, Route, RouterProvider } from 'react-router-dom'
 import { Toaster } from 'sonner'
+import { WORKSPACE_TABS } from './features/patients/workspace/tabs'
 import { PLACEHOLDER_ITEMS } from './layouts/navigation'
 import BrandPage from './pages/BrandPage'
 import LaunchPage from './pages/LaunchPage'
@@ -16,7 +17,8 @@ const RequirePermission = lazy(() => import('./routes/RequirePermission'))
 const PlaceholderPage = lazy(() => import('./pages/PlaceholderPage'))
 const NewPatientPage = lazy(() => import('./features/patients/registration/NewPatientPage'))
 const PatientsPage = lazy(() => import('./features/patients/records/PatientsPage'))
-const PatientProfilePage = lazy(() => import('./features/patients/records/PatientProfilePage'))
+const PatientWorkspace = lazy(() => import('./features/patients/workspace/PatientWorkspace'))
+const UnknownTab = lazy(() => import('./features/patients/workspace/UnknownTab'))
 const PatientEditPage = lazy(() => import('./features/patients/records/PatientEditPage'))
 const PatientCardPage = lazy(() => import('./features/patients/records/PatientCardPage'))
 
@@ -46,8 +48,13 @@ const router = createBrowserRouter(
           </Route>
           <Route element={<RequirePermission permission="patients.view" />}>
             <Route path="/patients" element={<PatientsPage />} />
-            {/* المعرّف الداخلي فقط، لا الرقم الوطني */}
-            <Route path="/patients/:patientId" element={<PatientProfilePage />} />
+            {/* المعرّف الداخلي فقط، لا الرقم الوطني. كل تبويب مسار مستقل، والتبويب يُحمَّل عند فتحه */}
+            <Route path="/patients/:patientId" element={<PatientWorkspace />}>
+              {WORKSPACE_TABS.map(({ path, Component }) =>
+                path ? <Route key={path} path={path} element={<Component />} /> : <Route key="overview" index element={<Component />} />,
+              )}
+              <Route path="*" element={<UnknownTab />} />
+            </Route>
           </Route>
           <Route element={<RequirePermission permission={['patients.view', 'patients.manage']} />}>
             <Route path="/patients/:patientId/edit" element={<PatientEditPage />} />

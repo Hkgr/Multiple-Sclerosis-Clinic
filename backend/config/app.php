@@ -78,9 +78,11 @@ return [
     |
     */
 
-    'locale' => env('APP_LOCALE', 'en'),
+    // واجهة العيادة عربية، ورسائل التحقق السريرية مترجمة في lang/ar فقط (لا lang/en لها).
+    // الإنتاج: APP_LOCALE=ar وAPP_FALLBACK_LOCALE=ar، وإلا ظهرت مفاتيح خام مثل validation.findings.
+    'locale' => env('APP_LOCALE', 'ar'),
 
-    'fallback_locale' => env('APP_FALLBACK_LOCALE', 'en'),
+    'fallback_locale' => env('APP_FALLBACK_LOCALE', 'ar'),
 
     'faker_locale' => env('APP_FAKER_LOCALE', 'en_US'),
 

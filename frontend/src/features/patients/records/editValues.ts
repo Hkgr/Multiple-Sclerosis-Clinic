@@ -1,4 +1,4 @@
-import { emptyPatientForm, FINDING_CATEGORIES, FINDING_OTHER, type FindingCategory, type PatientFormValues } from '../registration/patientValues'
+import { DIAGNOSIS_FORM_FIELDS, emptyPatientForm, FINDING_CATEGORIES, findingHasDetailsField, findingKey, type FindingCategory, type PatientFormValues } from '../registration/patientValues'
 import type { DiagnosisRecord, HistoryRecord, PatientRecord } from './api'
 import { currentDiagnosis } from './display'
 
@@ -38,10 +38,12 @@ function diagnosisValues(diagnosis: DiagnosisRecord | null): Partial<PatientForm
   const findings = Object.fromEntries(
     FINDING_CATEGORIES.map((category) => [category, diagnosis.findings.filter((row) => row.category === category).map((row) => row.code)]),
   ) as Record<FindingCategory, string[]>
+  // تفاصيل «أخرى» في حقلها، وتفاصيل بقية الأسس محفوظة كما هي (الهوية: الفئة + الرمز)
   const findingOther: Partial<Record<FindingCategory, string>> = {}
+  const findingDetails: Record<string, string> = {}
   for (const row of diagnosis.findings) {
-    const category = row.category as FindingCategory
-    if (row.code === 'other' && FINDING_OTHER[category]) findingOther[category] = text(row.details)
+    if (findingHasDetailsField(row.category, row.code)) findingOther[row.category as FindingCategory] = text(row.details)
+    else if (row.details) findingDetails[findingKey(row.category, row.code)] = row.details
   }
   return {
     diagnosis: diagnosis.diagnosis,
@@ -60,6 +62,7 @@ function diagnosisValues(diagnosis: DiagnosisRecord | null): Partial<PatientForm
     diagnosis_notes: text(diagnosis.notes),
     findings,
     finding_other: findingOther,
+    finding_details: findingDetails,
   }
 }
 
@@ -112,4 +115,10 @@ export function formFromRecord(record: PatientRecord): PatientFormValues {
     ...historyValues(record.history),
     ...diagnosisValues(currentDiagnosis(record)),
   }
+}
+
+/** «تسجيل تشخيص جديد»: بقية القيم من الملف كما هي، والتشخيص وأساسه (05 و06) فارغان */
+export function newDiagnosisForm(record: PatientRecord): PatientFormValues {
+  const empty = emptyPatientForm([])
+  return { ...formFromRecord(record), ...Object.fromEntries(DIAGNOSIS_FORM_FIELDS.map((field) => [field, empty[field]])) }
 }

@@ -29,6 +29,8 @@ class PatientResource extends JsonResource
             'diagnoses' => $this->diagnoses->map(fn ($diagnosis) => [
                 ...$this->rows([$diagnosis])[0],
                 'findings' => $this->rows($diagnosis->findings),
+                // يُرسل مع التصحيح: يرفض الخادم (409) تصحيحاً فُتح على نسخة تغيّرت بعده
+                'revision' => $diagnosis->revision(),
             ]),
             'diagnostic_tests' => $this->rows($this->diagnosticTests),
         ];

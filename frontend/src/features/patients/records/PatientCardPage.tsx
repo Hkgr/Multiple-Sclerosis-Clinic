@@ -10,7 +10,7 @@ import { useLookups } from '../../lookups/hooks'
 import type { PatientCard } from './api'
 import { backLink, parseId } from './display'
 import { usePatientCard } from './hooks'
-import { NotFound, PatientHeader } from './PatientProfilePage'
+import { NotFound, PatientHeader } from './PatientIdentity'
 import { PatientSheet } from './PatientSheet'
 
 /**

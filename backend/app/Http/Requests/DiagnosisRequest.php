@@ -8,6 +8,9 @@ class DiagnosisRequest extends FormRequest
 {
     public function rules(): array
     {
-        return FormRules::diagnosis(full: $this->route('diagnosis') !== null);
+        $correction = $this->route('diagnosis') !== null;
+
+        // التصحيح يحمل بصمة النسخة التي فُتح عليها النموذج (Diagnosis::revision)
+        return FormRules::diagnosis(full: $correction) + ($correction ? ['revision' => ['required', 'string', 'size:64']] : []);
     }
 }

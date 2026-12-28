@@ -12,6 +12,13 @@ class AssessmentResource extends JsonResource
 {
     public function toArray(Request $request): array
     {
-        return Arr::except($this->resource->attributesToArray(), ['patient_id', 'created_by', 'created_at', 'updated_at', 'deleted_at']);
+        $this->resource->loadMissing('assessor:id,name');
+
+        return [
+            ...Arr::except($this->resource->attributesToArray(), ['patient_id', 'created_by', 'created_at', 'updated_at', 'deleted_at']),
+            // اسم الفاحص للعرض، وsource_locked: مرتبط بزيارة أو تسريبة أو انتكاسة، فلا يُعدَّل من هنا
+            'assessor' => $this->assessor?->only(['id', 'name']),
+            'source_locked' => $this->resource->isLinked(),
+        ];
     }
 }

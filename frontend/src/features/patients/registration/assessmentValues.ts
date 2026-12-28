@@ -2,8 +2,15 @@ import { z } from 'zod'
 import { toAsciiDigits } from '../../../lib/digits'
 import { clinicToday } from '../../../lib/format'
 import type { JsonBody } from '../api'
+import type { UpdateBody } from './patientValues'
 
-/* 1.5 التقييم العصبي الأساسي: POST /patients/{id}/assessments مع context = baseline */
+/*
+ * 1.5 التقييم العصبي المستقل: POST /patients/{id}/assessments (أساسي عند التسجيل، أو أساسي/آخر من ملف المريض)،
+ * وPUT بكل الحقول لتعديل تقييم مستقل محفوظ. تقييمات الزيارات والتسريبات والانتكاسات تُعدَّل من مصدرها.
+ */
+
+/** مصادر التقييم المستقل المقبولة في AssessmentRequest */
+export const STANDALONE_CONTEXTS: readonly string[] = ['baseline', 'other']
 
 export const FS_SCORES = [
   { name: 'fs_pyramidal', label: 'الهرمي', max: 6 },
@@ -28,6 +35,7 @@ export const EDSS_VALUES = ['0', ...Array.from({ length: 19 }, (_, index) => Str
 type ScoreName = (typeof FS_SCORES)[number]['name'] | (typeof POWER_SCORES)[number]['name']
 
 export type AssessmentFormValues = Record<ScoreName, string> & {
+  context: string
   assessment_date: string
   assessed_by: string
   edss: string
@@ -49,6 +57,7 @@ export type AssessmentFormValues = Record<ScoreName, string> & {
 
 export function emptyAssessmentForm(): AssessmentFormValues {
   return {
+    context: 'baseline',
     assessment_date: clinicToday(),
     assessed_by: '',
     fs_pyramidal: '',
@@ -130,7 +139,7 @@ export const assessmentFormSchema = z.custom<AssessmentFormValues>().superRefine
 })
 
 export function toAssessmentPayload(values: AssessmentFormValues): JsonBody {
-  const body: JsonBody = { context: 'baseline', assessment_date: clean(values.assessment_date) }
+  const body: JsonBody = { context: values.context || 'baseline', assessment_date: clean(values.assessment_date) }
   const putNumber = (field: keyof AssessmentFormValues) => {
     const text = clean(String(values[field]))
     if (text !== '') body[field] = Number(text)
@@ -164,7 +173,64 @@ export function toAssessmentPayload(values: AssessmentFormValues): JsonBody {
   return body
 }
 
+/** القيم المحفوظة في النموذج كما هي. null يبقى فارغاً، والصفر يبقى «0» */
+export function valuesFromAssessment(record: AssessmentSource): AssessmentFormValues {
+  const text = (value: string | number | boolean | null | undefined) => (value === null || value === undefined || typeof value === 'boolean' ? '' : String(value))
+  const values = emptyAssessmentForm()
+  for (const field of Object.keys(values) as (keyof AssessmentFormValues)[]) {
+    if (field === 't25fw_unable' || field === 'rapd' || field === 'context') continue
+    values[field] = text(record[field])
+  }
+  values.context = record.context
+  values.rapd = record.rapd === true ? 'yes' : record.rapd === false ? 'no' : ''
+  values.t25fw_unable = record.t25fw_unable === true
+  return values
+}
+
+/** ما يحتاجه valuesFromAssessment من التقييم المحفوظ */
+export type AssessmentSource = { context: string; rapd?: boolean | null; t25fw_unable?: boolean | null } & {
+  [field in Exclude<keyof AssessmentFormValues, 'rapd' | 't25fw_unable' | 'context'>]?: string | number | null
+}
+
+/**
+ * تعديل تقييم مستقل (PUT): كل الحقول، وnull للفارغ فيُمسح المحفوظ. «غير قادر على T25FW» يمسح الخطوات والأزمنة.
+ * إعادة الطلب نفسه لا تغيّر شيئاً.
+ */
+export function toAssessmentUpdate(values: AssessmentFormValues): UpdateBody {
+  const number = (field: keyof AssessmentFormValues) => {
+    const text = clean(String(values[field]))
+    return text === '' ? null : Number(text)
+  }
+  const string = (field: keyof AssessmentFormValues) => {
+    const text = clean(String(values[field]))
+    return text === '' ? null : text
+  }
+  const unable = values.t25fw_unable
+  return {
+    context: values.context || 'baseline',
+    assessment_date: clean(values.assessment_date),
+    assessed_by: values.assessed_by ? Number(values.assessed_by) : null,
+    ...Object.fromEntries([...FS_SCORES, ...POWER_SCORES].map((score) => [score.name, number(score.name)])),
+    edss: number('edss'),
+    walking_distance_m: number('walking_distance_m'),
+    walking_aid: string('walking_aid'),
+    visual_acuity_right: number('visual_acuity_right'),
+    visual_acuity_left: number('visual_acuity_left'),
+    rapd: values.rapd === '' ? null : values.rapd === 'yes',
+    color_vision_right: string('color_vision_right'),
+    color_vision_left: string('color_vision_left'),
+    t25fw_unable: unable,
+    t25fw_steps: unable ? null : number('t25fw_steps'),
+    t25fw_trial1_sec: unable ? null : number('t25fw_trial1_sec'),
+    t25fw_trial2_sec: unable ? null : number('t25fw_trial2_sec'),
+    sdmt_correct: number('sdmt_correct'),
+    phq9_severity: string('phq9_severity'),
+    notes: string('notes'),
+  }
+}
+
 export const ASSESSMENT_LABELS: Record<string, string> = {
+  context: 'مصدر التقييم',
   assessment_date: 'تاريخ التقييم',
   assessed_by: 'الفاحص',
   edss: 'EDSS',

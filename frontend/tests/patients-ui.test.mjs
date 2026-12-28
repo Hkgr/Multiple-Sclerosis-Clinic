@@ -327,7 +327,7 @@ test('list states: loading, failure with retry, unreadable response, empty regis
   }
 })
 
-test('profile: read-only sections, labels and partial dates, national ID hidden until asked, generic title', async () => {
+test('profile: header on every tab, read-only personal and diagnosis sections, partial dates, national ID hidden until asked, generic title', async () => {
   const { context, page, calls, errors } = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(DOCTOR) } })
   try {
     await page.goto(`${base}/patients/142`)
@@ -344,18 +344,21 @@ test('profile: read-only sections, labels and partial dates, national ID hidden 
     assert.match(header, /RRMS/)
     assert.match(header, /قيد المتابعة/)
 
-    // الرقم الوطني مخفي، ويظهر عند الطلب فقط
+    // البيانات الشخصية في تبويبها. الرقم الوطني مخفي، ويظهر عند الطلب فقط
+    await page.getByRole('navigation', { name: 'أقسام ملف المريض' }).getByRole('link', { name: 'البيانات الشخصية' }).click()
+    await page.waitForURL(`${base}/patients/142/personal`)
     const main = page.getByRole('main')
+    const sheet = page.locator('#patient-tab')
+    await fact(sheet, 'الرقم الوطني').getByText('••••••••678').waitFor()
     assert.equal((await main.innerText()).includes('00012345678'), false)
-    await fact(page, 'الرقم الوطني').getByText('••••••••678').waitFor()
     const reveal = page.getByRole('button', { name: 'إظهار' })
     assert.equal(await reveal.getAttribute('aria-pressed'), 'false')
     await reveal.click()
-    await fact(page, 'الرقم الوطني').getByText('00012345678').waitFor()
+    await fact(sheet, 'الرقم الوطني').getByText('00012345678').waitFor()
     await page.getByRole('button', { name: 'إخفاء' }).click()
     assert.equal((await main.innerText()).includes('00012345678'), false)
 
-    const expected = {
+    const personal = {
       المستشفى: 'مستشفى إدلب الجامعي',
       'تاريخ التسجيل': 'آذار 2024',
       'رقم الهاتف': '0933111222',
@@ -370,29 +373,38 @@ test('profile: read-only sections, labels and partial dates, national ID hidden 
       'الوزن عند التسجيل': '60 كغ',
       'القصة العائلية للتصلب المتعدد': 'لا',
       'قصة EBV': 'غير معروف',
-      التشخيص: 'التصلب المتعدد (MS)',
-      'نمط التصلب المتعدد': 'RRMS - ناكس هاجع',
-      'تاريخ التشخيص': 'أيار 2021',
-      'نشاط المرض': 'نشط',
-      'الانتشار في المكان (DIS)': 'نعم · 2 من 5 مناطق',
       'الأمراض المرافقة': 'لا توجد (سُئل المريض)',
       'الحساسية الدوائية': 'Penicillin · طفح',
       'الأدوية الدائمة': 'Vitamin D · 50000 IU',
       'موافقة البحث العلمي': 'نعم',
       'تاريخ الموافقة': '1 كانون الأول 2026',
     }
-    for (const [label, value] of Object.entries(expected)) {
-      assert.equal((await fact(page, label).innerText()).trim(), value, label)
+    for (const [label, value] of Object.entries(personal)) {
+      assert.equal((await fact(sheet, label).innerText()).trim(), value, label)
     }
     // الفارغ «—» ويُقرأ «غير مسجّل»
-    assert.match(await fact(page, 'هاتف قريب للتواصل').innerText(), /—/)
-    await fact(page, 'هاتف قريب للتواصل').getByText('غير مسجّل').waitFor({ state: 'attached' })
-    await main.getByText('أخرى: NMO panel').waitFor()
-    await main.getByText('حول البطينات').waitFor()
-    assert.match(await page.getByRole('region', { name: 'التشخيص الحالي' }).innerText(), /تشخيصات سابقة[\s\S]*متلازمة سريرية معزولة \(CIS\) · 2019/)
+    assert.match(await fact(sheet, 'هاتف قريب للتواصل').innerText(), /—/)
+    await fact(sheet, 'هاتف قريب للتواصل').getByText('غير مسجّل').waitFor({ state: 'attached' })
+    // للقراءة فقط: التعديل في صفحة التعديل، ولا أزرار غير إظهار الرقم
+    assert.deepEqual(await sheet.getByRole('button').allInnerTexts(), ['إظهار'])
 
-    // للقراءة فقط: لا أزرار غير إظهار الرقم
-    assert.deepEqual(await main.getByRole('button').allInnerTexts(), ['إظهار'])
+    // التشخيص وأساسه وسجله في تبويب التاريخ المرضي
+    await page.getByRole('navigation', { name: 'أقسام ملف المريض' }).getByRole('link', { name: 'التاريخ المرضي والتشخيص' }).click()
+    await page.waitForURL(`${base}/patients/142/clinical-history`)
+    await sheet.getByText('حول البطينات').waitFor()
+    const expected = {
+      التشخيص: 'التصلب المتعدد (MS)',
+      'نمط التصلب المتعدد': 'RRMS - ناكس هاجع',
+      'تاريخ التشخيص': 'أيار 2021',
+      'نشاط المرض': 'نشط',
+      'الانتشار في المكان (DIS)': 'نعم · 2 من 5 مناطق',
+    }
+    const current = page.getByRole('region', { name: 'التشخيص الحالي وأساسه' })
+    for (const [label, value] of Object.entries(expected)) {
+      assert.equal((await fact(current, label).innerText()).trim(), value, label)
+    }
+    await current.getByText('أخرى: NMO panel').waitFor()
+    assert.match(await page.getByRole('region', { name: 'سجل التشخيصات' }).innerText(), /متلازمة سريرية معزولة \(CIS\)[\s\S]*سابق[\s\S]*2019/)
     assert.deepEqual(errors, [])
   } finally {
     await context.close()
@@ -498,9 +510,10 @@ test('live local Laravel: list and profile on synthetic patients, no full nation
     await table(page).getByRole('link', { name }).click()
     await page.waitForURL(`${base}/patients/${id}`)
     await page.getByRole('heading', { name, level: 1 }).waitFor()
-    assert.equal(await fact(page, 'التشخيص').innerText(), 'التصلب المتعدد (MS)')
+    assert.equal(await fact(page.getByRole('region', { name: 'الحالة السريرية الحالية' }), 'التشخيص').innerText(), 'التصلب المتعدد (MS)')
+    await page.getByRole('navigation', { name: 'أقسام ملف المريض' }).getByRole('link', { name: 'البيانات الشخصية' }).click()
     await page.getByRole('button', { name: 'إظهار' }).click()
-    await fact(page, 'الرقم الوطني').getByText(nationalId).waitFor()
+    await fact(page.locator('#patient-tab'), 'الرقم الوطني').getByText(nationalId).waitFor()
     await page.getByRole('link', { name: 'العودة إلى المرضى' }).click()
     assert.equal(await search(page).inputValue(), name)
     await table(page).getByRole('link', { name }).waitFor()

@@ -15,6 +15,7 @@ use App\Models\Diagnosis;
 use App\Models\DiseaseHistory;
 use App\Models\Patient;
 use App\Services\AlertService;
+use App\Services\PatientSummary;
 use App\Support\ArabicText;
 use App\Support\Clinic;
 use App\Support\Digits;
@@ -119,6 +120,15 @@ class PatientController extends Controller
         return new PatientResource($patient);
     }
 
+    /**
+     * الملخص السريري (القسم 0). لا يُسجَّل كعرض مستقل، كبقية أقسام الملف (التقييمات والفحوص والمرفقات):
+     * فتح الملف نفسه (show) هو ما يُسجَّل.
+     */
+    public function summary(Patient $patient, PatientSummary $summary): JsonResponse
+    {
+        return response()->json(['data' => $summary->for($patient)]);
+    }
+
     /** بطاقة المريض للطباعة أو الحفظ PDF: الملف نفسه، والرقم الوطني مخفي (آخر 3 فقط)، ويُسجَّل كطباعة */
     public function card(Request $request, Patient $patient): JsonResponse
     {
@@ -187,22 +197,51 @@ class PatientController extends Controller
         return new PatientResource($patient->fresh());
     }
 
-    /** تشخيص جديد: يبقى القديم في السجل ويصبح غير حالي. */
+    /**
+     * تشخيص جديد: يبقى القديم في السجل ويصبح غير حالي.
+     * إعادة الطلب نفسه (Idempotency-Key نفسه) بعد انقطاع الاتصال تعيد الملف ولا تسجّل التشخيص مرتين.
+     */
     public function storeDiagnosis(DiagnosisRequest $request, Patient $patient): JsonResponse
     {
-        DB::transaction(function () use ($request, $patient) {
+        return Idempotency::create($request, 'diagnoses', function () use ($request, $patient) {
             Patient::lockForUpdate()->findOrFail($patient->id); // طلبان معاً لا ينتجان تشخيصين حاليين
             $patient->currentDiagnosis()->first()?->update(['is_current' => false]);
-            $this->saveDiagnosis(new Diagnosis(['patient_id' => $patient->id, 'is_current' => true]), $request->validated());
-        });
+            $diagnosis = new Diagnosis(['patient_id' => $patient->id, 'is_current' => true]);
+            $this->saveDiagnosis($diagnosis, $request->validated());
 
-        return (new PatientResource($patient->fresh()))->response()->setStatusCode(201);
+            return $diagnosis;
+        });
     }
 
-    /** تصحيح خطأ إدخال في تشخيص موجود. تغيّر التشخيص نفسه يكون بـ storeDiagnosis. */
-    public function updateDiagnosis(DiagnosisRequest $request, Patient $patient, Diagnosis $diagnosis): PatientResource
+    /**
+     * تصحيح خطأ إدخال في تشخيص موجود. تغيّر التشخيص نفسه يكون بـ storeDiagnosis.
+     * تزامن متفائل: الطلب يحمل بصمة النسخة التي رآها الطبيب. إن عدّل غيره التشخيص بعدها،
+     * أو سجّل تشخيصاً حالياً جديداً، يُرفض التصحيح (409) ولا يُكتب فوق ما لم يره.
+     * القفل على المريض نفسه الذي يأخذه storeDiagnosis، فالتصحيح والتشخيص الجديد لا يتداخلان.
+     */
+    public function updateDiagnosis(DiagnosisRequest $request, Patient $patient, Diagnosis $diagnosis): PatientResource|JsonResponse
     {
-        DB::transaction(fn () => $this->saveDiagnosis($diagnosis, $request->validated()));
+        $data = $request->validated();
+
+        $saved = DB::transaction(function () use ($patient, $diagnosis, $data) {
+            Patient::lockForUpdate()->findOrFail($patient->id);
+            $latest = Diagnosis::lockForUpdate()->findOrFail($diagnosis->id);
+
+            if (! hash_equals($latest->revision(), $data['revision'])) {
+                return false;
+            }
+
+            $this->saveDiagnosis($latest, Arr::except($data, 'revision'));
+
+            return true;
+        });
+
+        if (! $saved) {
+            return response()->json([
+                'message' => __('validation.diagnosis_changed'),
+                'reason' => 'diagnosis_changed',
+            ], 409);
+        }
 
         return new PatientResource($patient->fresh());
     }
@@ -240,7 +279,18 @@ class PatientController extends Controller
     {
         // العمود لا يقبل NULL، وقيمته الافتراضية day
         $data['diagnosis_date_precision'] ??= 'day';
+        $findings = $data['findings'] ?? [];
+
+        // هوية الأساس: الفئة + الرمز. سطر يصل دون مفتاح details يحتفظ بتفاصيله المحفوظة؛
+        // details: null صريحة هي ما يمسحها. فلا تضيع التفاصيل لأن الواجهة لم تعرضها.
+        if ($diagnosis->exists) {
+            $stored = $diagnosis->findings()->get()->keyBy(fn ($row) => "$row->category:$row->code");
+            $findings = array_map(fn (array $row) => array_key_exists('details', $row)
+                ? $row
+                : [...$row, 'details' => $stored->get("{$row['category']}:{$row['code']}")?->details], $findings);
+        }
+
         $diagnosis->fill(Arr::except($data, 'findings'))->save();
-        $diagnosis->replaceList('findings', $data['findings'] ?? []);
+        $diagnosis->replaceList('findings', $findings);
     }
 }

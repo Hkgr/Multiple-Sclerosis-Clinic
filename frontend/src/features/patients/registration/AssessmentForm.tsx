@@ -12,7 +12,8 @@ import { localizeServerMessage } from '../../../lib/serverMessages'
 import type { Work } from '../../../lib/useWorkGuard'
 import type { Lookups } from '../../lookups/api'
 import { lookupOptions } from '../../lookups/hooks'
-import { assessmentKeys, createAssessment, isUncertain, newAttemptKey, type JsonBody, type SavedPatient } from '../api'
+import { createAssessment, isUncertain, newAttemptKey, type JsonBody } from '../api'
+import { refreshPatient, updateAssessment, type AssessmentRecord } from '../workspace/api'
 import {
   ASSESSMENT_LABELS,
   assessmentFormSchema,
@@ -20,9 +21,13 @@ import {
   emptyAssessmentForm,
   FS_SCORES,
   POWER_SCORES,
+  STANDALONE_CONTEXTS,
   toAssessmentPayload,
+  toAssessmentUpdate,
+  valuesFromAssessment,
   type AssessmentFormValues,
 } from './assessmentValues'
+import type { UpdateBody } from './patientValues'
 
 const scoreOptions = (max: number): Option[] => Array.from({ length: max + 1 }, (_, value) => ({ value: String(value), label: String(value) }))
 const edssOptions: Option[] = EDSS_VALUES.map((value) => ({ value, label: value === '0' ? '0' : Number(value).toFixed(1) }))
@@ -35,34 +40,85 @@ type Status =
   /** الطلب أُرسل ولم يصل جواب مؤكد: يُعاد بالمفتاح نفسه، فلا يتكرر التقييم */
   | { kind: 'uncertain'; checking: boolean; again?: boolean }
 
-type Attempt = { key: string; payload: JsonBody }
+/** إنشاء بمفتاح محاولة ثابت (يُعاد بعد انقطاع دون تكرار)، أو تعديل بكل الحقول (PUT، إعادته لا تغيّر شيئاً) */
+type Attempt = { key: string; payload: JsonBody } | { key: null; payload: UpdateBody }
+
+/**
+ * registration: التقييم الأساسي في آخر التسجيل.
+ * create: تقييم مستقل جديد من ملف المريض (أساسي أو آخر).
+ * edit: تعديل تقييم مستقل محفوظ. تقييمات الزيارات والتسريبات والانتكاسات لا تُعدَّل هنا.
+ */
+export type AssessmentMode = 'registration' | 'create' | 'edit'
+
+const COPY: Record<AssessmentMode, { title: string; save: string; skip: string; failed: string; session: string }> = {
+  registration: {
+    title: '08 · التقييم العصبي الأساسي ودرجة EDSS',
+    save: 'حفظ التقييم',
+    skip: 'لاحقاً',
+    failed: 'المريض مسجّل، وتعذّر حفظ التقييم العصبي.',
+    session: 'انتهت الجلسة. المريض مسجّل، لكن التقييم العصبي لم يُحفظ.',
+  },
+  create: {
+    title: 'إضافة تقييم عصبي',
+    save: 'حفظ التقييم',
+    skip: 'إلغاء',
+    failed: 'تعذّر حفظ التقييم العصبي.',
+    session: 'انتهت الجلسة، فلم يُحفظ التقييم. سجّل الدخول ثم أعد المحاولة.',
+  },
+  edit: {
+    title: 'تعديل التقييم العصبي',
+    save: 'حفظ التعديل',
+    skip: 'إلغاء',
+    failed: 'تعذّر حفظ تعديل التقييم.',
+    session: 'انتهت الجلسة، فلم يُحفظ التعديل. سجّل الدخول ثم أعد المحاولة.',
+  },
+}
 
 type AssessmentFormProps = {
-  patient: SavedPatient
+  patient: { id: number; code: string }
   lookups: Lookups
+  mode?: AssessmentMode
+  /** التقييم المحفوظ في وضع edit */
+  record?: AssessmentRecord
   onSaved: (replayed: boolean) => void
-  /** «لاحقاً»: الصفحة تقرر هل يحتاج الإغلاق تأكيداً، حسب onWorkChange */
+  /** «لاحقاً» أو «إلغاء»: الصفحة تقرر هل يحتاج الإغلاق تأكيداً، حسب onWorkChange */
   onSkip: () => void
   /** حالة العمل لحماية الصفحة: قيم لم تُحفظ، أو إرسال جارٍ، أو حفظ غير مؤكد */
   onWorkChange: (work: Work) => void
 }
 
-export function AssessmentForm({ patient, lookups, onSaved, onSkip, onWorkChange }: AssessmentFormProps) {
+export function AssessmentForm({ patient, lookups, mode = 'registration', record, onSaved, onSkip, onWorkChange }: AssessmentFormProps) {
   const queryClient = useQueryClient()
   const formRef = useRef<HTMLFormElement>(null)
   const submitting = useRef(false)
   const attempt = useRef<Attempt | null>(null)
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
   const options = (category: string): Option[] => lookupOptions(lookups, category).map((option) => ({ value: option.code, label: option.label_ar }))
+  const editing = mode === 'edit' && record ? record : null
+  const copy = COPY[editing ? 'edit' : mode]
   const doctors: Option[] = lookups.doctors.map((doctor) => ({ value: String(doctor.id), label: doctor.name }))
+  // الفاحص المحفوظ يبقى خياراً ولو لم يعد في قائمة الأطباء، فلا يُمسح بصمت عند التعديل
+  if (editing?.assessor && !doctors.some((doctor) => doctor.value === String(editing.assessor?.id))) {
+    doctors.unshift({ value: String(editing.assessor.id), label: editing.assessor.name })
+  }
+  const contexts: Option[] = options('assessment_context').filter((option) => STANDALONE_CONTEXTS.includes(option.value))
 
   const form = useForm<AssessmentFormValues>({
-    defaultValues: emptyAssessmentForm(),
+    defaultValues: editing ? valuesFromAssessment(editing) : emptyAssessmentForm(),
     resolver: zodResolver(assessmentFormSchema),
     shouldFocusError: false,
   })
   const unable = useWatch({ control: form.control, name: 't25fw_unable' })
-  const mutation = useMutation({ mutationFn: (current: Attempt) => createAssessment(patient.id, current.payload, current.key), retry: false })
+  const mutation = useMutation({
+    retry: false,
+    mutationFn: async (current: Attempt) => {
+      if (current.key === null) {
+        await updateAssessment(patient.id, editing?.id ?? 0, current.payload)
+        return { replayed: false }
+      }
+      return createAssessment(patient.id, current.payload, current.key)
+    },
+  })
   const uncertain = status.kind === 'uncertain'
   const pending = mutation.isPending || (status.kind === 'uncertain' && status.checking)
   const work: Work = pending ? 'pending' : uncertain ? 'uncertain' : form.formState.isDirty && !mutation.isSuccess ? 'dirty' : 'clean'
@@ -80,13 +136,13 @@ export function AssessmentForm({ patient, lookups, onSaved, onSkip, onWorkChange
       },
       onSuccess: ({ replayed }) => {
         attempt.current = null
-        void queryClient.invalidateQueries({ queryKey: assessmentKeys.patient(patient.id) })
-        void queryClient.invalidateQueries({ queryKey: ['appointments'] })
+        // التقييمات والملخص (EDSS في الرأس والنظرة العامة) والتنبيهات والمواعيد
+        void refreshPatient(queryClient, patient.id)
         onSaved(replayed)
       },
       onError: (error) => {
         const apiError = toApiError(error)
-        if (isUncertain(apiError)) {
+        if (current.key !== null && isUncertain(apiError)) {
           setStatus((previous) => ({ kind: 'uncertain', checking: false, again: previous.kind === 'uncertain' }))
           return
         }
@@ -96,14 +152,23 @@ export function AssessmentForm({ patient, lookups, onSaved, onSkip, onWorkChange
             const path = (key in ASSESSMENT_LABELS ? key : 'notes') as FieldPath<AssessmentFormValues>
             form.setError(path, { type: 'server', message: localizeServerMessage(messages[0] ?? '', key, ASSESSMENT_LABELS[key] ?? null) })
           }
-          setStatus({ kind: 'error', message: 'المريض مسجّل، وتعذّر حفظ التقييم العصبي. راجع الحقول المعلّمة ثم أعد المحاولة.' })
+          setStatus({ kind: 'error', message: `${copy.failed} راجع الحقول المعلّمة ثم أعد المحاولة.` })
           focusFirstInvalid(formRef.current)
           return
         }
         if (apiError.kind === 'unauthenticated') {
           // لا يبقى التحقق معلّقاً: الطلب رُفض قبل الحفظ
           setStatus({ kind: 'idle' })
-          toast.error('انتهت الجلسة. المريض مسجّل، لكن التقييم العصبي لم يُحفظ.')
+          toast.error(copy.session)
+          return
+        }
+        if (apiError.kind === 'conflict' && editing) {
+          setStatus({ kind: 'error', message: 'هذا التقييم مرتبط بزيارة أو تسريبة أو انتكاسة، ويُعدَّل من مصدره.' })
+          return
+        }
+        if (apiError.status === 404 && editing) {
+          setStatus({ kind: 'error', message: 'لم يعد هذا التقييم موجوداً، ربما حُذف. أغلق النموذج وحدّث السجل.' })
+          void refreshPatient(queryClient, patient.id)
           return
         }
         if (apiError.kind === 'conflict') {
@@ -113,7 +178,7 @@ export function AssessmentForm({ patient, lookups, onSaved, onSkip, onWorkChange
           })
           return
         }
-        setStatus({ kind: 'error', message: `المريض مسجّل، وتعذّر حفظ التقييم العصبي. ${apiError.message}` })
+        setStatus({ kind: 'error', message: `${copy.failed} ${apiError.message}` })
       },
     })
   }
@@ -121,7 +186,7 @@ export function AssessmentForm({ patient, lookups, onSaved, onSkip, onWorkChange
   function submit(values: AssessmentFormValues) {
     if (submitting.current || uncertain) return
     setStatus({ kind: 'idle' })
-    attempt.current = { key: newAttemptKey(), payload: toAssessmentPayload(values) }
+    attempt.current = editing ? { key: null, payload: toAssessmentUpdate(values) } : { key: newAttemptKey(), payload: toAssessmentPayload(values) }
     send(attempt.current)
   }
 
@@ -142,7 +207,7 @@ export function AssessmentForm({ patient, lookups, onSaved, onSkip, onWorkChange
       >
         <div>
           <h2 id="assessment-heading" className="font-display text-lg font-semibold">
-            08 · التقييم العصبي الأساسي ودرجة EDSS
+            {copy.title}
           </h2>
           <p className="mt-1 text-sm text-navy-800/60">
             للمريض <bdi className="font-semibold tabular-nums">{patient.code}</bdi>. كل الحقول اختيارية، لكن يلزم إدخال نتيجة واحدة على الأقل.
@@ -179,6 +244,9 @@ export function AssessmentForm({ patient, lookups, onSaved, onSkip, onWorkChange
 
         <fieldset disabled={mutation.isPending || uncertain} className={`min-w-0 ${grid}`}>
           <legend className="sr-only">قيم التقييم العصبي</legend>
+          {mode !== 'registration' && contexts.length > 0 && (
+            <RadioChips className="sm:col-span-2" name="context" legend="مصدر التقييم" required options={contexts} />
+          )}
           <TextField name="assessment_date" label="تاريخ التقييم" type="date" required min="1950-01-02" max={clinicToday()} />
           {doctors.length > 0 && <SelectField name="assessed_by" label="الفاحص" options={doctors} />}
 
@@ -235,7 +303,7 @@ export function AssessmentForm({ patient, lookups, onSaved, onSkip, onWorkChange
             onClick={onSkip}
             className="inline-flex min-h-11 items-center rounded-xl px-4 text-sm font-medium text-navy-800/80 hover:bg-navy-800/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500"
           >
-            لاحقاً
+            {copy.skip}
           </button>
           <button
             type="submit"
@@ -243,7 +311,7 @@ export function AssessmentForm({ patient, lookups, onSaved, onSkip, onWorkChange
             className="inline-flex min-h-11 min-w-36 items-center justify-center gap-2 rounded-xl bg-navy-800 px-5 text-sm font-semibold text-white hover:bg-navy-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {mutation.isPending && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
-            {mutation.isPending ? 'جارٍ الحفظ…' : 'حفظ التقييم'}
+            {mutation.isPending ? 'جارٍ الحفظ…' : copy.save}
           </button>
         </div>
       </form>
