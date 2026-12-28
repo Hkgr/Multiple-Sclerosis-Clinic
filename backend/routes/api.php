@@ -8,10 +8,13 @@ use App\Http\Controllers\Api\AttachmentController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\DiagnosticTestController;
 use App\Http\Controllers\Api\InfusionController;
+use App\Http\Controllers\Api\LabPanelController;
 use App\Http\Controllers\Api\LookupController;
 use App\Http\Controllers\Api\PatientController;
+use App\Http\Controllers\Api\PregnancyController;
 use App\Http\Controllers\Api\TreatmentController;
 use App\Http\Controllers\Api\UserController;
+use App\Http\Controllers\Api\VaccineController;
 use App\Http\Controllers\Api\VisitController;
 use Illuminate\Support\Facades\Route;
 
@@ -52,10 +55,12 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
             'diagnostic-tests' => [DiagnosticTestController::class, Permission::ManageClinical],
             'treatments' => [TreatmentController::class, Permission::ManageClinical],
             'infusions' => [InfusionController::class, Permission::ManageCare],
+            'labs' => [LabPanelController::class, Permission::ManageCare],
+            'pregnancies' => [PregnancyController::class, Permission::ManageClinical],
         ];
 
         // الإنشاء الذي قد يُعاد بعد انقطاع الاتصال يقبل Idempotency-Key
-        $idempotent = ['assessments' => 'idempotent:assessments'];
+        $idempotent = ['assessments' => 'idempotent:assessments', 'labs' => 'idempotent:labs', 'pregnancies' => 'idempotent:pregnancies'];
 
         foreach ($sections as $name => [$controller, $manage]) {
             Route::apiResource($name, $controller)->only(['index', 'show'])->middleware($can(Permission::ViewPatients));
@@ -63,6 +68,10 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
             Route::apiResource($name, $controller)->only(['update'])->middleware($can($manage));
             Route::apiResource($name, $controller)->only(['destroy'])->middleware($can(Permission::DeletePatients));
         }
+
+        Route::get('vaccines', [VaccineController::class, 'index'])->middleware($can(Permission::ViewPatients));
+        Route::put('vaccines', [VaccineController::class, 'update'])->middleware($can(Permission::ManageCare));
+        Route::put('reproductive-status', [PregnancyController::class, 'updateStatus'])->middleware($can(Permission::ManageClinical));
 
         // المرفقات: صلاحية الرفع والحذف حسب نوع المرفق (Attachment::MANAGE)، والتنزيل لمن يرى المريض
         Route::controller(AttachmentController::class)->prefix('attachments')->group(function () use ($can) {

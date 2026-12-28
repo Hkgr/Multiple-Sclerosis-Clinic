@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Attachment;
 use App\Models\DiagnosticTest;
+use App\Models\LabTest;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
@@ -22,6 +23,8 @@ class LookupController extends Controller
                 ])),
             'hospitals' => DB::table('hospitals')->orderBy('id')->get(),
             'medications' => DB::table('medications')->orderBy('id')->get(),
+            // value في نتائج التحاليل: رقم حتى max، أو أحد خيارات test_result، حسب result_type
+            'lab_tests' => LabTest::orderBy('sort_order')->get()->map(fn (LabTest $test) => $test->toArray() + ['max' => $test->maxValue()]),
             // قواعد فحوص 1.4 من مصدرها في الخادم: النتائج الممكنة والحقول الخاصة بكل فحص
             'diagnostic_tests' => collect(DiagnosticTest::RESULTS)->map(fn (array $results, string $type) => [
                 'code' => $type,
