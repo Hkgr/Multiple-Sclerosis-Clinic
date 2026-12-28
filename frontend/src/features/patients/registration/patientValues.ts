@@ -76,8 +76,9 @@ export type PatientFormValues = {
   comorbidity_codes: string[]
   comorbidity_details: Record<string, string>
   no_known_allergies: boolean
-  allergies: { allergen: string; reaction: string }[]
-  medications: { drug_name: string; dose: string; is_current: boolean }[]
+  /** record_id: سطر محفوظ من قبل (عند التعديل). سطر بلا record_id يُضاف، وسطر محذوف من القائمة يُحذف */
+  allergies: { allergen: string; reaction: string; record_id?: number }[]
+  medications: { drug_name: string; dose: string; is_current: boolean; record_id?: number }[]
   // 04 تاريخ المرض
   first_symptom_year: string
   first_symptom_month: string
@@ -271,7 +272,10 @@ export const testIsNotDone = (test: DiagnosticTestValues) => test.result === NOT
 
 type Issue = { path: (string | number)[]; message: string }
 
-function validate(values: PatientFormValues, testRules: DiagnosticTestRule[]): Issue[] {
+/** create: تسجيل مريض جديد (مع التشخيص). edit: تعديل البيانات الأساسية 1.1 فقط، والتشخيص له شاشته */
+export type FormMode = 'create' | 'edit'
+
+function validate(values: PatientFormValues, testRules: DiagnosticTestRule[], mode: FormMode): Issue[] {
   const issues: Issue[] = []
   const add = (path: string | (string | number)[], message: string) =>
     issues.push({ path: Array.isArray(path) ? path : path.split('.'), message })
@@ -322,8 +326,10 @@ function validate(values: PatientFormValues, testRules: DiagnosticTestRule[]): I
       add('registration_year', 'التاريخ لا يمكن أن يكون في المستقبل.')
     }
   }
-  if (!values.diagnosis) add('diagnosis', 'اختر التشخيص.')
-  if (values.diagnosis === 'other') text('diagnosis_other', 150, true, 'التشخيص الآخر')
+  if (mode === 'create') {
+    if (!values.diagnosis) add('diagnosis', 'اختر التشخيص.')
+    if (values.diagnosis === 'other') text('diagnosis_other', 150, true, 'التشخيص الآخر')
+  }
 
   // 02
   text('phone', 30)
@@ -334,6 +340,8 @@ function validate(values: PatientFormValues, testRules: DiagnosticTestRule[]): I
   number('pack_years', { min: 0, max: 300, integer: false })
   number('height_cm', { min: 30, max: 250, integer: false })
   number('weight_kg', { min: 1, max: 400, integer: false })
+  // عند التعديل حالة المتابعة محفوظة دائماً (الافتراضي «قيد المتابعة»)، فلا تُفرَّغ
+  if (mode === 'edit' && !values.follow_up_status) add('follow_up_status', 'اختر حالة المتابعة.')
   date('follow_up_status_date')
   text('notes', 5000)
 
@@ -420,9 +428,9 @@ function validate(values: PatientFormValues, testRules: DiagnosticTestRule[]): I
 }
 
 /** schema لـ zodResolver: القيم تمر كما هي، والأخطاء بمساراتها في النموذج */
-export function patientFormSchema(testRules: DiagnosticTestRule[]) {
+export function patientFormSchema(testRules: DiagnosticTestRule[], mode: FormMode = 'create') {
   return z.custom<PatientFormValues>().superRefine((values, context) => {
-    for (const issue of validate(values, testRules)) context.addIssue({ code: 'custom', path: issue.path, message: issue.message })
+    for (const issue of validate(values, testRules, mode)) context.addIssue({ code: 'custom', path: issue.path, message: issue.message })
   })
 }
 
@@ -546,6 +554,68 @@ export function toPayload(values: PatientFormValues, testRules: DiagnosticTestRu
   return body
 }
 
+/** طلب التعديل: مثل JsonBody، وnull فيه يمسح القيمة المحفوظة */
+type UpdateValue = string | number | boolean | null | UpdateValue[] | { [key: string]: UpdateValue }
+export type UpdateBody = { [key: string]: UpdateValue }
+
+/**
+ * طلب PUT /patients/{id}: البيانات الأساسية 1.1 كاملة، فالخادم يرفض حقلاً منسياً.
+ * الحقل الفارغ يُرسل null (يمسح القيمة المحفوظة)، والقائمة الفارغة [].
+ * الحساسية والأدوية تحمل id السطر المحفوظ: ما لا يُرسل منها يُحذف، وما بلا id يُضاف.
+ */
+export function toUpdatePayload(values: PatientFormValues): UpdateBody {
+  const text = (value: string) => (clean(value) === '' ? null : clean(value))
+  const number = (value: string) => (clean(value) === '' ? null : Number(clean(value)))
+  const registered = registrationDate(values)
+  const consent = values.research_consent === '' ? null : values.research_consent === 'yes'
+
+  return {
+    national_id: clean(values.national_id),
+    full_name: clean(values.full_name),
+    sex: values.sex,
+    hospital_id: Number(values.hospital_id),
+    registration_date: registered?.date ?? null,
+    registration_date_precision: registered?.precision ?? values.registration_precision,
+    phone: text(values.phone),
+    relative_phone: text(values.relative_phone),
+    governorate: text(values.governorate),
+    area_type: text(values.area_type),
+    birth_year: number(values.birth_year),
+    birth_month: number(values.birth_month),
+    marital_status: text(values.marital_status),
+    education_level: text(values.education_level),
+    occupation: text(values.occupation),
+    employment_status: text(values.employment_status),
+    smoking_status: text(values.smoking_status),
+    pack_years: number(values.pack_years),
+    height_cm: number(values.height_cm),
+    weight_kg: number(values.weight_kg),
+    family_history_ms: text(values.family_history_ms),
+    ebv_history: text(values.ebv_history),
+    // للإناث فقط: القيمة تُمسح لغير الأنثى
+    reproductive_status: values.sex === 'female' ? text(values.reproductive_status) : null,
+    follow_up_status: values.follow_up_status,
+    follow_up_status_date: text(values.follow_up_status_date),
+    notes: text(values.notes),
+    research_consent: consent,
+    consent_date: consent === true ? text(values.consent_date) : null,
+    no_comorbidities: values.no_comorbidities,
+    comorbidities: values.comorbidity_codes.map((code) => ({ comorbidity: code, details: text(values.comorbidity_details[code] ?? '') })),
+    no_known_allergies: values.no_known_allergies,
+    allergies: values.allergies.map((row) => ({
+      ...(row.record_id !== undefined && { id: row.record_id }),
+      allergen: clean(row.allergen),
+      reaction: text(row.reaction),
+    })),
+    medications: values.medications.map((row) => ({
+      ...(row.record_id !== undefined && { id: row.record_id }),
+      drug_name: clean(row.drug_name),
+      dose: text(row.dose),
+      is_current: row.is_current,
+    })),
+  }
+}
+
 /** findings[] بالترتيب: يُستخدم أيضاً لمعرفة فئة الخطأ findings.N من الخادم */
 export function findingRows(values: PatientFormValues): JsonBody[] {
   const rows: JsonBody[] = []
@@ -618,6 +688,8 @@ export function formPathForServerKey(key: string, values: PatientFormValues, tes
   if (root === 'comorbidities') return second === undefined ? 'no_comorbidities' : 'comorbidity_codes'
   if (root === 'allergies' || root === 'medications') {
     if (second === undefined) return root === 'allergies' ? 'no_known_allergies' : 'medications'
+    // id سطر لا يخص هذا المريض: الخطأ على أول حقل في السطر
+    if (third === 'id') return `${root}.${second}.${root === 'allergies' ? 'allergen' : 'drug_name'}`
     return third ? `${root}.${second}.${third}` : `${root}.${second}`
   }
   const flat: string[] = [...SECTION_FIELDS.personal, 'national_id', 'full_name', 'sex', 'hospital_id', 'research_consent', 'consent_date']

@@ -159,7 +159,11 @@ const ROUTES = {
   'GET /api/alerts/summary': 'alertsSummary',
   'GET /api/patients': 'patients',
   'POST /api/patients': 'createPatient',
+  // مسار ثابت: لا يُقرأ كمعرّف مريض
+  'GET /api/patients/export': 'exportPatients',
   'GET /api/patients/:id': 'patient',
+  'PUT /api/patients/:id': 'updatePatient',
+  'GET /api/patients/:id/export': 'patientCard',
   'GET /api/patients/:id/assessments': 'assessments',
   'POST /api/patients/:id/assessments': 'createAssessment',
   'GET /api/patients/:id/attachments': 'attachments',
@@ -212,6 +216,13 @@ export async function pageFor({ api = {}, ...options } = {}) {
     alertsSummary: () => ({ status: 200, json: fixtures.alertsSummary }),
     patients: () => ({ status: 200, json: fixtures.patients }),
     patient: () => ({ status: 200, json: { data: fixtures.patient } }),
+    updatePatient: (route) => ({ status: 200, json: { data: updatedRecord(fixtures.patient, route.request().postDataJSON()) } }),
+    patientCard: () => ({ status: 200, json: { data: cardOf(fixtures.patient) } }),
+    exportPatients: () => ({
+      status: 200,
+      body: '\uFEFFرمز المريض,الاسم الكامل\nMS-0142,مريضة اختبار اصطناعية\n',
+      headers: { 'content-type': 'text/csv; charset=UTF-8', 'content-disposition': 'attachment; filename=patients-2026-12-28.csv' },
+    }),
     createPatient: (route) => {
       const body = route.request().postDataJSON()
       return {
@@ -246,6 +257,24 @@ export async function pageFor({ api = {}, ...options } = {}) {
     return route.fulfill({ status, headers, ...(json === undefined ? { body } : { json }) })
   })
   return { context, page, calls, errors }
+}
+
+/** بطاقة الطباعة كما يعيدها الخادم: الملف دون الرقم الوطني، وآخر 3 منه فقط */
+export function cardOf(record) {
+  const { national_id: nationalId, ...rest } = record
+  return { ...rest, national_id_tail: nationalId.length >= 7 ? nationalId.slice(-3) : null }
+}
+
+/** ما يعيده PUT /patients/{id}: السجل بعد التعديل، والأسطر الجديدة بمعرّفات جديدة */
+export function updatedRecord(record, body) {
+  let next = 900
+  return {
+    ...record,
+    ...body,
+    comorbidities: body.comorbidities,
+    allergies: body.allergies.map((row) => ({ ...row, id: row.id ?? next++ })),
+    medications: body.medications.map((row) => ({ ...row, id: row.id ?? next++ })),
+  }
 }
 
 /** مرفق اصطناعي كما يعيده الخادم (دون مسار الملف) */

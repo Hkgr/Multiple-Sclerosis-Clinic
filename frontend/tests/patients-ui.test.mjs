@@ -120,12 +120,12 @@ test('list: rows with labels, links by internal id, never the national ID, add b
     assert.doesNotMatch(third, /كانون الثاني/, 'a year-only date shows no month')
     assert.equal(await rows.nth(2).getByText('غير مسجّل').count(), 2, 'missing diagnosis and follow-up are announced')
 
-    // الرابط بالمعرّف الداخلي فقط
-    assert.deepEqual(await table(page).getByRole('link').evaluateAll((links) => links.map((link) => link.getAttribute('href'))), [
-      '/patients/142',
-      '/patients/141',
-      '/patients/140',
-    ])
+    // الرابط بالمعرّف الداخلي فقط: الاسم، ثم الأزرار السريعة (فتح، تعديل، بطاقة)
+    const hrefs = await table(page).getByRole('link').evaluateAll((links) => links.map((link) => link.getAttribute('href')))
+    assert.deepEqual(
+      hrefs,
+      [142, 141, 140].flatMap((id) => [`/patients/${id}`, `/patients/${id}`, `/patients/${id}/edit`, `/patients/${id}/print`]),
+    )
     await page.getByRole('link', { name: 'إضافة مريض' }).click()
     await page.waitForURL(`${base}/patients/new`)
     assert.deepEqual(errors, [])
@@ -442,7 +442,7 @@ test('responsive: cards on phones and a table on wide screens, no horizontal ove
       if (width < 768) {
         await cards.waitFor()
         assert.equal(await table(page).count(), 0)
-        assert.equal(await cards.getByRole('link').count(), 3)
+        assert.equal(await cards.getByRole('link').count(), 3 * 4, 'the name and three quick actions per card')
       } else {
         await table(page).waitFor()
         assert.equal(await cards.count(), 0)

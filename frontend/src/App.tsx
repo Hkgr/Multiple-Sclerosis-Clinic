@@ -17,6 +17,8 @@ const PlaceholderPage = lazy(() => import('./pages/PlaceholderPage'))
 const NewPatientPage = lazy(() => import('./features/patients/registration/NewPatientPage'))
 const PatientsPage = lazy(() => import('./features/patients/records/PatientsPage'))
 const PatientProfilePage = lazy(() => import('./features/patients/records/PatientProfilePage'))
+const PatientEditPage = lazy(() => import('./features/patients/records/PatientEditPage'))
+const PatientCardPage = lazy(() => import('./features/patients/records/PatientCardPage'))
 
 function RootLayout() {
   return (
@@ -47,11 +49,18 @@ const router = createBrowserRouter(
             {/* المعرّف الداخلي فقط، لا الرقم الوطني */}
             <Route path="/patients/:patientId" element={<PatientProfilePage />} />
           </Route>
+          <Route element={<RequirePermission permission={['patients.view', 'patients.manage']} />}>
+            <Route path="/patients/:patientId/edit" element={<PatientEditPage />} />
+          </Route>
           {PLACEHOLDER_ITEMS.map((item) => (
             <Route key={item.to} element={<RequirePermission permission={item.permission} />}>
               <Route path={`${item.to}/*`} element={<PlaceholderPage item={item} />} />
             </Route>
           ))}
+        </Route>
+        {/* بطاقة الطباعة: صفحة مستقلة دون القائمة الجانبية، تُطبع أو تُحفظ PDF من المتصفح */}
+        <Route element={<RequirePermission permission={['patients.view', 'data.export']} />}>
+          <Route path="/patients/:patientId/print" element={<PatientCardPage />} />
         </Route>
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
