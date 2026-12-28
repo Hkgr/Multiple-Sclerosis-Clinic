@@ -47,7 +47,7 @@ class FormRules
             "{$p}diagnosis" => ['required', self::lookup('diagnosis')],
         ] + self::optional($full, [
             "{$p}diagnosis_other" => ['string', 'max:150', "required_if:{$p}diagnosis,other", "prohibited_unless:{$p}diagnosis,other"],
-            "{$p}diagnosis_date" => ['date_format:Y-m-d', 'after:1900-01-01', 'before_or_equal:'.Clinic::today()->toDateString()],
+            "{$p}diagnosis_date" => ['date_format:Y-m-d', 'after:1900-01-01', 'before_or_equal:'.Clinic::today()->toDateString(), self::matchesPrecision("{$p}diagnosis_date_precision")],
             "{$p}phenotype" => ["prohibited_unless:{$p}diagnosis,ms", self::lookup('phenotype')],
             "{$p}disease_activity" => [self::lookup('disease_activity')],
             "{$p}mcdonald_2024_met" => [self::lookup('yes_no_na')],
@@ -109,6 +109,25 @@ class FormRules
             "{$p}phq9_severity" => [self::lookup('phq9_severity')],
             "{$p}notes" => ['string', 'max:5000'],
         ]);
+    }
+
+    /**
+     * تاريخ بدقة الشهر أو السنة يُحفظ كأول يوم منهما، حتى لا يُقرأ يوماً معروفاً.
+     * يُستخدم لتاريخ التسجيل وتاريخ التشخيص.
+     */
+    public static function matchesPrecision(string $precisionField): Closure
+    {
+        return function (string $attribute, mixed $value, Closure $fail) use ($precisionField) {
+            $precision = request()->input($precisionField);
+
+            if (! is_string($value) || ! preg_match('/^\d{4}-(\d{2})-(\d{2})$/', $value, $parts)) {
+                return;
+            }
+
+            if (($precision === 'month' && $parts[2] !== '01') || ($precision === 'year' && $parts[1].$parts[2] !== '0101')) {
+                $fail('validation.date_precision')->translate();
+            }
+        };
     }
 
     /** سجل يخص المريض نفسه وغير محذوف */

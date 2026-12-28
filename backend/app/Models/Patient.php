@@ -90,6 +90,11 @@ class Patient extends Model
         return $this->hasMany(NeuroAssessment::class);
     }
 
+    public function attachments(): HasMany
+    {
+        return $this->hasMany(Attachment::class);
+    }
+
     public function currentDiagnosis(): HasOne
     {
         return $this->hasOne(Diagnosis::class)->where('is_current', true);

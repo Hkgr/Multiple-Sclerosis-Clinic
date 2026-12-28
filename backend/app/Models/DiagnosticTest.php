@@ -30,7 +30,10 @@ class DiagnosticTest extends Model
         'rnfl_left_um' => ['oct'],
     ];
 
-    /** حسب جواب العيادة: لا يُعاد الفحص إذا كانت نتيجته إيجابية */
+    /**
+     * جواب العيادة: «لا تُعاد إن كانت إيجابية». بعد نتيجة إيجابية لا يُضاف سجل جديد للفحص نفسه،
+     * والتصحيح يكون بتعديل السجل الموجود. KFLC وOCT رقميان: لا يُحكم عليهما بإيجابي أو سلبي.
+     */
     public const POSITIVE = ['present', 'positive'];
 
     protected $guarded = [];
@@ -43,6 +46,28 @@ class DiagnosticTest extends Model
             'rnfl_right_um' => 'float',
             'rnfl_left_um' => 'float',
         ];
+    }
+
+    /**
+     * إعادة فحص إيجابي، أو نتيجة إيجابية ثانية للفحص نفسه. $current = السجل الذي يُعدَّل.
+     *
+     * @return array<string, string> [الحقل => مفتاح الرسالة]
+     */
+    public static function repeatProblems(Patient $patient, array $row, ?self $current = null): array
+    {
+        $type = $row['test_type'] ?? $current?->test_type;
+        $positiveElsewhere = $patient->diagnosticTests()->where('test_type', $type)->whereIn('result', self::POSITIVE)
+            ->when($current, fn ($query) => $query->whereKeyNot($current->id))->exists();
+
+        if (! $positiveElsewhere) {
+            return [];
+        }
+
+        if ($current === null || $current->test_type !== $type) {
+            return ['test_type' => 'test_repeat'];
+        }
+
+        return in_array($row['result'] ?? null, self::POSITIVE, true) ? ['result' => 'test_second_positive'] : [];
     }
 
     /**

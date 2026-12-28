@@ -5,6 +5,7 @@ namespace App\Http\Requests;
 use App\Models\NeuroAssessment;
 use App\Support\Assessments;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Support\Arr;
 use Illuminate\Validation\Validator;
 
 /** تقييم مستقل عن الزيارات، مثل التقييم الأساسي عند التسجيل. */
@@ -25,8 +26,9 @@ class AssessmentRequest extends FormRequest
     public function after(): array
     {
         return [function (Validator $validator) {
-            if (Assessments::isEmpty($this->all())) {
-                $validator->errors()->add('edss', __('validation.empty_assessment'));
+            // تقييم مستقل (مثل التقييم الأساسي) يحتاج نتيجة فعلية. الملاحظات وحدها لا تكفي، كما في الواجهة
+            if (Assessments::isEmpty(Arr::except($this->all(), 'notes'))) {
+                $validator->errors()->add('edss', __('validation.empty_assessment_result'));
             }
         }];
     }

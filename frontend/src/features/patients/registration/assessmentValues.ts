@@ -84,13 +84,13 @@ const clean = (value: string) => toAsciiDigits(value).trim()
 const INTEGER = /^\d+$/
 const DECIMAL = /^\d+(\.\d+)?$/
 
-/** الحقول التي تُعدّ نتيجة (مثل Assessments::isEmpty): التاريخ والفاحص وحدهما لا يكفيان */
+/** الحقول التي تُعدّ نتيجة، كما في AssessmentRequest: التاريخ والفاحص والملاحظات وحدها لا تكفي */
 const RESULT_FIELDS = [
   ...FS_SCORES.map((score) => score.name),
   ...POWER_SCORES.map((score) => score.name),
   'edss', 'walking_distance_m', 'walking_aid', 'visual_acuity_right', 'visual_acuity_left', 'rapd',
   'color_vision_right', 'color_vision_left', 't25fw_steps', 't25fw_trial1_sec', 't25fw_trial2_sec',
-  'sdmt_correct', 'phq9_severity', 'notes',
+  'sdmt_correct', 'phq9_severity',
 ] as const
 
 export function hasResult(values: AssessmentFormValues) {
@@ -126,7 +126,7 @@ export const assessmentFormSchema = z.custom<AssessmentFormValues>().superRefine
     number('t25fw_trial2_sec', 0.1, 999, false)
   }
   if (clean(values.notes).length > 5000) add('notes', 'الحد الأقصى 5000 محرف.')
-  if (!hasResult(values)) add('edss', 'أدخل نتيجة واحدة على الأقل: التاريخ والفاحص وحدهما لا يكفيان.')
+  if (!hasResult(values)) add('edss', 'أدخل نتيجة واحدة على الأقل: التاريخ والفاحص والملاحظات وحدها لا تكفي.')
 })
 
 export function toAssessmentPayload(values: AssessmentFormValues): JsonBody {

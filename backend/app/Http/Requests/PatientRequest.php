@@ -3,8 +3,10 @@
 namespace App\Http\Requests;
 
 use App\Models\DiagnosticTest;
+use App\Models\Patient;
 use App\Support\Clinic;
 use App\Support\Digits;
+use Closure;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -16,8 +18,8 @@ class PatientRequest extends FormRequest
     protected function prepareForValidation(): void
     {
         foreach (['national_id', 'phone', 'relative_phone'] as $field) {
-            if ($this->has($field)) {
-                $this->merge([$field => Digits::toAscii($this->input($field))]);
+            if (is_string($this->input($field))) {
+                $this->merge([$field => trim(Digits::toAscii($this->input($field)))]);
             }
         }
     }
@@ -28,9 +30,15 @@ class PatientRequest extends FormRequest
         $isUpdate = $patient !== null;
 
         $rules = [
-            'national_id' => ['required', 'string', 'max:30', Rule::unique('patients')->ignore($patient)],
+            // نص لا رقم: الأصفار في البداية جزء من الرقم الوطني
+            'national_id' => ['required', 'string', 'max:30', self::uniqueNationalId($patient)],
             'hospital_id' => ['required', 'integer', Rule::exists('hospitals', 'id')],
-            'registration_date' => ['required', 'date_format:Y-m-d', 'after:1950-01-01', 'before_or_equal:'.Clinic::today()->toDateString()],
+            'registration_date' => [
+                'required', 'date_format:Y-m-d', 'after:1950-01-01', 'before_or_equal:'.Clinic::today()->toDateString(),
+                FormRules::matchesPrecision('registration_date_precision'),
+            ],
+            // جواب العيادة: يكفي الشهر والسنة. القيمة الافتراضية day
+            'registration_date_precision' => [$isUpdate ? 'required' : 'sometimes', 'required', FormRules::lookup('date_precision')],
             'full_name' => ['required', 'string', 'max:150'],
             'sex' => ['required', FormRules::lookup('sex')],
             'follow_up_status' => [$isUpdate ? 'required' : 'sometimes', 'required', FormRules::lookup('follow_up_status')],
@@ -52,7 +60,8 @@ class PatientRequest extends FormRequest
                 'ebv_history' => [FormRules::lookup('yes_no_unknown')],
                 'family_history_ms' => [FormRules::lookup('yes_no_unknown')],
                 'research_consent' => ['boolean'],
-                'consent_date' => ['date_format:Y-m-d', 'after:1950-01-01', 'before_or_equal:'.Clinic::today()->toDateString()],
+                // الموافقة لا تُفترض: نعم أو لا صريحة، والتاريخ مع «نعم» فقط
+                'consent_date' => ['date_format:Y-m-d', 'after:1950-01-01', 'before_or_equal:'.Clinic::today()->toDateString(), self::onlyWithConsent()],
                 'no_comorbidities' => ['boolean'],
                 'no_known_allergies' => ['boolean'],
                 'reproductive_status' => ['prohibited_unless:sex,female', FormRules::lookup('reproductive_status')],
@@ -103,6 +112,29 @@ class PatientRequest extends FormRequest
                 $validator->errors()->add('sex', __('validation.has_pregnancies'));
             }
         }];
+    }
+
+    /** الرقم الوطني فريد بين كل المرضى، والمحذوف منهم أيضاً، مع رسالة تبيّن أيهما */
+    public static function uniqueNationalId(?Patient $patient): Closure
+    {
+        return function (string $attribute, mixed $value, Closure $fail) use ($patient) {
+            $existing = Patient::withTrashed()->where('national_id', $value)
+                ->when($patient, fn ($query) => $query->whereKeyNot($patient->id))->first();
+
+            if ($existing) {
+                $fail($existing->trashed() ? 'validation.national_id_deleted' : 'validation.national_id_taken')
+                    ->translate(['code' => $existing->code]);
+            }
+        };
+    }
+
+    private static function onlyWithConsent(): Closure
+    {
+        return function (string $attribute, mixed $value, Closure $fail) {
+            if ($value !== null && ! in_array(request()->input('research_consent'), [true, 1, '1', 'true'], true)) {
+                $fail('validation.consent_date')->translate();
+            }
+        };
     }
 
     private function ownRecord(string $table): array

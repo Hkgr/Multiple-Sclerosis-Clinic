@@ -2532,6 +2532,99 @@
                 "id": 3,
                 "name": "طبيب تجريبي"
             }
-        ]
+        ],
+        "diagnostic_tests": [
+            {
+                "code": "csf_ocb",
+                "results": [
+                    "present",
+                    "absent",
+                    "not_done"
+                ],
+                "fields": [],
+                "no_repeat_when": [
+                    "present",
+                    "positive"
+                ]
+            },
+            {
+                "code": "kflc",
+                "results": [
+                    "not_done"
+                ],
+                "fields": [
+                    "kflc_index"
+                ],
+                "no_repeat_when": [
+                    "present",
+                    "positive"
+                ]
+            },
+            {
+                "code": "aqp4_igg",
+                "results": [
+                    "negative",
+                    "positive",
+                    "not_done"
+                ],
+                "fields": [
+                    "method"
+                ],
+                "no_repeat_when": [
+                    "present",
+                    "positive"
+                ]
+            },
+            {
+                "code": "mog_igg",
+                "results": [
+                    "negative",
+                    "positive",
+                    "not_done"
+                ],
+                "fields": [
+                    "method"
+                ],
+                "no_repeat_when": [
+                    "present",
+                    "positive"
+                ]
+            },
+            {
+                "code": "vep",
+                "results": [
+                    "normal",
+                    "abnormal",
+                    "not_done"
+                ],
+                "fields": [],
+                "no_repeat_when": [
+                    "present",
+                    "positive"
+                ]
+            },
+            {
+                "code": "oct",
+                "results": [
+                    "not_done"
+                ],
+                "fields": [
+                    "rnfl_right_um",
+                    "rnfl_left_um"
+                ],
+                "no_repeat_when": [
+                    "present",
+                    "positive"
+                ]
+            }
+        ],
+        "attachments": {
+            "max_kb": 10240,
+            "types": [
+                "application\/pdf",
+                "image\/jpeg",
+                "image\/png"
+            ]
+        }
     }
 }

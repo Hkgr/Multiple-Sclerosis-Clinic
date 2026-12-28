@@ -4,6 +4,14 @@ import { getParsed } from '../../lib/request'
 const optionSchema = z.object({ code: z.string(), label_ar: z.string(), label_en: z.string() })
 const hospitalSchema = z.object({ id: z.number(), code: z.string(), name_ar: z.string(), name_en: z.string() })
 const doctorSchema = z.object({ id: z.number(), name: z.string() })
+/** قواعد فحوص 1.4 كما في الخادم: النتائج الممكنة، والحقول الخاصة بالفحص، ونتائج تمنع إعادته */
+const diagnosticTestRuleSchema = z.object({
+  code: z.string(),
+  results: z.array(z.string()),
+  fields: z.array(z.string()),
+  no_repeat_when: z.array(z.string()),
+})
+const attachmentLimitsSchema = z.object({ max_kb: z.number(), types: z.array(z.string()) })
 
 export const lookupsSchema = z.object({
   data: z.object({
@@ -11,6 +19,8 @@ export const lookupsSchema = z.object({
     // اختياريان في التحقق حتى لا تنكسر الشاشات التي تحتاج options فقط
     hospitals: z.array(hospitalSchema).default([]),
     doctors: z.array(doctorSchema).default([]),
+    diagnostic_tests: z.array(diagnosticTestRuleSchema).default([]),
+    attachments: attachmentLimitsSchema.default({ max_kb: 0, types: [] }),
   }),
 })
 
@@ -18,6 +28,8 @@ export type LookupOption = z.infer<typeof optionSchema>
 export type LookupOptions = Record<string, LookupOption[]>
 export type Hospital = z.infer<typeof hospitalSchema>
 export type Doctor = z.infer<typeof doctorSchema>
+export type DiagnosticTestRule = z.infer<typeof diagnosticTestRuleSchema>
+export type AttachmentLimits = z.infer<typeof attachmentLimitsSchema>
 export type Lookups = z.infer<typeof lookupsSchema>['data']
 
 export async function fetchLookups(): Promise<Lookups> {

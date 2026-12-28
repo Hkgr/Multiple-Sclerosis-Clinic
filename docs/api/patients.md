@@ -7,7 +7,7 @@
 | `GET /lookups` | أي مستخدم | كل القوائم المنسدلة والمستشفيات بطلب واحد |
 | `GET /patients` | `patients.view` | القائمة والبحث |
 | `GET /patients/{id}` | `patients.view` | ملف المريض (يُسجَّل العرض في سجل العمليات) |
-| `POST /patients` | `patients.manage` و`clinical.manage` | تسجيل مريض مع تشخيصه |
+| `POST /patients` | `patients.manage` و`clinical.manage` | تسجيل مريض مع تشخيصه. يقبل `Idempotency-Key` |
 | `PUT /patients/{id}` | `patients.manage` | تعديل البيانات الأساسية (1.1) |
 | `PUT /patients/{id}/history` | `clinical.manage` | تاريخ المرض (1.2) |
 | `POST /patients/{id}/diagnoses` | `clinical.manage` | تشخيص جديد، والقديم يبقى بـ `is_current: false` |
@@ -16,6 +16,7 @@
 | `PUT /patients/{id}/diagnostic-tests/{id}` | `clinical.manage` | تعديل فحص. الحذف `DELETE` يحتاج `patients.delete` |
 | `DELETE /patients/{id}` | `patients.delete` | حذف قابل للاستعادة |
 | `POST /patients/{id}/restore` | `patients.delete` | استعادة مريض محذوف |
+| `…/patients/{id}/attachments` | حسب نوع المرفق | الموافقة الموقّعة والتقارير: [attachments.md](attachments.md) |
 
 ## القوائم
 
@@ -32,7 +33,13 @@
 | `history.symptoms[].neuro_system` | `neuro_system` |
 | `diagnosis`, `phenotype`, `disease_activity`, `diagnostic_pathway`, `dit_met`, `alternatives_excluded` | بنفس الاسم |
 | `mcdonald_2024_met` | `yes_no_na` |
-| `diagnosis_date_precision` | `date_precision` |
+| `registration_date_precision`, `diagnosis_date_precision` | `date_precision` |
+| `diagnostic_tests[].test_type`, `.result`, `.method` | `diagnostic_test`, `diagnostic_test_result`, `antibody_method` |
+
+ويرجع مع القوائم قواعد يحتاجها النموذج، حتى لا تُكرَّر في الواجهة:
+
+- `diagnostic_tests`: لكل فحص `{ code, results, fields, no_repeat_when }`: النتائج المسموحة له، وحقوله الخاصة (`method`, `kflc_index`, `rnfl_right_um`, `rnfl_left_um`)، والنتائج التي تمنع تكراره.
+- `attachments`: `{ max_kb, types }`: الحد الأعلى لحجم الملف كما يقبله الخادم فعلاً (الأصغر بين 10 م.ب وحدود PHP)، وأنواع MIME المقبولة.
 | `findings[].category` | `dx_evidence`, `dis_region`, `dit_evidence`, `dx_supportive`, `exclusion_test` (و`code` من نفس القائمة) |
 
 ## البحث
@@ -45,7 +52,8 @@
 
 ```json
 {
-  "national_id": "…", "hospital_id": 1, "registration_date": "2026-01-10", "full_name": "…", "sex": "female",
+  "national_id": "…", "hospital_id": 1, "registration_date": "2026-03-01", "registration_date_precision": "month",
+  "full_name": "…", "sex": "female", "research_consent": true, "consent_date": "2026-03-10",
   "phone": null, "birth_year": 1990, "birth_month": 4,
   "comorbidities": [{ "comorbidity": "diabetes", "details": null }],
   "allergies": [{ "allergen": "…", "reaction": "…" }],
@@ -59,6 +67,49 @@
 ```
 
 الإلزامي: `national_id`, `hospital_id`, `registration_date`, `full_name`, `sex`, `diagnosis.diagnosis`. الباقي اختياري. أسماء كل الحقول كما ترجع من `GET /patients/{id}`.
+
+المريض والتاريخ والتشخيص وأسسه والفحوص والحساسية والأدوية والأمراض المرافقة تُحفظ في معاملة واحدة: أي خطأ في جزء منها يُلغي الطلب كله. التقييم الأساسي والمرفقات طلبات مستقلة بعد الإنشاء.
+
+### الرقم الوطني
+
+- هو كود المريض المعتمد (جواب المشفى). `id` و`code` (`MS-0142`) يبقيان للاستخدام الداخلي والعرض.
+- يُحفظ نصاً كما هو بعد حذف المسافات وتحويل الأرقام العربية والفارسية، فتبقى الأصفار في البداية.
+- لا يتكرر، ولا مع مريض محذوف. الرسالة على `national_id` تذكر رمز المريض الموجود، وتختلف للمحذوف: «يعود لمريض محذوف (MS-…)، يمكن استعادة سجله».
+- إرسالان متزامنان بالرقم نفسه: القيد الفريد في القاعدة يحسم، والثاني يأخذ 422 بالرسالة نفسها، لا 500.
+
+### `Idempotency-Key`: إعادة الطلب بعد انقطاع الاتصال
+
+إن انقطع الاتصال بعد الإرسال فلا تعرف الواجهة هل حُفظ المريض. لذلك يحمل كل إنشاء مفتاح محاولة، ويُعاد الطلب نفسه بالمفتاح نفسه:
+
+```http
+POST /api/patients
+Idempotency-Key: 2f0c6c0e-8a59-4a55-b0f8-3f6f3c9a1d27
+```
+
+| الحالة | الجواب |
+|---|---|
+| مفتاح جديد | يُنفَّذ الطلب عادياً |
+| المفتاح نفسه والطلب نفسه بعد نجاحه | 201 بالسجل المحفوظ نفسه، مع ترويسة `Idempotent-Replayed: true`. لا يُنشأ سجل ثانٍ |
+| المفتاح نفسه بطلب مختلف | 422 على `idempotency_key` |
+| طلب فشل (422 أو خطأ خادم) | لا يُحفظ المفتاح، فتجوز إعادة المحاولة به |
+| 422 لأن المحاولة نفسها اكتملت في طلب متزامن بين فحص المفتاح والتحقق (مثلاً «الرقم الوطني مسجّل» والمسجِّل هو هذه المحاولة) | يُفحص المفتاح مرة ثانية بعد الرفض، فيرجع 201 بالسجل المحفوظ مع `Idempotent-Replayed: true` بدل الـ 422 |
+| المحاولة نجحت ثم حُذف سجلها (حذف قابل للاستعادة) | **409** `{ "message": "…", "reason": "deleted" }` مع `Idempotent-Replayed: true`. لا يرجع السجل المحذوف كأنه نجاح، ولا يُنشأ سجل جديد |
+| مفتاح بصيغة خاطئة | 422 على `idempotency_key` (16 إلى 100 محرف من `A-Z a-z 0-9 _ -`) |
+
+- المفتاح يخص المستخدم ونوع الطلب (والمريض في الطلبات المتداخلة)، ويُحفظ مع السجل في المعاملة نفسها. وطلبان متزامنان بالمفتاح نفسه ينتجان سجلاً واحداً.
+- بصمة الطلب SHA-256 لحقوله (ولمحتوى الملف في المرفقات). المفاتيح تُحذف بعد 7 أيام (`model:prune` يومياً، ويحتاج cron لـ `schedule:run`).
+- المفتاح اختياري: بدونه يعمل الطلب كما كان.
+- يقبله: `POST /patients`، و`POST /patients/{id}/assessments`، و`POST /patients/{id}/attachments`.
+- وجود مريض بالرقم الوطني نفسه **ليس** دليلاً على نجاح المحاولة الحالية، لذلك لا تبحث الواجهة بالرقم الوطني لتتحقق.
+- الـ 409 جواب نهائي: المريض المحذوف يُستعاد بـ `POST /patients/{id}/restore` لمن يملك `patients.delete`، ورقمه الوطني يبقى محجوزاً له. التقييم أو المرفق المحذوف يُعاد إنشاؤه، إن لزم، بمحاولة جديدة ومفتاح جديد.
+
+**الاختبارات:** `PatientRegistrationTest` يحاكي حالات السباق في عملية واحدة (إدخال سجل منافس قبل التحقق أو بعده). `RealConcurrencyTest` يشغّلها فعلاً: عمليات PHP مستقلة، لكل منها اتصال MariaDB خاص، تبدأ عند حاجز زمني واحد، على قاعدة اختبار اسمها ينتهي بـ `_test` فقط (يتخطى SQLite). يكتب في القاعدة فعلاً، ثم يُفرغ جداولها قبل كل اختبار وبعده.
+
+### الموافقة البحثية
+
+- `research_consent`: `true` أو `false` صراحة، أو يُحذف إن لم تُسجَّل. لا قيمة افتراضية.
+- `consent_date` يُقبل مع `research_consent: true` فقط.
+- التسجيل السريري لا يتوقف على الموافقة، والموافقة لا تعني الأهلية للدراسة: يدخلها المريض فقط إذا شُخّص بالمرض.
 
 ## فحوص التشخيص (1.4)
 
@@ -81,7 +132,15 @@
 | `kflc` | `not_done` فقط | `kflc_index` |
 | `oct` | `not_done` فقط | `rnfl_right_um`, `rnfl_left_um` |
 
-`test_date` و`notes` اختياريان. إعادة فحص كانت نتيجته `present` أو `positive` ترجع 422 على `confirm_repeat`: اعرض الرسالة، وبعد موافقة الطبيب أعد الطلب مع `confirm_repeat: true`.
+`test_date` و`notes` اختياريان. مع `not_done` لا تُقبل القيم ولا الطريقة ولا التاريخ (تبقى الملاحظات). القيم الرقمية تُحفظ كما هي، ولا يحكم الخادم عليها بإيجابي أو سلبي.
+
+**الفحص الإيجابي لا يُعاد** (جواب المشفى: «لا تُعاد إن كانت إيجابية»):
+
+- بعد نتيجة `present` أو `positive`، أي سجل جديد لنفس `test_type` يرجع 422 على `test_type`. لا يوجد تجاوز (`confirm_repeat` أُزيل).
+- التصحيح يكون بتعديل السجل نفسه (`PUT`)، مثلاً من `present` إلى `absent`.
+- تعديل سجل آخر ليصبح إيجابياً ثانياً يرجع 422 على `result`.
+- الفحص السلبي أو الذي لم يُجرَ يمكن إعادته.
+- الشرط يُفحص تحت قفل على صف المريض، فطلبان متزامنان لا ينتجان إيجابيين.
 
 ## التعديل (`PUT`)
 
@@ -94,8 +153,11 @@
 ## قواعد
 
 - `null` = لم يُسجَّل، وهو مختلف عن `unknown` (سُئل المريض ولا يعرف).
-- الأرقام العربية (٠١٢) في الرقم الوطني والهاتف تُحوَّل إلى 012.
+- الأرقام العربية والفارسية (٠١٢، ۰۱۲) في الرقم الوطني والهاتف تُحوَّل إلى 012، وتُحذف المسافات حولها.
+- `registration_date` تاريخ كامل دائماً. إذا عُرف الشهر أو السنة فقط (جواب المشفى: «الشهر والسنة يكفيان»)، أرسل أول يوم منها مع `registration_date_precision` = `month` أو `year`. الافتراضي `day`. تاريخ بدقة الشهر لا يقع في أول الشهر يرجع 422، وقيد في القاعدة يمنعه أيضاً.
+- الميزات المعتمدة على التاريخ تحترم الدقة: تنبيه «MRI متأخر» يحسب من **نهاية** الشهر أو السنة، فلا يظهر قبل أن يكون مؤكداً.
 - `phenotype` فقط مع `diagnosis = ms`، و`diagnosis_other` إلزامي مع `other` فقط.
-- `diagnosis_date` تاريخ كامل دائماً. إذا عُرف الشهر أو السنة فقط، أرسل أول يوم منها مع `diagnosis_date_precision` = `month` أو `year`.
+- `diagnosis_date` بالقاعدة نفسها مع `diagnosis_date_precision`. تاريخ لا يطابق دقته يرجع 422.
+- `history`: سنة أول عرض اختيارية، إلا إن أُرسل الشهر. الصفر قيمة صحيحة للانتكاسات، وانتكاسات آخر 12 شهراً لا تتجاوز المجموع.
 - `reproductive_status` للإناث فقط.
 - `no_comorbidities: true` لا يُقبل مع أمراض مرافقة، وكذلك `no_known_allergies` مع الحساسية.

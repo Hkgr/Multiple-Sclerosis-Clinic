@@ -17,6 +17,8 @@ use App\Models\Patient;
 use App\Services\AlertService;
 use App\Support\ArabicText;
 use App\Support\Digits;
+use App\Support\Idempotency;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -24,6 +26,7 @@ use Illuminate\Http\Response;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\ValidationException;
 
 class PatientController extends Controller
 {
@@ -77,26 +80,41 @@ class PatientController extends Controller
         return new PatientResource($patient);
     }
 
+    /**
+     * المريض وقوائمه وتشخيصه وتاريخ مرضه وفحوصه في معاملة واحدة: أي خطأ لا يترك شيئاً محفوظاً.
+     * التقييم الأساسي والمرفقات طلبات مستقلة بعد الحفظ.
+     */
     public function store(PatientRequest $request): JsonResponse
     {
         $data = $request->validated();
 
-        $patient = DB::transaction(function () use ($data) {
-            $patient = Patient::create(Arr::except($data, [...self::LISTS, 'diagnosis', 'history', 'diagnostic_tests']));
-            $this->saveLists($patient, $data);
-            $this->saveDiagnosis(new Diagnosis(['patient_id' => $patient->id, 'is_current' => true]), $data['diagnosis']);
+        try {
+            $response = Idempotency::create($request, 'patients', function () use ($data) {
+                $patient = Patient::create(Arr::except($data, [...self::LISTS, 'diagnosis', 'history', 'diagnostic_tests']));
+                $this->saveLists($patient, $data);
+                $this->saveDiagnosis(new Diagnosis(['patient_id' => $patient->id, 'is_current' => true]), $data['diagnosis']);
 
-            if (! empty($data['history'])) {
-                $this->saveHistory($patient, $data['history']);
-            }
+                if (! empty($data['history'])) {
+                    $this->saveHistory($patient, $data['history']);
+                }
 
-            $patient->diagnosticTests()->createMany($data['diagnostic_tests'] ?? []);
+                $patient->diagnosticTests()->createMany($data['diagnostic_tests'] ?? []);
 
-            return $patient;
-        });
-        $this->alerts->refreshPatient($patient->id);
+                return $patient;
+            });
+        } catch (UniqueConstraintViolationException $exception) {
+            // طلبان بالرقم الوطني نفسه في اللحظة نفسها: الثاني يرفضه القيد، ويأخذ رسالة التكرار المعتادة
+            throw_unless(str_contains($exception->getMessage(), 'uq_patients_national_id'), $exception);
+            $existing = Patient::withTrashed()->where('national_id', $data['national_id'])->first() ?? throw $exception;
 
-        return (new PatientResource($patient->fresh()))->response()->setStatusCode(201);
+            throw ValidationException::withMessages(['national_id' => __(
+                $existing->trashed() ? 'validation.national_id_deleted' : 'validation.national_id_taken', ['code' => $existing->code]
+            )]);
+        }
+
+        $this->alerts->refreshPatient($response->getData()->data->id);
+
+        return $response;
     }
 
     public function update(PatientRequest $request, Patient $patient): PatientResource
