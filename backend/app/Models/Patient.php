@@ -32,6 +32,15 @@ class Patient extends Model
         ];
     }
 
+    /**
+     * آخر 3 محارف من الرقم الوطني للتمييز بين المرضى، أو null للرقم الأقصر من 7 حتى لا يُكشف معظمه.
+     * القائمة والتصدير والبطاقة المطبوعة لا تحمل غيرها.
+     */
+    public function nationalIdTail(): ?string
+    {
+        return mb_strlen((string) $this->national_id) >= 7 ? mb_substr($this->national_id, -3) : null;
+    }
+
     /** رمز العرض في لوحة التحكم، مثل MS-0142. مشتق من id ولا يتغير */
     protected function code(): Attribute
     {

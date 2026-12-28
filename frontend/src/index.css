@@ -160,3 +160,19 @@ html {
     transition-duration: 1ms !important;
   }
 }
+
+/* ───────────────────────── Print ───────────────────────── */
+
+/* بطاقة المريض: A4 بهوامش ثابتة، وخلفية بيضاء، والألوان كما هي (شارات الحالة) */
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm 12mm 14mm;
+  }
+  html,
+  body {
+    background: #fff !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}

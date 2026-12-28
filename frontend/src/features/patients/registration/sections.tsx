@@ -7,9 +7,10 @@ import { useFieldError } from '../../../components/form/useFieldError'
 import { clinicToday, MONTH_NAMES } from '../../../lib/format'
 import type { DiagnosticTestRule, Lookups } from '../../lookups/api'
 import { lookupOptions } from '../../lookups/hooks'
-import { DIS_REGIONS_TOTAL, FINDING_OTHER, NOT_DONE, NUMERIC_TEST_FIELDS, type FindingCategory, type PatientFormValues } from './patientValues'
+import { DIS_REGIONS_TOTAL, FINDING_OTHER, NOT_DONE, NUMERIC_TEST_FIELDS, type FindingCategory, type FormMode, type PatientFormValues } from './patientValues'
 
-type SectionProps = { lookups: Lookups }
+/** mode: edit = تعديل البيانات الأساسية بعد التسجيل (دون التشخيص ودون رفع ملف) */
+type SectionProps = { lookups: Lookups; mode?: FormMode }
 
 const options = (lookups: Lookups, category: string): Option[] =>
   lookupOptions(lookups, category).map((option) => ({ value: option.code, label: option.label_ar }))
@@ -26,7 +27,7 @@ const subheading = 'col-span-full mt-1 border-t border-navy-800/[0.06] pt-4 text
 
 /* ───────────── 01 البيانات الأساسية ───────────── */
 
-export function CoreFields({ lookups }: SectionProps) {
+export function CoreFields({ lookups, mode = 'create' }: SectionProps) {
   const { setValue } = useFormContext<PatientFormValues>()
   const [diagnosis, precision] = useWatch<PatientFormValues, ['diagnosis', 'registration_precision']>({ name: ['diagnosis', 'registration_precision'] })
   const previous = useRef(diagnosis)
@@ -57,15 +58,19 @@ export function CoreFields({ lookups }: SectionProps) {
       {precision === 'month' && <SelectField name="registration_month" label="شهر التسجيل" required options={MONTH_OPTIONS} ltrOptions placeholder="اختر الشهر" />}
       {precision === 'year' && <span className="hidden lg:block" aria-hidden="true" />}
 
-      <SelectField name="diagnosis" label="التشخيص" required options={options(lookups, 'diagnosis')} placeholder="اختر التشخيص" />
-      {diagnosis === 'other' && <TextField name="diagnosis_other" label="التشخيص الآخر" required className="sm:col-span-1 lg:col-span-2" />}
+      {mode === 'create' && (
+        <>
+          <SelectField name="diagnosis" label="التشخيص" required options={options(lookups, 'diagnosis')} placeholder="اختر التشخيص" />
+          {diagnosis === 'other' && <TextField name="diagnosis_other" label="التشخيص الآخر" required className="sm:col-span-1 lg:col-span-2" />}
+        </>
+      )}
     </div>
   )
 }
 
 /* ───────────── 02 المعلومات الشخصية والاجتماعية ───────────── */
 
-export function PersonalSection({ lookups }: SectionProps) {
+export function PersonalSection({ lookups, mode = 'create' }: SectionProps) {
   const sex = useWatch<PatientFormValues, 'sex'>({ name: 'sex' })
   return (
     <div className={grid}>
@@ -97,7 +102,11 @@ export function PersonalSection({ lookups }: SectionProps) {
       )}
 
       <p className={subheading}>حالة المتابعة</p>
-      <SelectField name="follow_up_status" label="حالة المتابعة" options={options(lookups, 'follow_up_status')} placeholder="غير محدد (قيد المتابعة افتراضياً)" />
+      {mode === 'edit' ? (
+        <SelectField name="follow_up_status" label="حالة المتابعة" required options={options(lookups, 'follow_up_status')} placeholder="اختر حالة المتابعة" />
+      ) : (
+        <SelectField name="follow_up_status" label="حالة المتابعة" options={options(lookups, 'follow_up_status')} placeholder="غير محدد (قيد المتابعة افتراضياً)" />
+      )}
       <TextField name="follow_up_status_date" label="تاريخ حالة المتابعة" type="date" min="1950-01-02" max={clinicToday()} />
       <TextField name="notes" label="ملاحظات عامة" multiline className="col-span-full" />
     </div>
@@ -367,7 +376,7 @@ export function BasisSection({ lookups }: SectionProps) {
 
 /* ───────────── 07 الموافقة البحثية والمرفقات ───────────── */
 
-export function ConsentSection({ lookups }: SectionProps) {
+export function ConsentSection({ lookups, mode = 'create' }: SectionProps) {
   const { setValue } = useFormContext<PatientFormValues>()
   const [consent, file] = useWatch<PatientFormValues, ['research_consent', 'consent_file']>({ name: ['research_consent', 'consent_file'] })
   const fileError = useFieldError('consent_file')
@@ -385,14 +394,16 @@ export function ConsentSection({ lookups }: SectionProps) {
       {consent === 'yes' && (
         <>
           <TextField name="consent_date" label="تاريخ الموافقة" type="date" min="1950-01-02" max={clinicToday()} />
-          <FilePicker
-            label="نسخة الموافقة الموقّعة (اختياري)"
-            limits={lookups.attachments}
-            file={file}
-            error={fileError}
-            hint="تُرفع بعد حفظ المريض."
-            onChange={(picked) => setValue('consent_file', picked, { shouldDirty: true })}
-          />
+          {mode === 'create' && (
+            <FilePicker
+              label="نسخة الموافقة الموقّعة (اختياري)"
+              limits={lookups.attachments}
+              file={file}
+              error={fileError}
+              hint="تُرفع بعد حفظ المريض."
+              onChange={(picked) => setValue('consent_file', picked, { shouldDirty: true })}
+            />
+          )}
         </>
       )}
       <p className="col-span-full text-xs leading-relaxed text-navy-800/60">

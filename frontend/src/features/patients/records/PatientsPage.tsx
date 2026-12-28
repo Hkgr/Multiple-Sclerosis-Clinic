@@ -1,14 +1,17 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { ChevronLeft, ChevronRight, LoaderCircle, Plus, Search, Trash2, Users, X } from 'lucide-react'
+import { useMutation } from '@tanstack/react-query'
+import { ChevronLeft, ChevronRight, Columns3, Download, FolderOpen, LoaderCircle, Pencil, Plus, Printer, Search, Trash2, Users, X } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import { toast } from 'sonner'
 import { Card, InlineError, Skeleton } from '../../../components/ui/PageState'
+import { toApiError } from '../../../lib/apiError'
 import { ageFrom, countLabel, formatCount, formatPartialDate, type CountForms } from '../../../lib/format'
 import { usePageTitle } from '../../../lib/usePageTitle'
 import { usePermissions } from '../../auth/hooks'
 import { lookupOptions, useLookupLabel, useLookups } from '../../lookups/hooks'
-import { EMPTY_FILTERS, PER_PAGE, type ListPatient, type PatientFilters } from './api'
+import { ALL_COLUMNS, COLUMNS, downloadPatientsCsv, EMPTY_FILTERS, PER_PAGE, type ColumnKey, type ListPatient, type PatientFilters } from './api'
 import { diagnosisText, FOLLOW_UP_TONE, hospitalName } from './display'
-import { usePatientListState, usePatients } from './hooks'
+import { useColumnState, usePatientListState, usePatients } from './hooks'
 
 const SEARCH_DELAY_MS = 350
 
@@ -29,6 +32,8 @@ export default function PatientsPage() {
   const patients = usePatients(filters)
   const resultsHeading = useRef<HTMLHeadingElement>(null)
   const canRegister = can('patients.manage') && can('clinical.manage')
+  const { columns, toggle, reset } = useColumnState()
+  const actions: RowActions = { edit: can('patients.manage'), print: can('data.export') }
 
   const page = patients.data
   const lastPage = page?.meta.last_page ?? 1
@@ -65,20 +70,24 @@ export default function PatientsPage() {
 
       <Filters filters={filters} update={update} canSeeDeleted={can('patients.delete')} />
 
-      <Card className="mt-4 overflow-hidden" aria-labelledby="results-heading">
+      <Card className="mt-4" aria-labelledby="results-heading">
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 pt-4 pb-3">
           <h2 id="results-heading" ref={resultsHeading} tabIndex={-1} className="font-display text-base font-semibold focus:outline-none">
             {filters.deleted ? 'المرضى المحذوفون' : 'سجل المرضى'}
           </h2>
-          <p className="flex items-center gap-2 text-sm text-navy-800/65" aria-live="polite">
-            {patients.isFetching && page && (
-              <>
-                <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
-                <span className="sr-only">جارٍ التحديث</span>
-              </>
-            )}
-            {page && <ResultCount total={page.meta.total} filtered={hasFilters(filters)} />}
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="me-1 flex items-center gap-2 text-sm text-navy-800/65" aria-live="polite">
+              {patients.isFetching && page && (
+                <>
+                  <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+                  <span className="sr-only">جارٍ التحديث</span>
+                </>
+              )}
+              {page && <ResultCount total={page.meta.total} filtered={hasFilters(filters)} />}
+            </p>
+            <ColumnsMenu columns={columns} onToggle={toggle} onReset={reset} />
+            {can('data.export') && <ExportButton filters={filters} columns={columns} total={page?.meta.total ?? 0} />}
+          </div>
         </div>
 
         {patients.isPending ? (
@@ -93,8 +102,8 @@ export default function PatientsPage() {
           <EmptyState filtered={hasFilters(filters)} deleted={filters.deleted} canRegister={canRegister} onClear={() => update(EMPTY_FILTERS)} />
         ) : (
           <div aria-busy={patients.isPlaceholderData} className={patients.isPlaceholderData ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
-            <PatientTable patients={patients.data.data} />
-            <PatientCards patients={patients.data.data} />
+            <PatientTable patients={patients.data.data} columns={columns} actions={actions} />
+            <PatientCards patients={patients.data.data} columns={columns} actions={actions} />
             <Pagination page={patients.data.meta.current_page} lastPage={lastPage} total={patients.data.meta.total} onChange={goTo} />
           </div>
         )}
@@ -109,6 +118,105 @@ const RESULTS: CountForms = { one: 'نتيجة واحدة', two: 'نتيجتان
 function ResultCount({ total, filtered }: { total: number; filtered: boolean }) {
   if (total === 0) return null
   return <span>{countLabel(total, filtered ? RESULTS : PATIENTS)}</span>
+}
+
+/* ───────────── الأعمدة والتصدير ───────────── */
+
+/** قائمة الأعمدة الظاهرة. تُغلق بـ Escape (والتركيز يعود للزر) أو بالنقر خارجها */
+function ColumnsMenu({ columns, onToggle, onReset }: { columns: ColumnKey[]; onToggle: (key: ColumnKey) => void; onReset: () => void }) {
+  const [open, setOpen] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  const id = useId()
+  const hidden = ALL_COLUMNS.length - columns.length
+
+  useEffect(() => {
+    if (!open) return
+    const onPointer = (event: PointerEvent) => {
+      if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      setOpen(false)
+      button.current?.focus()
+    }
+    document.addEventListener('pointerdown', onPointer)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onPointer)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  return (
+    <div ref={root} className="relative">
+      <button ref={button} type="button" aria-expanded={open} aria-controls={`${id}-menu`} onClick={() => setOpen((current) => !current)} className={secondary}>
+        <Columns3 className="size-4" aria-hidden="true" />
+        الأعمدة
+        {hidden > 0 && (
+          <span className="rounded-md bg-myelin-500/10 px-1.5 text-xs font-semibold text-myelin-600 tabular-nums">
+            <span className="sr-only">مخفي: </span>
+            {formatCount(hidden)}
+          </span>
+        )}
+      </button>
+      {open && (
+        <div id={`${id}-menu`} className="absolute start-0 top-full z-20 mt-2 w-60 max-w-[calc(100vw-2rem)] rounded-xl bg-white p-3 shadow-lg ring-1 ring-navy-800/10">
+          <fieldset>
+            <legend className="mb-2 text-xs font-medium text-navy-800/60">الأعمدة الظاهرة في الجدول والتصدير</legend>
+            <label className="flex min-h-9 items-center gap-2.5 rounded-lg px-1.5 text-sm text-navy-800/55">
+              <input type="checkbox" checked disabled className="size-4 accent-navy-800" />
+              المريض (ثابت)
+            </label>
+            {COLUMNS.map((column) => (
+              <label key={column.key} className="flex min-h-9 cursor-pointer items-center gap-2.5 rounded-lg px-1.5 text-sm hover:bg-mist-50">
+                <input type="checkbox" checked={columns.includes(column.key)} onChange={() => onToggle(column.key)} className="size-4 accent-navy-800" />
+                {column.label}
+              </label>
+            ))}
+          </fieldset>
+          {hidden > 0 && (
+            <button type="button" onClick={onReset} className="mt-2 min-h-9 w-full rounded-lg text-sm font-medium text-myelin-600 hover:bg-myelin-500/10 focus-visible:outline-2 focus-visible:outline-myelin-500">
+              إظهار كل الأعمدة
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** كل المرضى المطابقين للبحث والفلاتر (لا الصفحة الظاهرة فقط)، بالأعمدة الظاهرة، والرقم الوطني مخفي */
+function ExportButton({ filters, columns, total }: { filters: PatientFilters; columns: ColumnKey[]; total: number }) {
+  const exporting = useMutation({ mutationFn: () => downloadPatientsCsv(filters, columns), retry: false })
+
+  function run() {
+    exporting.mutate(undefined, {
+      onSuccess: () => toast.success(`نُزّل ملف CSV: ${countLabel(total, PATIENTS)}.`),
+      onError: (error) => {
+        const apiError = toApiError(error)
+        toast.error(
+          apiError.kind === 'forbidden'
+            ? 'حسابك لا يملك صلاحية تصدير البيانات.'
+            : apiError.kind === 'throttled'
+              ? 'صدّرت عدة مرات خلال دقيقة. انتظر قليلاً ثم أعد المحاولة.'
+              : `تعذّر التصدير. ${apiError.message}`,
+        )
+      },
+    })
+  }
+
+  return (
+    <>
+      <button type="button" onClick={run} disabled={total === 0 || exporting.isPending} aria-describedby="export-hint" className={secondary}>
+        {exporting.isPending ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <Download className="size-4" aria-hidden="true" />}
+        {exporting.isPending ? 'جارٍ التصدير…' : 'تصدير CSV'}
+      </button>
+      <span id="export-hint" hidden>
+        كل النتائج المطابقة للبحث والفلاتر بالأعمدة الظاهرة، والرقم الوطني مخفي عدا آخر 3 أرقام.
+      </span>
+    </>
+  )
 }
 
 /* ───────────── البحث والفلاتر ───────────── */
@@ -300,19 +408,50 @@ function FollowUp({ code, text }: { code: string | null | undefined; text: strin
   return <span className={`inline-flex rounded-lg px-2 py-0.5 text-xs font-semibold whitespace-nowrap ${FOLLOW_UP_TONE[code] ?? FOLLOW_UP_TONE.transferred}`}>{text}</span>
 }
 
-function PatientTable({ patients }: { patients: ListPatient[] }) {
+type RowActions = { edit: boolean; print: boolean }
+
+const actionLink =
+  'grid size-9 place-items-center rounded-lg text-navy-800/60 transition-colors hover:bg-myelin-500/10 hover:text-myelin-600 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-myelin-500'
+
+/** أزرار سريعة لكل مريض، حسب الصلاحيات القادمة من الخادم. المحذوف لا ملف له فلا أزرار */
+function QuickActions({ patient, actions }: { patient: ListPatient; actions: RowActions }) {
+  if (patient.is_deleted) return null
+  const items = [
+    { show: true, to: `/patients/${patient.id}`, label: 'فتح الملف', Icon: FolderOpen },
+    { show: actions.edit, to: `/patients/${patient.id}/edit`, label: 'تعديل البيانات', Icon: Pencil },
+    { show: actions.print, to: `/patients/${patient.id}/print`, label: 'تصدير البطاقة', Icon: Printer },
+  ].filter((item) => item.show)
+
+  return (
+    <div className="flex items-center gap-0.5" role="group" aria-label={`إجراءات ${patient.code}`}>
+      {items.map(({ to, label, Icon }) => (
+        <Link key={to} to={to} className={actionLink} aria-label={`${label}: ${patient.code}`} title={label}>
+          <Icon className="size-4" aria-hidden="true" />
+        </Link>
+      ))}
+    </div>
+  )
+}
+
+const th = 'px-3 py-2.5 text-start font-medium'
+
+function PatientTable({ patients, columns, actions }: { patients: ListPatient[]; columns: ColumnKey[]; actions: RowActions }) {
   const rowText = useRowText()
+  const shows = (key: ColumnKey) => columns.includes(key)
   return (
     <table className="hidden w-full text-sm md:table">
       <caption className="sr-only">المرضى</caption>
       <thead className="bg-mist-50/70 text-xs text-navy-800/60">
         <tr>
           <th scope="col" className="py-2.5 ps-5 pe-3 text-start font-medium">المريض</th>
-          <th scope="col" className="px-3 py-2.5 text-start font-medium">الجنس والعمر</th>
-          <th scope="col" className="px-3 py-2.5 text-start font-medium">التشخيص</th>
-          <th scope="col" className="hidden px-3 py-2.5 text-start font-medium lg:table-cell">المستشفى</th>
-          <th scope="col" className="px-3 py-2.5 text-start font-medium">تاريخ التسجيل</th>
-          <th scope="col" className="py-2.5 ps-3 pe-5 text-start font-medium">المتابعة</th>
+          {shows('sex_age') && <th scope="col" className={th}>الجنس والعمر</th>}
+          {shows('diagnosis') && <th scope="col" className={th}>التشخيص</th>}
+          {shows('hospital') && <th scope="col" className={`hidden lg:table-cell ${th}`}>المستشفى</th>}
+          {shows('registered') && <th scope="col" className={th}>تاريخ التسجيل</th>}
+          {shows('follow_up') && <th scope="col" className={th}>المتابعة</th>}
+          <th scope="col" className="py-2.5 ps-3 pe-5 text-start font-medium">
+            <span className="sr-only">إجراءات</span>
+          </th>
         </tr>
       </thead>
       <tbody>
@@ -323,15 +462,22 @@ function PatientTable({ patients }: { patients: ListPatient[] }) {
               <th scope="row" className="py-3 ps-5 pe-3 text-start font-normal">
                 <PatientName patient={patient} />
               </th>
-              <td className="px-3 py-3 text-navy-800/80">
-                {row.sex ?? <Missing />}
-                {row.age && <span className="text-navy-800/55"> · {row.age}</span>}
-              </td>
-              <td className="px-3 py-3 text-navy-800/80">{row.diagnosis ? <bdi>{row.diagnosis}</bdi> : <Missing />}</td>
-              <td className="hidden px-3 py-3 text-navy-800/80 lg:table-cell">{row.hospital ?? <Missing />}</td>
-              <td className="px-3 py-3 whitespace-nowrap text-navy-800/80 tabular-nums">{row.registered ?? <Missing />}</td>
-              <td className="py-3 ps-3 pe-5">
-                <FollowUp code={patient.follow_up_status} text={row.followUp} />
+              {shows('sex_age') && (
+                <td className="px-3 py-3 text-navy-800/80">
+                  {row.sex ?? <Missing />}
+                  {row.age && <span className="text-navy-800/55"> · {row.age}</span>}
+                </td>
+              )}
+              {shows('diagnosis') && <td className="px-3 py-3 text-navy-800/80">{row.diagnosis ? <bdi>{row.diagnosis}</bdi> : <Missing />}</td>}
+              {shows('hospital') && <td className="hidden px-3 py-3 text-navy-800/80 lg:table-cell">{row.hospital ?? <Missing />}</td>}
+              {shows('registered') && <td className="px-3 py-3 whitespace-nowrap text-navy-800/80 tabular-nums">{row.registered ?? <Missing />}</td>}
+              {shows('follow_up') && (
+                <td className="px-3 py-3">
+                  <FollowUp code={patient.follow_up_status} text={row.followUp} />
+                </td>
+              )}
+              <td className="py-2 ps-3 pe-4">
+                <QuickActions patient={patient} actions={actions} />
               </td>
             </tr>
           )
@@ -342,8 +488,9 @@ function PatientTable({ patients }: { patients: ListPatient[] }) {
 }
 
 /** الشاشات الصغيرة: بطاقة لكل مريض بدل جدول يحتاج تمريراً أفقياً */
-function PatientCards({ patients }: { patients: ListPatient[] }) {
+function PatientCards({ patients, columns, actions }: { patients: ListPatient[]; columns: ColumnKey[]; actions: RowActions }) {
   const rowText = useRowText()
+  const shows = (key: ColumnKey) => columns.includes(key)
   return (
     <ul className="divide-y divide-navy-800/[0.06] border-t border-navy-800/[0.06] md:hidden" aria-label="المرضى">
       {patients.map((patient) => {
@@ -354,12 +501,18 @@ function PatientCards({ patients }: { patients: ListPatient[] }) {
               <div className="min-w-0">
                 <PatientName patient={patient} />
               </div>
-              <FollowUp code={patient.follow_up_status} text={row.followUp} />
+              {shows('follow_up') && <FollowUp code={patient.follow_up_status} text={row.followUp} />}
             </div>
-            <p className="mt-1.5 text-sm text-navy-800/75">
-              {[row.diagnosis, row.sex, row.age].filter(Boolean).join(' · ') || <Missing />}
-            </p>
-            {row.registered && <p className="mt-0.5 text-xs text-navy-800/55">سُجّل في {row.registered}</p>}
+            {(shows('diagnosis') || shows('sex_age')) && (
+              <p className="mt-1.5 text-sm text-navy-800/75">
+                {[shows('diagnosis') ? row.diagnosis : null, ...(shows('sex_age') ? [row.sex, row.age] : [])].filter(Boolean).join(' · ') || <Missing />}
+              </p>
+            )}
+            {shows('hospital') && row.hospital && <p className="mt-0.5 text-xs text-navy-800/55">{row.hospital}</p>}
+            {shows('registered') && row.registered && <p className="mt-0.5 text-xs text-navy-800/55">سُجّل في {row.registered}</p>}
+            <div className="mt-1.5 -ms-2">
+              <QuickActions patient={patient} actions={actions} />
+            </div>
           </li>
         )
       })}

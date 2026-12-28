@@ -16,8 +16,11 @@ use App\Models\DiseaseHistory;
 use App\Models\Patient;
 use App\Services\AlertService;
 use App\Support\ArabicText;
+use App\Support\Clinic;
 use App\Support\Digits;
 use App\Support\Idempotency;
+use App\Support\PatientExport;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -26,7 +29,9 @@ use Illuminate\Http\Response;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class PatientController extends Controller
 {
@@ -36,15 +41,49 @@ class PatientController extends Controller
 
     public function index(Request $request): AnonymousResourceCollection
     {
+        $filters = $request->validate([...self::filterRules(), 'per_page' => ['nullable', 'integer', 'between:1,100']]);
+
+        return PatientListResource::collection($this->listQuery($request, $filters)->paginate($filters['per_page'] ?? 25)->withQueryString());
+    }
+
+    /**
+     * القائمة نفسها ملف CSV: الفلاتر نفسها، والأعمدة الظاهرة فقط، والرقم الوطني مخفي.
+     * يُسجَّل في سجل العمليات دون نص البحث (قد يكون اسماً أو بداية رقم وطني).
+     */
+    public function export(Request $request): StreamedResponse
+    {
         $filters = $request->validate([
+            ...self::filterRules(),
+            'columns' => ['nullable', 'array'],
+            'columns.*' => ['string', Rule::in(PatientExport::COLUMNS)],
+        ]);
+        $columns = $filters['columns'] ?? PatientExport::COLUMNS;
+        $query = $this->listQuery($request, $filters);
+
+        AuditLog::record('export', new Patient, null, [
+            ...Arr::except($filters, ['search', 'columns']),
+            'searched' => filled($filters['search'] ?? null),
+            'columns' => array_values($columns),
+            'rows' => (clone $query)->count(),
+        ]);
+
+        return PatientExport::csv($query, $columns, 'patients-'.Clinic::today()->toDateString().'.csv');
+    }
+
+    private static function filterRules(): array
+    {
+        return [
             'search' => ['nullable', 'string', 'max:150'],
             'hospital_id' => ['nullable', 'integer'],
             'diagnosis' => ['nullable', FormRules::lookup('diagnosis')],
             'follow_up_status' => ['nullable', FormRules::lookup('follow_up_status')],
             'deleted' => ['nullable', 'boolean'],
-            'per_page' => ['nullable', 'integer', 'between:1,100'],
-        ]);
+        ];
+    }
 
+    /** البحث والفلاتر، مشتركة بين القائمة والتصدير */
+    private function listQuery(Request $request, array $filters): Builder
+    {
         $query = Patient::with('currentDiagnosis')->latest('registration_date')->latest('id');
 
         if ($request->boolean('deleted')) {
@@ -70,7 +109,7 @@ class PatientController extends Controller
 
         $query->when($filters['diagnosis'] ?? null, fn ($q, $value) => $q->whereRelation('currentDiagnosis', 'diagnosis', $value));
 
-        return PatientListResource::collection($query->paginate($filters['per_page'] ?? 25)->withQueryString());
+        return $query;
     }
 
     public function show(Patient $patient): PatientResource
@@ -78,6 +117,17 @@ class PatientController extends Controller
         AuditLog::record('view', $patient);
 
         return new PatientResource($patient);
+    }
+
+    /** بطاقة المريض للطباعة أو الحفظ PDF: الملف نفسه، والرقم الوطني مخفي (آخر 3 فقط)، ويُسجَّل كطباعة */
+    public function card(Request $request, Patient $patient): JsonResponse
+    {
+        AuditLog::record('print', $patient);
+
+        $data = (new PatientResource($patient))->resolve($request);
+        unset($data['national_id']);
+
+        return response()->json(['data' => [...$data, 'national_id_tail' => $patient->nationalIdTail()]]);
     }
 
     /**

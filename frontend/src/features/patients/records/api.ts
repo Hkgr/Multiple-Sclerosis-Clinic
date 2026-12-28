@@ -1,6 +1,9 @@
 import { z } from 'zod'
+import { api } from '../../../lib/api'
+import { ApiError, toApiError } from '../../../lib/apiError'
 import { getParsed } from '../../../lib/request'
 import { patientKeys } from '../api'
+import type { UpdateBody } from '../registration/patientValues'
 
 /* الأشكال كما في PatientListResource وPatientResource. ما لا تعرضه الواجهة لا يُتحقق منه. */
 
@@ -49,26 +52,68 @@ export const EMPTY_FILTERS: PatientFilters = { search: '', hospital_id: '', diag
 
 export const PER_PAGE = 25
 
+/* ───────────── أعمدة الجدول ───────────── */
+
+/** الأعمدة التي يمكن إخفاؤها، بالمفاتيح نفسها في الخادم (PatientExport::COLUMNS). عمود المريض ثابت */
+export const COLUMNS = [
+  { key: 'sex_age', label: 'الجنس والعمر' },
+  { key: 'diagnosis', label: 'التشخيص' },
+  { key: 'hospital', label: 'المستشفى' },
+  { key: 'registered', label: 'تاريخ التسجيل' },
+  { key: 'follow_up', label: 'المتابعة' },
+] as const
+
+export type ColumnKey = (typeof COLUMNS)[number]['key']
+export const ALL_COLUMNS: ColumnKey[] = COLUMNS.map((column) => column.key)
+
 export const recordKeys = {
   list: (filters: PatientFilters) => [...patientKeys.all, 'list', filters] as const,
   /** حالة القائمة نفسها: تُمسح مع بقية الكاش عند تسجيل الدخول أو الخروج */
   listState: [...patientKeys.all, 'list-state'] as const,
+  /** الأعمدة الظاهرة: تفضيل عرض في ذاكرة الصفحة، يُمسح مع الكاش كذلك */
+  columns: [...patientKeys.all, 'list-columns'] as const,
   patient: (id: number) => [...patientKeys.all, id] as const,
+  card: (id: number) => [...patientKeys.all, id, 'card'] as const,
+}
+
+function filterParams(filters: PatientFilters) {
+  const search = filters.search.trim()
+  return {
+    ...(search && { search }),
+    ...(filters.hospital_id && { hospital_id: filters.hospital_id }),
+    ...(filters.diagnosis && { diagnosis: filters.diagnosis }),
+    ...(filters.follow_up_status && { follow_up_status: filters.follow_up_status }),
+    ...(filters.deleted && { deleted: 1 }),
+  }
 }
 
 export async function fetchPatients(filters: PatientFilters): Promise<PatientsPage> {
-  const search = filters.search.trim()
-  return getParsed('/patients', patientsPageSchema, {
-    params: {
-      ...(search && { search }),
-      ...(filters.hospital_id && { hospital_id: filters.hospital_id }),
-      ...(filters.diagnosis && { diagnosis: filters.diagnosis }),
-      ...(filters.follow_up_status && { follow_up_status: filters.follow_up_status }),
-      ...(filters.deleted && { deleted: 1 }),
-      page: filters.page,
-      per_page: PER_PAGE,
-    },
-  })
+  return getParsed('/patients', patientsPageSchema, { params: { ...filterParams(filters), page: filters.page, per_page: PER_PAGE } })
+}
+
+/**
+ * القائمة كلها بالفلاتر الحالية ملف CSV (لا الصفحة الظاهرة فقط)، بالأعمدة الظاهرة.
+ * يُنزَّل بالجلسة نفسها ثم يُحفظ من المتصفح: لا رابط عام، ولا بيانات في أي عنوان دائم.
+ */
+export async function downloadPatientsCsv(filters: PatientFilters, columns: ColumnKey[]): Promise<void> {
+  try {
+    const response = await api.get<Blob>('/patients/export', {
+      params: { ...filterParams(filters), columns },
+      responseType: 'blob',
+      headers: { Accept: 'text/csv, application/json' },
+    })
+    const name = /filename="?([\w.-]+)"?/.exec(String(response.headers['content-disposition'] ?? ''))?.[1] ?? 'patients.csv'
+    const url = URL.createObjectURL(response.data)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = name
+    document.body.append(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (error) {
+    throw toApiError(error)
+  }
 }
 
 /* ───────────── ملف المريض ───────────── */
@@ -137,4 +182,24 @@ export type DiagnosisRecord = z.infer<typeof diagnosisSchema>
 
 export async function fetchPatient(id: number): Promise<PatientRecord> {
   return (await getParsed(`/patients/${id}`, z.object({ data: patientSchema }))).data
+}
+
+/** بطاقة المريض للطباعة: الملف نفسه دون الرقم الوطني الكامل (آخر 3 محارف فقط). الخادم يسجّلها كطباعة */
+const cardSchema = patientSchema.omit({ national_id: true }).extend({ national_id_tail: text })
+export type PatientCard = z.infer<typeof cardSchema>
+
+export async function fetchPatientCard(id: number): Promise<PatientCard> {
+  return (await getParsed(`/patients/${id}/export`, z.object({ data: cardSchema }))).data
+}
+
+/** تعديل البيانات الأساسية 1.1. التعديل نفسه بكل الحقول، فإعادته بعد انقطاع لا تكرر شيئاً */
+export async function updatePatient(id: number, body: UpdateBody): Promise<PatientRecord> {
+  try {
+    const response = await api.put<unknown>(`/patients/${id}`, body)
+    const parsed = z.object({ data: patientSchema }).safeParse(response.data)
+    if (!parsed.success) throw new ApiError('invalid-response', response.status)
+    return parsed.data.data
+  } catch (error) {
+    throw toApiError(error)
+  }
 }

@@ -28,7 +28,10 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
 
     Route::controller(PatientController::class)->prefix('patients')->scopeBindings()->group(function () use ($can) {
         Route::get('/', 'index')->middleware($can(Permission::ViewPatients));
+        // قبل /{patient} حتى لا تُقرأ export كمعرّف مريض
+        Route::get('/export', 'export')->middleware([$can(Permission::ViewPatients), $can(Permission::ExportData), 'throttle:10,1']);
         Route::get('/{patient}', 'show')->middleware($can(Permission::ViewPatients));
+        Route::get('/{patient}/export', 'card')->middleware([$can(Permission::ViewPatients), $can(Permission::ExportData), 'throttle:30,1']);
         // التسجيل يتضمن التشخيص، لذلك يحتاج الصلاحيتين
         Route::post('/', 'store')->middleware([$can(Permission::ManagePatients), $can(Permission::ManageClinical), 'idempotent:patients']);
         Route::put('/{patient}', 'update')->middleware($can(Permission::ManagePatients));
