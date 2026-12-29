@@ -148,15 +148,19 @@ class VisitTest extends TestCase
         $this->assertSame(1, Alert::open()->count());
     }
 
-    public function test_moving_a_visit_moves_its_appointment_link(): void
+    public function test_moving_a_linked_visit_to_another_day_is_refused_and_keeps_its_appointment(): void
     {
+        // تعديل الزيارة لا ينقل ربطها بصمت إلى موعد يوم آخر: 409 قابل للتصحيح، ولا يتغير شيء
         $first = $this->appointment(['appointment_date' => '2026-06-14']);
         $second = $this->appointment(['appointment_date' => '2026-06-15']);
         $visit = $this->visit();
+        $before = $this->revisionOf($first);
 
-        $this->putJson("/api/patients/$this->patient/visits/$visit[id]", ['visit_date' => '2026-06-14'] + $this->formFrom($visit))->assertOk();
-        $this->assertDatabaseHas('appointments', ['id' => $first, 'visit_id' => $visit['id'], 'status' => 'completed']);
-        $this->assertDatabaseHas('appointments', ['id' => $second, 'visit_id' => null, 'status' => 'scheduled']);
+        $this->putJson("/api/patients/$this->patient/visits/$visit[id]", ['visit_date' => '2026-06-14'] + $this->formFrom($visit))
+            ->assertConflict()->assertJsonPath('reason', 'appointment_linked');
+        $this->assertDatabaseHas('appointments', ['id' => $second, 'visit_id' => $visit['id'], 'status' => 'completed']);
+        $this->assertSame($before, $this->revisionOf($first));
+        $this->assertSame('2026-06-15', Visit::findOrFail($visit['id'])->visit_date->toDateString());
     }
 
     public function test_next_appointment_does_not_repeat_a_booked_one(): void

@@ -88,6 +88,7 @@ class VisitController extends Controller
     {
         abort_unless(Patient::lockForUpdate()->find($visit->patient_id), 404); // مريض حُذف
         $date = $data['visit_date'];
+        $creating = ! $visit->exists;
 
         // غالباً ضغطة حفظ مكررة أو محطتان معاً: الفحص نفسه في الطلب، لكن هنا بعد القفل
         $same = Visit::where(['patient_id' => $visit->patient_id, 'visit_date' => $date, 'visit_type' => $data['visit_type']])
@@ -96,9 +97,12 @@ class VisitController extends Controller
             throw ValidationException::withMessages(['visit_date' => __('validation.same_visit')]);
         }
 
-        $linked = array_key_exists('appointment_id', $data) && $data['appointment_id'] !== null
+        $linked = $creating && array_key_exists('appointment_id', $data) && $data['appointment_id'] !== null
             ? $this->lockAppointment($data['appointment_id'], $data['appointment_revision'], $date)
             : null;
+        if (! $creating) {
+            $this->keepLink($visit, $date);
+        }
         $this->ensureNextIsFree($visit, $data['next_appointment'] ?? null);
 
         $visit->fill(Arr::except($data, [...Visit::LISTS, 'assessment', 'next_appointment', 'appointment_id', 'appointment_revision']))->save();
@@ -110,10 +114,11 @@ class VisitController extends Controller
         Assessments::save($visit, 'visit', $data['assessment'] ?? null, ['assessment_date' => $date, 'assessed_by' => $visit->doctor_id]);
         $this->appointments->saveNext($visit, $data['next_appointment'] ?? null);
 
+        // الربط يُقرَّر عند الإنشاء وحده. التعديل لا يربط ولا ينقل ولا يفصل: الزيارة المستقلة تبقى مستقلة
         if ($linked) {
             $linked->update(['visit_id' => $visit->id, 'status' => 'completed']);
-        } elseif (! array_key_exists('appointment_id', $data)) {
-            // دون اختيار صريح (عملاء الواجهة البرمجية الأقدم، وتعديل الزيارة): موعد ذلك اليوم من النوع نفسه
+        } elseif ($creating && ! array_key_exists('appointment_id', $data)) {
+            // إنشاء دون اختيار صريح (عملاء الواجهة البرمجية الأقدم): موعد ذلك اليوم من النوع نفسه
             $this->appointments->complete($visit, $date);
         }
 
@@ -146,6 +151,21 @@ class VisitController extends Controller
         }
 
         return $appointment;
+    }
+
+    /**
+     * تعديل زيارة أكملت موعداً: الموعد يبقى مرتبطاً بها كما هو. نقلها إلى يوم آخر يفصلها عن موعدها،
+     * فيُرفض (409 appointment_linked) ولا يُكتب شيء، إلى أن يوجد مسار صريح لإعادة الربط.
+     */
+    private function keepLink(Visit $visit, string $date): void
+    {
+        $current = Appointment::where('visit_id', $visit->id)->lockForUpdate()->first();
+        if ($current && $current->appointment_date->toDateString() !== $date) {
+            throw new HttpResponseException(response()->json([
+                'message' => __('visits.appointment_linked', ['date' => $current->appointment_date->toDateString()]),
+                'reason' => 'appointment_linked',
+            ], 409));
+        }
     }
 
     /** موعد قادم في يوم فيه موعد متابعة محجوز للمريض: لا يُكرَّر ولا يُكتب فوقه بصمت، بل يُرفض ليقرر الطبيب */

@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Models\Visit;
 use Database\Seeders\ReferenceDataSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -140,6 +141,70 @@ class VisitAppointmentTest extends TestCase
         $visit = $this->store($this->minimal())->assertCreated()->json('data');
         $this->putJson("/api/patients/$this->patient/visits/{$visit['id']}", $this->minimal() + ['appointment_id' => null])
             ->assertUnprocessable()->assertJsonValidationErrors(['appointment_id']);
+    }
+
+    public function test_editing_an_independent_visit_never_completes_an_appointment(): void
+    {
+        // موعد نشط في يوم الزيارة، والطبيب اختار «زيارة مستقلة»: تعديل الملاحظات لا يكمله
+        $active = $this->appointment(['status' => 'with_doctor']);
+        $before = $this->revisionOf($active);
+        $visit = $this->store($this->full() + ['appointment_id' => null])->assertCreated()->json('data');
+
+        $this->edit($visit, ['clinical_notes' => 'ملاحظة بعد التعديل'])->assertOk()
+            ->assertJsonPath('data.clinical_notes', 'ملاحظة بعد التعديل')
+            ->assertJsonPath('data.appointment', null);
+        $this->assertSame($before, $this->revisionOf($active));
+
+        // ولا نقلها إلى يوم فيه موعد نشط يربطها به
+        $other = $this->appointment(['appointment_date' => '2026-06-14']);
+        $this->edit($visit, ['visit_date' => '2026-06-14'])->assertOk()->assertJsonPath('data.appointment', null);
+        $this->assertSame(['status' => 'scheduled', 'visit_id' => null], Appointment::find($other)->only(['status', 'visit_id']));
+        $this->assertSame($before, $this->revisionOf($active));
+    }
+
+    public function test_editing_a_linked_visit_keeps_its_appointment(): void
+    {
+        $missed = $this->appointment(['status' => 'missed']);
+        $chosen = $this->appointment(['status' => 'with_doctor']);
+        $visit = $this->store($this->full() + ['appointment_id' => $chosen, 'appointment_revision' => $this->revisionOf($chosen)])->assertCreated()->json('data');
+
+        $this->edit($visit, ['clinical_notes' => 'تعديل', 'visit_type' => 'urgent'])->assertOk()
+            ->assertJsonPath('data.appointment.id', $chosen)
+            ->assertJsonPath('data.appointment.status', 'completed');
+        $this->assertSame($visit['id'], Appointment::find($chosen)->visit_id);
+        $this->assertSame(['status' => 'missed', 'visit_id' => null], Appointment::find($missed)->only(['status', 'visit_id']));
+    }
+
+    public function test_an_incompatible_date_change_is_refused_and_changes_nothing(): void
+    {
+        $chosen = $this->appointment(['status' => 'with_doctor']);
+        $other = $this->appointment(['appointment_date' => '2026-06-14']);
+        $visit = $this->store($this->full() + ['appointment_id' => $chosen, 'appointment_revision' => $this->revisionOf($chosen)])->assertCreated()->json('data');
+        $snapshot = fn () => [
+            Visit::findOrFail($visit['id'])->only(['visit_date', 'visit_type', 'clinical_notes']),
+            NeuroAssessment::sole()->only(['assessment_date', 'edss', 'pyramidal']),
+            Appointment::orderBy('id')->get()->map->revision()->all(),
+            Appointment::where('source_visit_id', $visit['id'])->pluck('appointment_date')->map->toDateString()->all(),
+        ];
+        $before = $snapshot();
+
+        $this->edit($visit, [
+            'visit_date' => '2026-06-14', 'clinical_notes' => 'لا تُحفظ', 'assessment' => ['edss' => 4],
+            'next_appointment' => ['appointment_date' => '2026-08-01', 'appointment_time' => null],
+        ])->assertConflict()->assertJsonPath('reason', 'appointment_linked')
+            ->assertJsonPath('message', fn (string $message) => str_contains($message, '2026-06-15'));
+
+        $this->assertEquals($before, $snapshot());
+        $this->assertSame($visit['id'], Appointment::find($chosen)->visit_id);
+        $this->assertNull(Appointment::find($other)->visit_id);
+    }
+
+    /** ما ترسله الواجهة عند التعديل: الزيارة كما أعادها الخادم، مع التغيير */
+    private function edit(array $visit, array $changes)
+    {
+        $form = Arr::except($this->getJson("/api/patients/$this->patient/visits/{$visit['id']}")->json('data'), ['id', 'doctor_name', 'created_at', 'updated_at', 'appointment']);
+
+        return $this->putJson("/api/patients/$this->patient/visits/{$visit['id']}", array_replace_recursive($form, $changes));
     }
 
     private function store(array $body, array $headers = [])
