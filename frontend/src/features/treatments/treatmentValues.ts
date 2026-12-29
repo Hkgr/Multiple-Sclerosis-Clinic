@@ -87,6 +87,8 @@ type Json = string | number | boolean | { [key: string]: Json | null }
 export type TreatmentBody = { [key: string]: Json | null }
 
 export const NOTES_MAX = 5000
+/** عند «أخرى» في سبب البدء أو سبب الإيقاف أو الأثر الجانبي: لا حقل تفصيل في السجل، والملاحظات اختيارية */
+export const OTHER_DETAIL_HINT = 'يمكنك توضيح التفاصيل في الملاحظات الطبية.'
 export const NAME_MAX = 150
 
 const EMPTY_RITUXIMAB: RituximabValues = {
@@ -245,6 +247,25 @@ export type StopValues = { stop_date: string; stop_reason: string; switch_type: 
  */
 export function stopPayload(record: TreatmentRecord, values: StopValues, medications: readonly MedicationRef[]): TreatmentBody {
   return toTreatmentPayload({ ...treatmentToForm(record), is_current: 'false', ...values }, medications, record.revision)
+}
+
+type CurrentRow = Pick<TreatmentRecord, 'id' | 'medication_id' | 'medication_other' | 'is_current' | 'medication_name'>
+
+/**
+ * علاج حالي آخر يطابق جسم العلاج الحالي الجديد بقاعدة الخادم نفسها (TreatmentController::write):
+ * medication_id نفسه، و«اسم الدواء الآخر» نفسه أو فارغ في الاثنين. الخادم يقارن الاسم بترتيب utf8mb4_unicode_ci
+ * (لا يميّز حالة الأحرف ولا التشكيل ولا المسافات الطرفية بعد تقليمها). exceptId: السجل الذي سيُوقف قبل الإضافة.
+ * تحقق مسبق فقط: الخادم يعيد التحقق داخل المعاملة ويحسم. علاجات حالية بأدوية مختلفة مسموحة.
+ */
+export function currentDuplicate<T extends CurrentRow>(rows: readonly T[], body: TreatmentBody, exceptId: number | null): T | null {
+  if (body.is_current !== true || typeof body.medication_id !== 'number') return null
+  const other = typeof body.medication_other === 'string' ? body.medication_other : null
+  return rows.find((row) => row.is_current && row.id !== exceptId && row.medication_id === body.medication_id && sameOtherName(row.medication_other ?? null, other)) ?? null
+}
+
+function sameOtherName(saved: string | null, sent: string | null): boolean {
+  if (saved === null || sent === null) return saved === sent
+  return saved.trim().localeCompare(sent.trim(), 'en', { sensitivity: 'base' }) === 0
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/

@@ -29,6 +29,7 @@ import { useTreatmentForm, useTreatmentSections } from './components/treatmentFo
 import { useTreatmentBodies } from './components/TreatmentFormSections'
 import { ErrorBanner, UncertainBanner } from './TreatmentFormPage'
 import {
+  currentDuplicate,
   emptyTreatmentForm,
   medicationKind,
   stopPayload,
@@ -51,9 +52,13 @@ export default function SwitchTreatmentPage() {
   const patientId = parseId(params.patientId)
   const treatmentId = parseId(params.treatmentId)
   const queryClient = useQueryClient()
-  const [readDenied, setReadDenied] = useState(false)
-  // العلاج كما فُتح: بصمته مجمّدة، ولا تُستبدل الصفحة بعد إيقافه في الخطوة الأولى
-  const [opened, setOpened] = useState<Treatment | null>(null)
+  // كل حالة الصفحة لمسار واحد (مريض + علاج): إن تغيّر المسار والمكوّن محمّل لا يبقى شيء من المسار السابق
+  const route = `${patientId ?? '-'}:${treatmentId ?? '-'}`
+  const [deniedFor, setDeniedFor] = useState<string | null>(null)
+  const readDenied = deniedFor === route
+  // العلاج كما فُتح في هذا المسار: بصمته مجمّدة، ولا تُستبدل الصفحة بعد إيقافه في الخطوة الأولى ولا بالتحديث الخلفي
+  const [openedFor, setOpenedFor] = useState<{ route: string; treatment: Treatment } | null>(null)
+  const opened = openedFor?.route === route ? openedFor.treatment : null
   const patient = usePatient(patientId)
   const lookups = useLookups()
   const list = useQuery({ queryKey: treatmentKeys.list(patientId ?? 0), queryFn: () => fetchTreatments(patientId ?? 0), enabled: patientId !== null })
@@ -63,7 +68,7 @@ export default function SwitchTreatmentPage() {
     enabled: patientId !== null && treatmentId !== null,
     retry: false,
   })
-  if (opened === null && treatment.data && treatment.data.id === treatmentId) setOpened(treatment.data)
+  if (opened === null && treatment.data && treatment.data.id === treatmentId) setOpenedFor({ route, treatment: treatment.data })
 
   const status = (query: { isError: boolean; error: unknown }) => (query.isError ? toApiError(query.error).status : null)
   const forbidden = readDenied || status(patient) === 403 || status(treatment) === 403 || status(list) === 403
@@ -72,7 +77,7 @@ export default function SwitchTreatmentPage() {
   const headingId = 'treatment-switch-heading'
 
   function denyRead() {
-    setReadDenied(true)
+    setDeniedFor(route)
     if (patientId !== null) queryClient.removeQueries({ queryKey: treatmentKeys.all(patientId) })
   }
 
@@ -114,7 +119,7 @@ export default function SwitchTreatmentPage() {
         <Card>
           <InlineError message={`تعذّر تحميل العلاج. ${treatment.error.message}`} onRetry={() => void treatment.refetch()} />
         </Card>
-      ) : !patient.data || !lookups.data || !opened ? (
+      ) : !patient.data || patient.data.id !== patientId || !lookups.data || !opened ? (
         <div role="status" aria-label="جارٍ تحميل بيانات العلاج" className="space-y-4">
           <Skeleton className="h-24 w-full rounded-2xl" />
           <Skeleton className="h-72 w-full rounded-2xl" />
@@ -137,11 +142,11 @@ export default function SwitchTreatmentPage() {
           </div>
           {list.isError && (
             <p role="alert" className="mb-3 flex flex-wrap items-center gap-3 rounded-xl bg-gold-400/15 px-4 py-3 text-sm text-[#6b480c] ring-1 ring-gold-500/30">
-              تعذّر تحميل علاجات المريض الأخرى (لاختيار العلاج السابق في ملف Rituximab). بقية الخطوات متاحة.
+              تعذّر تحميل علاجات المريض الأخرى (لاختيار العلاج السابق في ملف Rituximab). بقية الخطوات متاحة، والتنفيذ يعيد قراءتها للتحقق من التكرار قبل أي إرسال.
               <RetryButton onRetry={() => void list.refetch()} />
             </p>
           )}
-          <TreatmentSwitcher key={`${patient.data.id}:${opened.id}`} patient={patient.data} lookups={lookups.data} old={opened} list={list.data} headingId={headingId} onReadDenied={denyRead} />
+          <TreatmentSwitcher key={route} patient={patient.data} lookups={lookups.data} old={opened} list={list.data} headingId={headingId} onReadDenied={denyRead} />
         </>
       )}
     </div>
@@ -177,7 +182,11 @@ function TreatmentSwitcher({ patient, lookups, old, list, headingId, onReadDenie
   const [stopped, setStopped] = useState<Treatment | null>(null)
   const [created, setCreated] = useState<{ id: number; replayed: boolean } | null>(null)
   const [generalErrors, setGeneralErrors] = useState<string[]>([])
-  const inFlight = useRef(false)
+  // تسلسل واحد لكل نقرة: التحقق المسبق ثم الإيقاف ثم الإضافة، والنقرة التالية لا تبدأ قبل انتهائه
+  const busy = useRef(false)
+  // لا يبدأ طلب جديد بعد مغادرة الصفحة أو تغيّر مسارها (ما أُرسل يكمل، وما بعده لا يُرسل)
+  const alive = useRef(true)
+  const [checkingList, setCheckingList] = useState(false)
   const sentStop = useRef<TreatmentBody | null>(null)
   const attempt = useRef<TreatmentAttempt | null>(null)
   const suggested = useRef(false)
@@ -188,7 +197,7 @@ function TreatmentSwitcher({ patient, lookups, old, list, headingId, onReadDenie
   const newKind = medicationKind(lookups.medications, medicationId)
   const stopMutation = useMutation({ retry: false, mutationFn: (body: TreatmentBody) => updateTreatment(patient.id, old.id, body) })
   const createMutation = useMutation({ retry: false, mutationFn: createTreatment })
-  const pending = stopMutation.isPending || createMutation.isPending || ((phase.kind === 'stop-uncertain' || phase.kind === 'create-uncertain') && phase.checking)
+  const pending = checkingList || stopMutation.isPending || createMutation.isPending || ((phase.kind === 'stop-uncertain' || phase.kind === 'create-uncertain') && phase.checking)
   const uncertain = phase.kind === 'stop-uncertain' || phase.kind === 'create-uncertain'
   const finalFailure = phase.kind === 'stop-failed' && phase.final
   const touched = stopped !== null || form.formState.isDirty || stopValues.stop_date !== '' || stopValues.stop_reason !== '' || stopValues.switch_type !== '' || stopValues.notes !== (old.notes ?? '')
@@ -200,6 +209,13 @@ function TreatmentSwitcher({ patient, lookups, old, list, headingId, onReadDenie
     suggested.current = true
     if (form.getValues('rituximab.previous_treatment_id') === '') form.setValue('rituximab.previous_treatment_id', String(old.id), { shouldDirty: true })
   }, [newKind, form, old.id])
+
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (created) void navigate(`/patients/${patient.id}/treatments/${created.id}`, { replace: true, state: { saved: true, switched: true, replayed: created.replayed } })
@@ -224,10 +240,18 @@ function TreatmentSwitcher({ patient, lookups, old, list, headingId, onReadDenie
     void refreshAfterTreatment(queryClient, patient.id)
   }
 
-  /** الطلبان بالترتيب. الثاني لا يبدأ إلا بعد تأكد الأول، والأول لا يُعاد بعد نجاحه */
+  /** نقرة التنفيذ أو التحقق: لا تبدأ إن كان تسلسل سابق جارياً */
   function run() {
-    if (inFlight.current || pending || finalFailure || created) return
-    if (phase.kind === 'stop-uncertain') return void verifyStop()
+    if (busy.current || pending || finalFailure || created) return
+    busy.current = true
+    void execute().finally(() => {
+      busy.current = false
+    })
+  }
+
+  /** الطلبان بالترتيب. الثاني لا يبدأ إلا بعد تأكد الأول، والأول لا يُعاد بعد نجاحه */
+  async function execute() {
+    if (phase.kind === 'stop-uncertain') return verifyStop()
     if (phase.kind === 'create-uncertain') return create(true)
     const stopCheck = stopped ? {} : validateStop(stopValues, old.start_date ?? null, today)
     if (Object.keys(stopCheck).length) {
@@ -240,53 +264,84 @@ function TreatmentSwitcher({ patient, lookups, old, list, headingId, onReadDenie
       void form.trigger().then(() => sections.reveal(Object.keys(validateTreatment(newValues(), { today, medications: lookups.medications }))))
       return
     }
-    if (stopped) create(false)
-    else stop()
+    if (stopped) return create(false)
+    if (!(await noCurrentDuplicate()) || !alive.current) return
+    if (await stop()) await create(false)
   }
 
-  function stop() {
+  /**
+   * قبل الإيقاف: قراءة حديثة لعلاجات المريض (لا ما في الذاكرة)، فإن كان الدواء الجديد علاجاً حالياً آخر لا يُرسل شيء.
+   * الخادم يعيد التحقق عند الإضافة، لأن محطة أخرى قد تضيفه بعد هذه القراءة.
+   */
+  async function noCurrentDuplicate(): Promise<boolean> {
+    setCheckingList(true)
+    setPhase({ kind: 'idle' })
+    try {
+      const rows = await queryClient.fetchQuery({ queryKey: treatmentKeys.list(patient.id), queryFn: () => fetchTreatments(patient.id), staleTime: 0 })
+      const same = currentDuplicate(rows, toTreatmentPayload(newValues(), lookups.medications), old.id)
+      if (!same) return true
+      form.setError('medication_id', { type: 'server', message: 'هذا الدواء مسجّل علاجاً حالياً آخر لهذا المريض.' })
+      setPhase({
+        kind: 'stop-failed',
+        final: false,
+        title: `لم يُنفَّذ التبديل: الدواء الجديد (${same.medication_name}) مسجّل علاجاً حالياً آخر لهذا المريض.`,
+        message: 'لم يُوقف العلاج الحالي ولم يُضَف شيء، وبياناتك باقية. اختر دواءً آخر في الخطوة الثانية، أو راجع العلاج الحالي الآخر أولاً.',
+      })
+      return false
+    } catch (failure) {
+      const apiError = toApiError(failure)
+      if (apiError.status === 403) onReadDenied()
+      else
+        setPhase({
+          kind: 'stop-failed',
+          final: false,
+          title: `تعذّر التحقق من علاجات المريض الحالية، فلم يُنفَّذ التبديل ولم يُرسل شيء. ${apiError.message}`,
+          message: 'بياناتك باقية. أعد المحاولة بعد قليل.',
+        })
+      return false
+    } finally {
+      setCheckingList(false)
+    }
+  }
+
+  /** الخطوة الأولى: true إن تأكد الإيقاف ويمكن متابعة الإضافة */
+  async function stop(): Promise<boolean> {
     const body = Object.freeze(stopPayload(old, stopValues, lookups.medications))
     sentStop.current = body
-    inFlight.current = true
     setPhase({ kind: 'idle' })
-    stopMutation.mutate(body, {
-      onSettled: () => {
-        inFlight.current = false
-      },
-      onSuccess: (record) => {
-        markStopped(record)
-        create(false)
-      },
-      onError: (failure) => {
-        const apiError = toApiError(failure)
-        if (isUncertain(apiError)) {
-          setPhase({ kind: 'stop-uncertain', checking: false, again: false })
-          return
-        }
-        sentStop.current = null
-        if (apiError.kind === 'conflict') {
-          void queryClient.invalidateQueries({ queryKey: treatmentKeys.all(patient.id) })
-          setPhase({ kind: 'stop-failed', final: true, title: 'لم يُنفَّذ التبديل: تغيّر العلاج الحالي من محطة أخرى بعد فتح هذه الصفحة (ربما أُوقف أو عُدّل).', message: 'لم يُوقف شيء ولم يُضَف شيء. ارجع إلى تفاصيل العلاج وراجع آخر نسخة.' })
-        } else if (apiError.status === 404) {
-          void queryClient.invalidateQueries({ queryKey: treatmentKeys.all(patient.id) })
-          setPhase({ kind: 'stop-failed', final: true, title: 'لم يُنفَّذ التبديل: حُذف العلاج الحالي من مكان آخر.', message: 'لم يُضَف العلاج الجديد.' })
-        } else if (apiError.kind === 'forbidden') {
-          void queryClient.invalidateQueries({ queryKey: treatmentKeys.one(patient.id, old.id) })
-          setPhase({ kind: 'stop-failed', final: true, title: 'لم يُنفَّذ التبديل: حسابك لا يملك صلاحية إدارة العلاجات.' })
-        } else if (apiError.kind === 'validation') {
-          const fields = apiError.fieldErrors
-          setStopErrors({ stop_date: fields.stop_date?.[0], stop_reason: fields.stop_reason?.[0], switch_type: fields.switch_type?.[0], notes: fields.notes?.[0] })
-          setStep('stop')
-          setPhase({ kind: 'stop-failed', final: false, title: 'لم يُوقف العلاج الحالي، فلم يُضَف الجديد. راجع معلومات الإيقاف.' })
-        } else {
-          if (apiError.kind === 'unauthenticated') toast.error('انتهت الجلسة ولم يُنفَّذ التبديل. سجّل الدخول ثم أعد المحاولة.')
-          setPhase({ kind: 'stop-failed', final: false, title: `لم يُوقف العلاج الحالي، فلم يُضَف الجديد. لم يُحفظ شيء. ${apiError.message}` })
-        }
-      },
-    })
+    try {
+      markStopped(await stopMutation.mutateAsync(body))
+      return alive.current
+    } catch (failure) {
+      const apiError = toApiError(failure)
+      if (isUncertain(apiError)) {
+        setPhase({ kind: 'stop-uncertain', checking: false, again: false })
+        return false
+      }
+      sentStop.current = null
+      if (apiError.kind === 'conflict') {
+        void queryClient.invalidateQueries({ queryKey: treatmentKeys.all(patient.id) })
+        setPhase({ kind: 'stop-failed', final: true, title: 'لم يُنفَّذ التبديل: تغيّر العلاج الحالي من محطة أخرى بعد فتح هذه الصفحة (ربما أُوقف أو عُدّل).', message: 'لم يُوقف شيء ولم يُضَف شيء. ارجع إلى تفاصيل العلاج وراجع آخر نسخة.' })
+      } else if (apiError.status === 404) {
+        void queryClient.invalidateQueries({ queryKey: treatmentKeys.all(patient.id) })
+        setPhase({ kind: 'stop-failed', final: true, title: 'لم يُنفَّذ التبديل: حُذف العلاج الحالي من مكان آخر.', message: 'لم يُضَف العلاج الجديد.' })
+      } else if (apiError.kind === 'forbidden') {
+        void queryClient.invalidateQueries({ queryKey: treatmentKeys.one(patient.id, old.id) })
+        setPhase({ kind: 'stop-failed', final: true, title: 'لم يُنفَّذ التبديل: حسابك لا يملك صلاحية إدارة العلاجات.' })
+      } else if (apiError.kind === 'validation') {
+        const fields = apiError.fieldErrors
+        setStopErrors({ stop_date: fields.stop_date?.[0], stop_reason: fields.stop_reason?.[0], switch_type: fields.switch_type?.[0], notes: fields.notes?.[0] })
+        setStep('stop')
+        setPhase({ kind: 'stop-failed', final: false, title: 'لم يُوقف العلاج الحالي، فلم يُضَف الجديد. راجع معلومات الإيقاف.' })
+      } else {
+        if (apiError.kind === 'unauthenticated') toast.error('انتهت الجلسة ولم يُنفَّذ التبديل. سجّل الدخول ثم أعد المحاولة.')
+        setPhase({ kind: 'stop-failed', final: false, title: `لم يُوقف العلاج الحالي، فلم يُضَف الجديد. لم يُحفظ شيء. ${apiError.message}` })
+      }
+      return false
+    }
   }
 
-  /** بعد إيقاف غير مؤكد: يقرأ العلاج فقط ولا يعيد الإيقاف */
+  /** بعد إيقاف غير مؤكد: يقرأ العلاج فقط ولا يعيد الإيقاف، فإن تأكد الإيقاف تُستكمل الإضافة */
   async function verifyStop() {
     const body = sentStop.current
     if (!body) return
@@ -299,7 +354,7 @@ function TreatmentSwitcher({ patient, lookups, old, list, headingId, onReadDenie
       } else if (sameValue({ ...body, revision: null }, { ...toTreatmentPayload(treatmentToForm(fresh), lookups.medications), revision: null })) {
         setPhase({ kind: 'idle' })
         markStopped(fresh)
-        create(false)
+        if (alive.current) await create(false)
       } else {
         sentStop.current = null
         void queryClient.invalidateQueries({ queryKey: treatmentKeys.all(patient.id) })
@@ -314,42 +369,35 @@ function TreatmentSwitcher({ patient, lookups, old, list, headingId, onReadDenie
   }
 
   /** الخطوة الثانية وحدها: بالمحاولة نفسها إن كانت غير مؤكدة (الخادم يعيد ما حفظه ولا يكرره)، وبمحاولة جديدة بعد رفض مؤكد */
-  function create(retry: boolean) {
-    if (inFlight.current) return
+  async function create(retry: boolean) {
     const current =
       attempt.current ??
       Object.freeze({ key: newAttemptKey(), patientId: patient.id, body: Object.freeze(toTreatmentPayload(newValues(), lookups.medications)) })
     attempt.current = current
-    inFlight.current = true
     setGeneralErrors([])
     setPhase(retry ? { kind: 'create-uncertain', checking: true, again: false } : { kind: 'idle' })
-    createMutation.mutate(current, {
-      onSettled: () => {
-        inFlight.current = false
-      },
-      onSuccess: ({ record, replayed }) => {
-        attempt.current = null
-        queryClient.setQueryData(treatmentKeys.one(patient.id, record.id), record)
-        void refreshAfterTreatment(queryClient, patient.id)
-        setPhase({ kind: 'idle' })
-        setCreated({ id: record.id, replayed })
-      },
-      onError: (failure) => {
-        const apiError = toApiError(failure)
-        if (isUncertain(apiError)) {
-          setPhase({ kind: 'create-uncertain', checking: false, again: retry })
-          return
-        }
-        attempt.current = null
-        if (apiError.kind === 'validation') flushSync(() => setStep('new'))
-        const handled = handleWriteError(apiError, form, sections.reveal, setGeneralErrors)
-        setPhase({
-          kind: 'create-failed',
-          title: 'أُوقف العلاج السابق، ولم يُضَف العلاج الجديد.',
-          message: `${handled?.title ?? apiError.message} بيانات العلاج الجديد باقية هنا؛ «إضافة العلاج الجديد» يرسلها وحدها ولا يعيد الإيقاف.`,
-        })
-      },
-    })
+    try {
+      const { record, replayed } = await createMutation.mutateAsync(current)
+      attempt.current = null
+      queryClient.setQueryData(treatmentKeys.one(patient.id, record.id), record)
+      void refreshAfterTreatment(queryClient, patient.id)
+      setPhase({ kind: 'idle' })
+      setCreated({ id: record.id, replayed })
+    } catch (failure) {
+      const apiError = toApiError(failure)
+      if (isUncertain(apiError)) {
+        setPhase({ kind: 'create-uncertain', checking: false, again: retry })
+        return
+      }
+      attempt.current = null
+      if (apiError.kind === 'validation' && alive.current) flushSync(() => setStep('new'))
+      const handled = handleWriteError(apiError, form, sections.reveal, setGeneralErrors)
+      setPhase({
+        kind: 'create-failed',
+        title: 'أُوقف العلاج السابق، ولم يُضَف العلاج الجديد.',
+        message: `${handled?.title ?? apiError.message} بيانات العلاج الجديد باقية هنا؛ «إضافة العلاج الجديد» يرسلها وحدها ولا يعيد الإيقاف.`,
+      })
+    }
   }
 
   const oldStoppedNote = stopped && (
@@ -523,9 +571,11 @@ function TreatmentSwitcher({ patient, lookups, old, list, headingId, onReadDenie
             <button type="button" onClick={run} disabled={pending || finalFailure || created !== null} className={primary}>
               {pending && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
               {pending
-                ? stopMutation.isPending
-                  ? 'جارٍ إيقاف العلاج الحالي…'
-                  : 'جارٍ إضافة العلاج الجديد…'
+                ? checkingList
+                  ? 'جارٍ التحقق من العلاجات الحالية…'
+                  : stopMutation.isPending
+                    ? 'جارٍ إيقاف العلاج الحالي…'
+                    : 'جارٍ إضافة العلاج الجديد…'
                 : uncertain
                   ? 'التحقق من النتيجة'
                   : stopped

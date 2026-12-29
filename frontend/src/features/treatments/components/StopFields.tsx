@@ -2,7 +2,7 @@ import { useId, type ReactNode } from 'react'
 import { inputClass } from '../../../components/form/formUtils'
 import type { Lookups } from '../../lookups/api'
 import { lookupOptions } from '../../lookups/hooks'
-import { NOTES_MAX, type StopValues } from '../treatmentValues'
+import { NOTES_MAX, OTHER_DETAIL_HINT, type StopValues } from '../treatmentValues'
 
 type Props = {
   values: StopValues
@@ -17,7 +17,9 @@ type Props = {
 /** حقول الإيقاف: التاريخ والسبب صريحان (لا قيمة افتراضية)، ونوع التبديل اختياري، والملاحظات. في نافذة الإيقاف وفي خطوة التبديل الأولى */
 export function StopFields({ values, errors, onChange, lookups, startDate, today, disabled }: Props) {
   const id = useId()
-  const describedBy = (key: keyof StopValues) => (errors[key] ? `${id}-${key}-error` : undefined)
+  const otherReason = values.stop_reason === 'other'
+  const describedBy = (key: keyof StopValues) =>
+    [errors[key] ? `${id}-${key}-error` : '', key === 'stop_reason' && otherReason ? `${id}-stop_reason-hint` : ''].filter(Boolean).join(' ') || undefined
   const field = (key: keyof StopValues, label: string, control: ReactNode, required = false) => (
     <div>
       <label htmlFor={`${id}-${key}`} className="mb-1 block text-sm font-medium text-navy-800/85">
@@ -29,6 +31,11 @@ export function StopFields({ values, errors, onChange, lookups, startDate, today
         )}
       </label>
       {control}
+      {key === 'stop_reason' && otherReason && (
+        <p id={`${id}-stop_reason-hint`} className="mt-1 text-xs text-navy-800/60">
+          {OTHER_DETAIL_HINT}
+        </p>
+      )}
       {errors[key] && (
         <p id={`${id}-${key}-error`} className="mt-1 text-xs text-crimson-600">
           {errors[key]}

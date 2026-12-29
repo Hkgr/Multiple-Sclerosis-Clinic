@@ -5,7 +5,7 @@ import { RadioChips, SelectField, TextField, type Option } from '../../../compon
 import { formatDay } from '../../appointments/dates'
 import type { Lookups, Medication } from '../../lookups/api'
 import { lookupOptions } from '../../lookups/hooks'
-import { medicationKind, NOTES_MAX, type SectionId, type TreatmentFormValues } from '../treatmentValues'
+import { medicationKind, NOTES_MAX, OTHER_DETAIL_HINT, type SectionId, type TreatmentFormValues } from '../treatmentValues'
 
 /*
  * أقسام نموذج العلاج (3.1) وملف Rituximab (3.2)، مشتركة بين الإضافة والتعديل وخطوة العلاج الجديد في التبديل.
@@ -56,10 +56,11 @@ type Props = {
 
 /** محتوى كل قسم. القسم 02 يُعرض فقط مع Rituximab (anchor ثابت لملخص الأخطاء) */
 export function useTreatmentBodies({ control, lookups, savedMedication, medicationLocked, previousCandidates, fixedCurrent }: Props): Record<SectionId, ReactNode> {
-  const [medicationId, isCurrent, regimen, startDate, notes, savedSwitch] = useWatch({
+  const [medicationId, isCurrent, regimen, startDate, notes, savedSwitch, startReason, sideEffect, stopReason] = useWatch({
     control,
-    name: ['medication_id', 'is_current', 'rituximab.initial_regimen', 'start_date', 'notes', 'switch_type'],
+    name: ['medication_id', 'is_current', 'rituximab.initial_regimen', 'start_date', 'notes', 'switch_type', 'start_reason', 'main_side_effect', 'stop_reason'],
   })
+  const otherHint = (value: string) => (value === 'other' ? OTHER_DETAIL_HINT : undefined)
   const kind = medicationKind(lookups.medications, medicationId)
   const current = isCurrent === 'true'
 
@@ -80,7 +81,7 @@ export function useTreatmentBodies({ control, lookups, savedMedication, medicati
         <TextField name="dose_regimen" label="الجرعة والنظام العلاجي" hint="نص حر كما وصفه الطبيب، حتى 150 حرفاً." />
         <TextField name="start_date" label="تاريخ بدء العلاج" type="date" />
         <SelectField name="drug_source" label="مصدر الدواء" options={optionsOf(lookups, 'drug_source')} />
-        <SelectField name="start_reason" label="سبب بدء العلاج" options={optionsOf(lookups, 'start_reason')} />
+        <SelectField name="start_reason" label="سبب بدء العلاج" options={optionsOf(lookups, 'start_reason')} hint={otherHint(startReason)} />
         {fixedCurrent ? (
           <p className="self-end rounded-xl bg-mist-50 px-3 py-2.5 text-sm text-navy-800/70">العلاج الجديد يُسجَّل علاجاً حالياً.</p>
         ) : (
@@ -134,7 +135,7 @@ export function useTreatmentBodies({ control, lookups, savedMedication, medicati
       <div className={grid}>
         <SelectField name="adherence" label="الالتزام بالعلاج" options={optionsOf(lookups, 'adherence')} />
         <SelectField name="effectiveness" label="الفعالية" options={optionsOf(lookups, 'effectiveness')} hint="كما قيّمها الطبيب." />
-        <SelectField name="main_side_effect" label="الأثر الجانبي الرئيسي" options={optionsOf(lookups, 'main_side_effect')} />
+        <SelectField name="main_side_effect" label="الأثر الجانبي الرئيسي" options={optionsOf(lookups, 'main_side_effect')} hint={otherHint(sideEffect)} />
       </div>
     ),
     stop:
@@ -149,7 +150,7 @@ export function useTreatmentBodies({ control, lookups, savedMedication, medicati
       ) : (
         <div className={grid}>
           <TextField name="stop_date" label="تاريخ الإيقاف" type="date" />
-          <SelectField name="stop_reason" label="سبب الإيقاف" options={optionsOf(lookups, 'stop_reason')} />
+          <SelectField name="stop_reason" label="سبب الإيقاف" options={optionsOf(lookups, 'stop_reason')} hint={otherHint(stopReason)} />
           <SelectField name="switch_type" label="نوع التبديل" options={optionsOf(lookups, 'switch_type')} />
           <p className="self-end text-xs text-navy-800/55 sm:col-span-2">للتوثيق التاريخي يمكن ترك معلومات الإيقاف ناقصة إن لم تكن معروفة.</p>
         </div>
