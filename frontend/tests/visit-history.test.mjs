@@ -3,7 +3,7 @@
 // كل البيانات اصطناعية. اختبار «live …» وحده يعمل على Laravel وMariaDB المحليين، بشرط PATIENT_LIVE_TEST=1.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { base, getBrowser, pageFor, patientRecord, signedIn, summaryOf } from './helpers.mjs'
+import { base, getBrowser, pageFor, patientRecord, signedIn, summaryOf, treatmentRecord } from './helpers.mjs'
 import { addDays, appointmentServer, row, today } from './appointment-server.mjs'
 
 const ADMIN = ['patients.view', 'patients.manage', 'patients.delete', 'clinical.manage', 'care.manage', 'alerts.handle', 'reports.view', 'data.export']
@@ -17,7 +17,7 @@ const ASSESSMENT_FIELDS = [
   'power_upper_right', 'power_upper_left', 'power_lower_right', 'power_lower_left', 'visual_acuity_right', 'visual_acuity_left', 'rapd', 'color_vision_right',
   'color_vision_left', 't25fw_steps', 't25fw_trial1_sec', 't25fw_trial2_sec', 'sdmt_correct', 'phq9_severity', 'notes',
 ]
-const TREATMENTS = [{ id: 5, medication_name: 'Ocrelizumab', dose_regimen: '600 mg', start_date: '2025-01-01', stop_date: null, is_current: true }]
+const TREATMENTS = [treatmentRecord({ id: 5, medication_name: 'Ocrelizumab', dose_regimen: '600 mg', start_date: '2025-01-01', stop_date: null, is_current: true })]
 
 let revisions = 0
 const stamp = (visit) => ({ ...visit, revision: String(++revisions).padStart(64, '0') })

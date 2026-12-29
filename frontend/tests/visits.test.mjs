@@ -3,7 +3,7 @@
 // في اليوم نفسه، رفض موعد قادم في يوم محجوز، ومفتاح المحاولة يعيد الزيارة نفسها ولا يكررها. كل البيانات اصطناعية.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { base, getBrowser, pageFor, patientRecord, signedIn, summaryOf } from './helpers.mjs'
+import { base, getBrowser, pageFor, patientRecord, signedIn, summaryOf, treatmentRecord } from './helpers.mjs'
 import { ACTIVE, addDays, appointmentServer, receptionDay, revisionOf, row, today } from './appointment-server.mjs'
 
 const DOCTOR = ['patients.view', 'patients.manage', 'clinical.manage', 'care.manage', 'alerts.handle', 'reports.view', 'data.export']
@@ -13,8 +13,8 @@ const NAME = 'مريضة اختبار اصطناعية'
 const NEXT = addDays(today, 14)
 
 const TREATMENTS = [
-  { id: 5, medication_name: 'Ocrelizumab', dose_regimen: '600 mg', start_date: '2025-01-01', stop_date: null, is_current: true },
-  { id: 4, medication_name: 'Fingolimod', dose_regimen: null, start_date: '2022-01-01', stop_date: '2024-12-01', is_current: false },
+  treatmentRecord({ id: 5, medication_name: 'Ocrelizumab', dose_regimen: '600 mg', start_date: '2025-01-01', stop_date: null, is_current: true }),
+  treatmentRecord({ id: 4, medication_id: 12, medication_name: 'Fingolimod', dose_regimen: null, start_date: '2022-01-01', stop_date: '2024-12-01', is_current: false }),
 ]
 
 const SUMMARY = summaryOf({
