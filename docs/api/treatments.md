@@ -9,10 +9,13 @@
 | `POST /treatments` | `clinical.manage` | علاج جديد. يقبل `Idempotency-Key` |
 | `PUT /treatments/{id}` | `clinical.manage` | تعديل كامل أو إيقاف، مع `revision` |
 | `DELETE /treatments/{id}?revision=…` | `patients.delete` | حذف (ناعم)، مع `revision`. مرفوض (409) إذا كانت له تسريبات قائمة |
-| `GET /infusions` | `patients.view` | قائمة مختصرة، الأحدث أولاً |
-| `GET /infusions/{id}` | `patients.view` | التسريبة كاملة |
-| `POST /infusions`، `PUT /infusions/{id}` | `care.manage` | تسريبة جديدة، تعديل |
-| `DELETE /infusions/{id}` | `patients.delete` | حذف |
+| `GET /infusions` | `patients.view` | قائمة مختصرة لجدول الجلسات، الأحدث أولاً (استعلامان مهما كان العدد) |
+| `GET /infusions/{id}` | `patients.view` | الجلسة كاملة، مع `revision` |
+| `POST /infusions` | `care.manage` | جلسة جديدة تذكر موعدها صراحة. يقبل `Idempotency-Key` |
+| `PUT /infusions/{id}` | `care.manage` | تعديل كامل، مع `revision`. لا يربط موعداً |
+| `DELETE /infusions/{id}?revision=…` | `patients.delete` | حذف (ناعم)، مع `revision` |
+
+`care.manage` وحدها مع `patients.view` تكفي للتسجيل والتعديل (دور التمريض)، و`clinical.manage` لا تُشترط.
 
 ## العلاج (3.1) وملف Rituximab (3.2)
 
@@ -109,9 +112,67 @@
 | `postpone_stop_reason` | `next_dose_decision` = `postpone` أو `stop` |
 | `next_appointment` | أي قرار ما عدا `stop` |
 
-- `dose_mg`: ‏500 أو 1000.
-- `assessment` و`next_appointment` كما في [visits.md](visits.md).
-- حفظ التسريبة يجعل موعد التسريب في ذلك اليوم `completed`، ويظهر رقمها في `infusion_id`.
+- `dose_mg`: ‏500 أو 1000، ولا قيمة افتراضية. `cycle_number`: ‏1–200. `delay_days`: ‏1–3650.
+- `assessment` و`next_appointment` كما في [visits.md](visits.md). التقييم الفارغ (كل حقوله `null`) لا يُحفظ، وإرساله `null` في التعديل يحذف تقييم الجلسة.
+- `notes` حتى 5000 حرف، و`details` في القوائم حتى 255، و`post_infusion_effects_details` حتى 500، و`postpone_stop_reason` حتى 255.
+
+### تحاليل يوم التسريب: `lab_results`
+
+```json
+"lab_results": [{ "code": "WBC", "value": 5.2 }, { "code": "ALC", "value": 0 }, { "code": "ANC", "value": 3 }]
+```
+
+- الرموز `WBC` و`ALC` و`ANC` فقط، كل رمز مرة واحدة. القيمة رقم ≥ 0 بوحدة `lab_tests` في `/lookups` (×10³/µL)، و0 قيمة مسجّلة.
+- تُفحص بقواعد طلب التحاليل نفسها (`LabValues`): قيمة أكبر من حد الوحدة = 422 «تأكد أنها بوحدة …»، و`ANC` أو `ALC` أكبر من `WBC` = 422. الخطأ على `lab_results.{i}.value`.
+- تُحفظ في نظام التحاليل (لوحة `context = infusion` مرتبطة بالجلسة، بتاريخ الجلسة) في المعاملة نفسها، فتظهر في سجل التحاليل والملخص. لا أعمدة جديدة.
+- الجلسة تدير هذه الرموز الثلاثة في لوحتها فقط. نتائج أخرى في اللوحة نفسها تبقى. إفراغ القائمة يحذف الثلاثة، وتُحذف اللوحة (حذفاً ناعماً) إن لم يبقَ فيها شيء. لا تُنشأ لوحة فارغة.
+- الرد يعيد `lab_results` بالشكل نفسه (الترتيب: WBC ثم ANC ثم ALC)، و`lab_panel_id`.
+
+### ربط الموعد عند الإنشاء: `appointment_id` و`appointment_revision`
+
+| ما يُرسل | المعنى |
+|---|---|
+| `appointment_id: 12` و`appointment_revision` (بصمة الموعد كما رآه المستخدم) | الجلسة تكمل هذا الموعد وحده: `status = completed` و`infusion_id`. موعد المتابعة في اليوم نفسه لا يُمس |
+| `appointment_id: null` | جلسة مستقلة: لا يكتمل أي موعد |
+| الحقل غائب | طلب قديم: يكتمل موعد التسريب المفتوح في يوم الجلسة إن وُجد (للتوافق فقط؛ الواجهة ترسل الحقل دائماً) |
+
+الموعد يجب أن يكون للمريض نفسه ومن نوع `infusion` (422 غير ذلك)، وفي يوم الجلسة (422 على `infusion_date`). وبعد قفل المريض والموعد:
+
+| الرد | السبب |
+|---|---|
+| 409 `appointment_done` | سُجّلت له زيارة أو جلسة، أو حالته `completed` |
+| 409 `appointment_changed` | تغيّر الموعد منذ رآه المستخدم (البصمة مختلفة) |
+| 409 `appointment_unavailable` | لم يعد نشطاً (ملغى أو لم يحضر) |
+
+لا يُحفظ شيء في أي منها. `PUT` يرفض `appointment_id` و`appointment_revision` (422): الموعد المكتمل يبقى مرتبطاً، وتغيير تاريخ جلسة أكملت موعداً إلى يوم آخر = 409 `appointment_linked`.
+
+### الموعد القادم
+
+- `next_appointment` يحجز موعد تسريب (أو يعدّل الموعد الذي حجزته الجلسة نفسها). إرساله كما هو لا يكتب شيئاً (`09:30` = `09:30:00`).
+- موعد تسريب نشط آخر للمريض في ذلك اليوم = 422 على `next_appointment.appointment_date`.
+- الموعد الذي حجزته الجلسة والمريض حاضر له الآن (`waiting` أو `with_doctor`) لا يُنقل ولا يُلغى من تعديل الجلسة (422).
+- `null` يلغي الموعد القادم المفتوح الذي حجزته الجلسة. لا تاريخ يُحسب تلقائياً.
+
+### البصمة `revision` والإعادة الآمنة
+
+- 64 حرفاً (sha256) من صف الجلسة وقوائمها وتقييمها ومواعيدها (المكتمل والقادم) وعلاجها وملف Rituximab ولوحة تحاليلها ونتائجها. أي تغيير في أي منها يغيّرها.
+- `PUT` يرسلها في الجسم، و`DELETE` في `?revision=`. يُقفل المريض أولاً، ثم الجلسة ومواعيدها وتحاليلها، وتُقارن: مختلفة = 409 `reason: infusion_changed` ولا يُكتب شيء. محذوفة = 404.
+- `POST` بـ `Idempotency-Key`: إعادة الطلب نفسه بالمفتاح نفسه تعيد الجلسة نفسها (`Idempotent-Replayed: true`) دون جلسة أو تقييم أو تحليل أو موعد مكرر. المفتاح نفسه بجسم آخر = 422 `idempotency_key`. محاولة أخرى في اليوم نفسه = 422 `infusion_date` (جلسة واحدة في اليوم).
+
+### الحذف
+
+`DELETE /infusions/{id}?revision=…` (`patients.delete`)، في معاملة واحدة:
+
+- يُحذف تقييم الجلسة وحده، ويُلغى موعدها القادم المفتوح، ويعود موعدها المكتمل `scheduled` دون `infusion_id`، وتُحذف الجلسة حذفاً ناعماً.
+- تبقى تحاليل يوم الجلسة في سجل التحاليل. ويبقى قفل دواء العلاج (`medication_locked`).
+- 409 `next_appointment_in_progress`: المريض حاضر الآن لموعدها القادم.
+- 409 `appointment_reopen_conflict`: إعادة فتح موعدها تتعارض مع موعد تسريب نشط آخر في اليوم نفسه.
+
+### الرد
+
+الحقول المرسلة نفسها، ومعها: `assessment` (كاملاً أو `null`)، و`next_appointment` و`appointment` (`id`، `appointment_date`، `appointment_time`، `status`)، و`treatment` (`id`، `line_number`، `is_current`، `stop_reason`، `medication_name`، `start_date`، `stop_date`)، و`lab_panel_id` و`lab_results`، و`revision`.
+
+لا حساب طبي في الخادم: لا جرعة مقترحة، ولا موعد محسوب، ولا جاهزية مستنتجة، ولا تفسير للتحاليل. قرار «إيقاف» في الجلسة لا يوقف العلاج نفسه.
 
 القوائم: `timing` من `infusion_timing`، و`new_mri_activity` من `no_yes_unavailable`، و`reaction` من `infusion_reaction`، و`action` من `reaction_action`، و`reaction_severity` من `severity`، والباقي بنفس الاسم.
 
