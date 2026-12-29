@@ -123,7 +123,7 @@ async function eventually(condition, message, timeout = 5000) {
     if (await condition()) return
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
-  assert.fail(message)
+  assert.fail(typeof message === 'function' ? message() : message)
 }
 
 async function noPatientDataStored(page) {
@@ -383,8 +383,10 @@ test('stop: explicit date and reason, the same record becomes past, other curren
 
 /* ───────────── التبديل ───────────── */
 
-test('switch: both steps validated first; an uncertain stop is verified, never resent; a failed add keeps its data and retries the add alone', async () => {
+test('switch: both steps validated first; an uncertain stop is verified, never resent; a duplicate added elsewhere after the check fails the add, which keeps its data and retries alone', async () => {
   const server = treatmentServer(DOCTOR)
+  // لا Rituximab حالياً عند الفتح، فيجتاز التحقق المسبق
+  server.change(40, { is_current: false, stop_date: addDays(today, -5), stop_reason: 'other' })
   const { context, page, calls, errors } = await pageFor({ reducedMotion: 'reduce', api: server.api })
   try {
     await page.goto(`${base}/patients/${PATIENT}/treatments/41/switch`)
@@ -413,21 +415,23 @@ test('switch: both steps validated first; an uncertain stop is verified, never r
     await page.getByRole('button', { name: 'تنفيذ التبديل' }).click()
     await page.getByText('إيقاف العلاج الحالي غير مؤكد، ولم يُضَف العلاج الجديد بعد.').waitFor()
     assert.equal(calls.createTreatment, 0, 'the add waits for a confirmed stop')
+    // محطة أخرى تضيف Rituximab حالياً بعد التحقق المسبق وقبل الإضافة
+    server.state.rows.set(70, stamp(treatmentRecord({ id: 70, medication_id: 15, medication_name: 'Rituximab', start_date: addDays(today, -3), rituximab: { ...PROFILE, previous_treatment_id: null, previous_treatment_name: null } })))
     await page.getByRole('button', { name: 'التحقق من النتيجة' }).first().click()
     await page.getByText('أُوقف العلاج السابق، وإضافة العلاج الجديد غير مؤكدة.').waitFor()
     await page.getByText(/أُوقف العلاج السابق \(.*\) في هذه العملية/).waitFor()
     assert.equal(calls.updateTreatment, 1, 'the stop is verified by reading, never resent')
     assert.equal(server.state.rows.get(41).is_current, false)
-    assert.equal(server.state.rows.size, 3, 'the new treatment is not saved yet')
+    assert.equal(server.state.rows.has(60), false, 'the new treatment is not saved yet')
 
-    // الخادم يرفض الإضافة رفضاً مؤكداً (Rituximab حالي آخر): البيانات باقية، والإيقاف لا يُعاد
+    // الخادم يرفض الإضافة رفضاً مؤكداً (Rituximab الحالي الذي أضافته المحطة الأخرى): البيانات باقية، والإيقاف لا يُعاد
     await page.getByRole('button', { name: 'التحقق وإكمال الإضافة' }).first().click()
     await page.getByText('أُوقف العلاج السابق، ولم يُضَف العلاج الجديد.').first().waitFor()
     await page.getByText('هذا الدواء مسجّل علاجاً حالياً لهذا المريض.').waitFor()
     assert.equal(await label(page, 'العلاج السابق').inputValue(), '41', 'the new treatment data is kept')
     assert.equal(await label(page, 'المرض المستهدف').inputValue(), 'ms')
-    // أُوقف Rituximab الآخر من محطة أخرى، فتُعاد الإضافة وحدها بمحاولة جديدة
-    server.change(40, { is_current: false, stop_date: addDays(today, -1), stop_reason: 'other' })
+    // أُوقف Rituximab الآخر من تلك المحطة، فتُعاد الإضافة وحدها بمحاولة جديدة
+    server.change(70, { is_current: false, stop_date: addDays(today, -1), stop_reason: 'other' })
     await page.getByRole('button', { name: 'التالي: المراجعة' }).click()
     await page.getByRole('button', { name: 'إضافة العلاج الجديد' }).click()
     await page.waitForURL(`${base}/patients/${PATIENT}/treatments/60`)
@@ -457,6 +461,229 @@ test('switch: both steps validated first; an uncertain stop is verified, never r
     assert.deepEqual(errors, [])
   } finally {
     await context.close()
+  }
+})
+
+/** يملأ خطوتي التبديل حتى المراجعة: إيقاف بتاريخ وسبب، ثم دواء جديد بتاريخ بدء */
+async function fillSwitch(page, { medication, stopDate = addDays(today, -1) }) {
+  await page.getByRole('heading', { name: '١. إيقاف العلاج الحالي' }).waitFor()
+  await label(page, 'تاريخ الإيقاف').fill(stopDate)
+  await label(page, 'سبب الإيقاف').selectOption('clinical_activity')
+  await page.getByRole('button', { name: 'التالي: العلاج الجديد' }).click()
+  await label(page, 'اسم الدواء').selectOption(medication)
+  await label(page, 'تاريخ بدء العلاج').fill(today)
+  await page.getByRole('button', { name: 'التالي: المراجعة' }).click()
+  await page.getByRole('heading', { name: '٣. المراجعة والتنفيذ' }).waitFor()
+}
+
+test('switch normal path: one click stops the current treatment and adds the new one; a double click sends each request once', async () => {
+  // مريض بعلاج حالي واحد (DMF)، وFingolimod علاج سابق فقط
+  const server = treatmentServer(DOCTOR, initialRows().filter((row) => row.id !== 40))
+  const { context, page, calls, errors } = await pageFor({ reducedMotion: 'reduce', api: server.api })
+  try {
+    await page.goto(`${base}/patients/${PATIENT}/treatments/41/switch`)
+    await fillSwitch(page, { medication: '12' })
+    await page.getByRole('button', { name: 'تنفيذ التبديل' }).click()
+    await eventually(() => page.url() === `${base}/patients/${PATIENT}/treatments/60`, () => `one click stops, adds and opens the new treatment (PUT ${calls.updateTreatment}, POST ${calls.createTreatment})`)
+    await page.getByText('اكتمل تبديل العلاج: أُوقف العلاج السابق وأُضيف هذا العلاج.').waitFor()
+    assert.equal(calls.updateTreatment, 1, 'one PUT')
+    assert.equal(calls.createTreatment, 1, 'one POST')
+    assert.equal(requestsTo(calls, 'updateTreatment')[0].url.pathname.endsWith('/treatments/41'), true)
+    assert.equal(server.state.rows.get(41).is_current, false, 'the old treatment is past')
+    assert.deepEqual([server.state.rows.get(60).is_current, server.state.rows.get(60).medication_id], [true, 12], 'the new treatment is current')
+
+    // نقر مزدوج على التنفيذ: طلب واحد لكل خطوة
+    await page.goto(`${base}/patients/${PATIENT}/treatments/60/switch`)
+    await fillSwitch(page, { medication: '11', stopDate: today })
+    await page.getByRole('button', { name: 'تنفيذ التبديل' }).dblclick()
+    await eventually(() => page.url() === `${base}/patients/${PATIENT}/treatments/61`, 'a double click still completes the switch')
+    await page.getByText('اكتمل تبديل العلاج: أُوقف العلاج السابق وأُضيف هذا العلاج.').waitFor()
+    assert.equal(calls.updateTreatment, 2, 'the double click sent one more PUT, not two')
+    assert.equal(calls.createTreatment, 2, 'the double click sent one more POST, not two')
+    assert.equal(server.state.rows.get(60).is_current, false)
+    assert.deepEqual([server.state.rows.get(61).is_current, server.state.rows.get(61).medication_id], [true, 11])
+    assert.equal(server.state.rows.size, 4)
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('switch duplicate check: a fresh list is read on confirm; a failed read or a current duplicate sends nothing and keeps the input; a different drug proceeds', async () => {
+  const server = treatmentServer(DOCTOR, initialRows().filter((row) => row.id !== 40))
+  const { context, page, calls, errors } = await pageFor({ reducedMotion: 'reduce', api: server.api })
+  try {
+    await page.goto(`${base}/patients/${PATIENT}/treatments/41/switch`)
+    await fillSwitch(page, { medication: '12' })
+    const listReads = calls.treatments
+
+    // تعذّرت القراءة الحديثة: لا اعتماد على القائمة المحمّلة سابقاً
+    server.state.listStatus = 500
+    await page.getByRole('button', { name: 'تنفيذ التبديل' }).click()
+    await page.getByText(/تعذّر التحقق من علاجات المريض الحالية، فلم يُنفَّذ التبديل ولم يُرسل شيء/).waitFor()
+    assert.equal(calls.updateTreatment + calls.createTreatment, 0, 'nothing is sent without a fresh list')
+
+    // محطة أخرى سجّلت Fingolimod علاجاً حالياً بعد فتح الصفحة: القائمة الحديثة تكشفه قبل الإيقاف
+    server.state.listStatus = null
+    server.state.rows.set(71, stamp(treatmentRecord({ id: 71, medication_id: 12, medication_name: 'Fingolimod', start_date: addDays(today, -2) })))
+    await page.getByRole('button', { name: 'تنفيذ التبديل' }).click()
+    await page.getByText('لم يُنفَّذ التبديل: الدواء الجديد (Fingolimod) مسجّل علاجاً حالياً آخر لهذا المريض.').waitFor()
+    assert.ok(calls.treatments >= listReads + 2, 'each confirm reads the list again')
+    assert.equal(calls.updateTreatment + calls.createTreatment, 0, 'no PUT and no POST for a duplicate')
+    assert.equal(server.state.rows.get(41).is_current, true, 'the old treatment is not stopped')
+    await page.getByRole('button', { name: 'السابق', exact: true }).click()
+    assert.equal(await label(page, 'اسم الدواء').inputValue(), '12', 'the new treatment input is kept')
+    await page.getByText('هذا الدواء مسجّل علاجاً حالياً آخر لهذا المريض.').first().waitFor()
+    await page.getByRole('button', { name: 'السابق', exact: true }).click()
+    assert.equal(await label(page, 'تاريخ الإيقاف').inputValue(), addDays(today, -1), 'the stop input is kept')
+
+    // دواء مختلف مع بقاء Fingolimod حالياً: مسموح
+    await page.getByRole('button', { name: 'التالي: العلاج الجديد' }).click()
+    await label(page, 'اسم الدواء').selectOption('16')
+    await label(page, 'اسم الدواء الآخر').fill('Ocrelizumab تجريبي')
+    await page.getByRole('button', { name: 'التالي: المراجعة' }).click()
+    await page.getByRole('button', { name: 'تنفيذ التبديل' }).click()
+    await eventually(() => page.url() === `${base}/patients/${PATIENT}/treatments/60`, () => `a different drug switches (PUT ${calls.updateTreatment}, POST ${calls.createTreatment})`)
+    assert.deepEqual([calls.updateTreatment, calls.createTreatment], [1, 1])
+    assert.deepEqual([server.state.rows.get(60).medication_other, server.state.rows.get(71).is_current, server.state.rows.get(41).is_current], ['Ocrelizumab تجريبي', true, false])
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('switch isolation: a route change to another treatment while the page stays mounted shows only that treatment, with no input, revision or attempt carried over', async () => {
+  const server = treatmentServer(DOCTOR)
+  const { context, page, calls, errors } = await pageFor({ reducedMotion: 'reduce', api: server.api })
+  try {
+    await page.goto(`${base}/patients/${PATIENT}/treatments/41/switch`)
+    await page.getByText('Dimethyl fumarate', { exact: false }).first().waitFor()
+    await label(page, 'تاريخ الإيقاف').fill(addDays(today, -1))
+    await label(page, 'الملاحظات الطبية').fill('إدخال للعلاج 41')
+    // تنقّل داخل التطبيق إلى تبديل علاج آخر (المكوّن نفسه يبقى محمّلاً)
+    await page.evaluate((url) => {
+      const index = window.history.state?.idx ?? 0
+      window.history.pushState({ usr: null, key: 'switch-isolation', idx: index + 1 }, '', url)
+      window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }))
+    }, `/patients/${PATIENT}/treatments/40/switch`)
+    await page.getByRole('button', { name: 'مغادرة دون حفظ' }).click()
+    await eventually(() => page.url() === `${base}/patients/${PATIENT}/treatments/40/switch`, 'the route moves to the other treatment')
+    const stepOne = page.locator('[data-switch-stop]')
+    await stepOne.getByText('Rituximab').first().waitFor()
+    assert.equal(await stepOne.getByText('Dimethyl fumarate').count(), 0, 'the previous treatment is not shown')
+    assert.equal(await label(page, 'تاريخ الإيقاف').inputValue(), '', 'no stop input carried over')
+    assert.equal(await label(page, 'الملاحظات الطبية').inputValue(), 'ملاحظة اصطناعية', 'the notes are those of the new treatment')
+
+    const revisions40 = server.state.rows.get(40).revision
+    await fillSwitch(page, { medication: '12', stopDate: today })
+    await page.getByRole('button', { name: 'تنفيذ التبديل' }).click()
+    await eventually(() => page.url() === `${base}/patients/${PATIENT}/treatments/60`, () => `the switch completes (PUT ${calls.updateTreatment}, POST ${calls.createTreatment})`)
+    const puts = requestsTo(calls, 'updateTreatment')
+    assert.equal(puts.length, 1)
+    assert.equal(puts[0].url.pathname.endsWith('/treatments/40'), true, 'the stop goes to the treatment on screen')
+    assert.equal(puts[0].json.revision, revisions40, 'sent with the revision of the treatment on screen')
+    assert.equal(puts[0].json.notes, 'ملاحظة اصطناعية')
+    assert.equal(server.state.rows.get(41).is_current, true, 'the other treatment is untouched')
+    assert.equal(server.state.rows.get(40).is_current, false)
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+/**
+ * العرض: لا تمرير أفقي؛ كل حقل وزر في المحتوى يمكن الوصول إليه وغير مغطّى عند توسيطه؛
+ * وشريط الحفظ اللاصق في أسفل الصفحة لا يغطي آخر المحتوى.
+ */
+async function checkLayout(page, where) {
+  const report = await page.evaluate(() => {
+    const doc = document.documentElement
+    const main = document.querySelector('main') ?? document.body
+    const visible = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden'
+    const controls = [...main.querySelectorAll('select, input:not([type=hidden]), textarea, button')].filter(visible)
+    const blocked = []
+    const name = (el) => el.getAttribute('name') || el.id || el.textContent.trim().slice(0, 30)
+    for (const el of controls) {
+      el.scrollIntoView({ block: 'center', inline: 'nearest' })
+      const r = el.getBoundingClientRect()
+      if (r.width <= 2 || r.height <= 2) continue // حقل مخفي بصرياً داخل تسميته (الخيارات)
+      if (r.left < -1 || r.right > doc.clientWidth + 1) {
+        blocked.push(`outside: ${name(el)}`)
+        continue
+      }
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      if (!hit || !(hit === el || el.contains(hit) || hit.closest('label')?.control === el)) blocked.push(`covered: ${name(el)}`)
+    }
+    window.scrollTo(0, doc.scrollHeight)
+    const bar = [...main.querySelectorAll('.sticky.bottom-0')].find(visible)
+    let underBar = null
+    if (bar) {
+      const top = bar.getBoundingClientRect().top
+      const last = controls.filter((el) => !bar.contains(el) && el.getBoundingClientRect().width > 2).at(-1)
+      if (last && last.getBoundingClientRect().bottom > top + 1) underBar = name(last)
+    }
+    return { overflow: doc.scrollWidth - doc.clientWidth, blocked, count: controls.length, underBar }
+  })
+  assert.ok(report.overflow <= 0, `${where}: horizontal overflow of ${report.overflow}px`)
+  assert.deepEqual(report.blocked, [], `${where}: every field and button reachable and uncovered`)
+  assert.equal(report.underBar, null, `${where}: the save bar does not cover the last content`)
+  assert.ok(report.count >= 2, `${where}: controls found`)
+}
+
+async function seen(locator, where) {
+  await locator.scrollIntoViewIfNeeded()
+  assert.ok(await locator.isVisible(), `${where}: visible`)
+}
+
+test('responsive: add, edit and the three switch steps at 390 and 1440 px, with the Rituximab profile, no horizontal scroll and nothing covered', async () => {
+  for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+    const at = (where) => `${where} @${viewport.width}`
+    const server = treatmentServer(DOCTOR)
+    const { context, page, errors } = await pageFor({ reducedMotion: 'reduce', viewport, api: server.api })
+    try {
+      const profile = page.getByRole('heading', { name: /ملف ريتوكسيماب/ })
+      await page.goto(`${base}/patients/${PATIENT}/treatments/new`)
+      await label(page, 'اسم الدواء').selectOption('15')
+      await seen(profile, at('add: Rituximab profile'))
+      await checkLayout(page, at('add'))
+      await seen(page.getByRole('button', { name: 'حفظ العلاج' }), at('add: save'))
+
+      await page.goto(`${base}/patients/${PATIENT}/treatments/40/edit`)
+      await seen(profile, at('edit: Rituximab profile'))
+      await checkLayout(page, at('edit'))
+      await seen(page.getByRole('button', { name: 'حفظ التعديلات' }), at('edit: save'))
+
+      await page.goto(`${base}/patients/${PATIENT}/treatments/41/switch`)
+      await page.getByRole('heading', { name: '١. إيقاف العلاج الحالي' }).waitFor()
+      await checkLayout(page, at('switch step 1'))
+      await seen(page.getByRole('button', { name: 'التالي: العلاج الجديد' }), at('switch step 1: next'))
+      await label(page, 'تاريخ الإيقاف').fill(addDays(today, -1))
+      await label(page, 'سبب الإيقاف').selectOption('other')
+      await page.getByText('يمكنك توضيح التفاصيل في الملاحظات الطبية.').waitFor()
+      await page.getByRole('button', { name: 'التالي: العلاج الجديد' }).click()
+      await label(page, 'اسم الدواء').selectOption('15')
+      await seen(profile, at('switch step 2: Rituximab profile'))
+      await label(page, 'المرض المستهدف').selectOption('ms')
+      await label(page, 'تاريخ بدء العلاج').fill(today)
+      await label(page, 'سبب بدء العلاج').selectOption('other')
+      await label(page, 'الأثر الجانبي الرئيسي').selectOption('other')
+      assert.equal(await page.getByText('يمكنك توضيح التفاصيل في الملاحظات الطبية.').count(), 2, at('the Other hint under start reason and side effect'))
+      await checkLayout(page, at('switch step 2'))
+      await seen(page.getByRole('button', { name: 'التالي: المراجعة' }), at('switch step 2: next'))
+      await seen(page.getByRole('button', { name: 'السابق', exact: true }), at('switch step 2: previous'))
+      await page.getByRole('button', { name: 'التالي: المراجعة' }).click()
+      await page.getByRole('heading', { name: '٣. المراجعة والتنفيذ' }).waitFor()
+      await checkLayout(page, at('switch review'))
+      await seen(page.getByRole('heading', { name: 'يُوقف' }), at('review: stopped side'))
+      await seen(page.getByRole('heading', { name: 'يُضاف علاجاً حالياً' }), at('review: added side'))
+      await seen(page.getByText('ملف Rituximab:'), at('review: Rituximab profile row'))
+      await seen(page.getByRole('button', { name: 'تنفيذ التبديل' }), at('review: execute'))
+      await seen(page.getByRole('button', { name: 'السابق', exact: true }), at('review: previous'))
+      assert.equal(server.state.rows.get(41).is_current, true, 'nothing was sent')
+      assert.deepEqual(errors, [])
+    } finally {
+      await context.close()
+    }
   }
 })
 
@@ -608,6 +835,64 @@ test('live local Laravel: add, edit notes, stop, Rituximab linked to the stopped
     const after = await api('GET', `/patients/${id}/treatments/${rituximab.body.data.id}`)
     assert.equal(after.body.data.rituximab.previous_treatment_name, 'Fingolimod', 'the deleted treatment keeps its name in the profile')
     assert.equal(consoleLines.some((line) => line.includes(`09${serial}`)), false)
+  } finally {
+    await context.close()
+  }
+})
+
+// تبديل حي من الواجهة الفعلية بنقرة تنفيذ واحدة، ثم قراءة العلاجين عبر GET. نفس شروط الاختبار الحي أعلاه.
+test('live switch: one click on the real switch page stops the old treatment and adds the new one, verified by GET', { skip: process.env.PATIENT_LIVE_TEST !== '1' }, async () => {
+  const email = process.env.TEST_EMAIL
+  const password = process.env.TEST_PASSWORD
+  assert.ok(email && password, 'Set TEST_EMAIL/TEST_PASSWORD for a local synthetic admin account')
+  const context = await getBrowser().newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' })
+  const page = await context.newPage()
+  const consoleLines = []
+  page.on('console', (message) => consoleLines.push(message.text()))
+  const writes = []
+  page.on('request', (request) => {
+    if (/\/api\/patients\/\d+\/treatments/.test(request.url()) && ['POST', 'PUT'].includes(request.method())) writes.push(request.method())
+  })
+  const api = async (method, url, data, extra = {}) => {
+    const xsrf = decodeURIComponent((await context.cookies()).find((cookie) => cookie.name === 'XSRF-TOKEN')?.value ?? '')
+    const response = await page.request.fetch(`${base}/api${url}`, { method, data, headers: { Accept: 'application/json', Origin: base, Referer: `${base}/`, 'X-XSRF-TOKEN': xsrf, ...extra } })
+    return { status: response.status(), body: response.status() === 204 ? null : await response.json() }
+  }
+  try {
+    await page.goto(`${base}/login`)
+    await page.getByLabel('البريد الإلكتروني', { exact: true }).fill(email)
+    await page.getByLabel('كلمة المرور', { exact: true }).fill(password)
+    await page.getByRole('button', { name: 'دخول', exact: true }).click()
+    await page.waitForURL(`${base}/dashboard`)
+
+    const serial = String(Date.now()).slice(-8)
+    const created = await api('POST', '/patients', {
+      national_id: `08${serial}`, full_name: `مريض تبديل ${serial.replace(/\d/g, (d) => 'أبتثجحخدذر'[d])}`, sex: 'male', hospital_id: 1, registration_date: today, birth_year: 1988,
+      diagnosis: { diagnosis: 'ms', phenotype: 'rrms' },
+    })
+    assert.equal(created.status, 201)
+    const id = created.body.data.id
+    const lookups = await api('GET', '/lookups')
+    const med = (name) => lookups.body.data.medications.find((item) => item.name_en === name).id
+    const old = await api('POST', `/patients/${id}/treatments`, { medication_id: med('Fingolimod'), is_current: true, start_date: addDays(today, -200) }, { 'Idempotency-Key': `live-switch-${serial}` })
+    assert.equal(old.status, 201)
+
+    await page.goto(`${base}/patients/${id}/treatments/${old.body.data.id}/switch`)
+    await fillSwitch(page, { medication: String(med('Dimethyl fumarate')) })
+    writes.length = 0
+    await page.getByRole('button', { name: 'تنفيذ التبديل' }).click()
+    await page.waitForURL((url) => /\/treatments\/\d+$/.test(url.pathname) && !url.pathname.endsWith(`/treatments/${old.body.data.id}`))
+    await page.getByText('اكتمل تبديل العلاج: أُوقف العلاج السابق وأُضيف هذا العلاج.').waitFor()
+    const added = Number(new URL(page.url()).pathname.split('/').pop())
+    assert.deepEqual(writes, ['PUT', 'POST'], 'one stop, then one add, from a single click')
+
+    const stopped = await api('GET', `/patients/${id}/treatments/${old.body.data.id}`)
+    assert.deepEqual([stopped.body.data.is_current, stopped.body.data.stop_date, stopped.body.data.stop_reason], [false, addDays(today, -1), 'clinical_activity'])
+    const fresh = await api('GET', `/patients/${id}/treatments/${added}`)
+    assert.deepEqual([fresh.body.data.is_current, fresh.body.data.medication_id, fresh.body.data.start_date], [true, med('Dimethyl fumarate'), today])
+    const list = await api('GET', `/patients/${id}/treatments`)
+    assert.deepEqual(list.body.data.filter((row) => row.is_current).map((row) => row.id), [added])
+    assert.equal(consoleLines.some((line) => line.includes(`08${serial}`)), false)
   } finally {
     await context.close()
   }

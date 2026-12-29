@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  currentDuplicate,
   emptyTreatmentForm,
   filterHistory,
   formFromUnits,
@@ -180,6 +181,22 @@ test('stop validation requires an explicit date and reason within the treatment 
   assert.deepEqual(Object.keys(validateStop({ ...ok, stop_date: '', stop_reason: '' }, null, TODAY)).sort(), ['stop_date', 'stop_reason'])
   assert.ok(validateStop({ ...ok, stop_date: '2026-06-16' }, null, TODAY).stop_date)
   assert.ok(validateStop({ ...ok, stop_date: '2025-01-31' }, '2025-02-01', TODAY).stop_date)
+})
+
+test('switch duplicate check mirrors the server: same drug, same Other name (case and outer spaces ignored), current only, the stopped one excluded', () => {
+  const rows = [
+    { id: 1, medication_id: 11, medication_other: null, medication_name: 'Dimethyl fumarate', is_current: true },
+    { id: 2, medication_id: 16, medication_other: 'Ocrelizumab test', medication_name: 'Ocrelizumab test', is_current: true },
+    { id: 3, medication_id: 12, medication_other: null, medication_name: 'Fingolimod', is_current: false },
+  ]
+  const body = (medication_id, medication_other = null, is_current = true) => ({ medication_id, medication_other, is_current })
+  assert.equal(currentDuplicate(rows, body(11), null)?.id, 1)
+  assert.equal(currentDuplicate(rows, body(11), 1), null, 'the treatment being stopped is not a duplicate')
+  assert.equal(currentDuplicate(rows, body(12), null), null, 'a past treatment is not a duplicate')
+  assert.equal(currentDuplicate(rows, body(16, '  OCRELIZUMAB TEST '), null)?.id, 2)
+  assert.equal(currentDuplicate(rows, body(16, 'Ocrelizumab other'), null), null, 'another Other name is a different drug')
+  assert.equal(currentDuplicate(rows, body(15), null), null, 'different current drugs are allowed')
+  assert.equal(currentDuplicate(rows, body(11, null, false), null), null, 'a past record is never a duplicate')
 })
 
 test('conflict units keep the medication with its profile and the status with its stop fields', () => {
