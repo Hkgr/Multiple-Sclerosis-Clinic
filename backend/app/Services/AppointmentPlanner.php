@@ -26,7 +26,12 @@ class AppointmentPlanner
         $values = ['appointment_date' => $data['appointment_date'], 'appointment_time' => $data['appointment_time'] ?? null];
 
         if ($isOpen) {
-            $current->update($values);
+            // الوقت محفوظ 09:30:00 ويصل 09:30: إعادة الحفظ بلا تغيير (تعديل الملاحظات مثلاً) لا تكتب الموعد ولا سجل تدقيقه
+            $unchanged = $current->appointment_date->toDateString() === $values['appointment_date']
+                && substr((string) $current->getRawOriginal('appointment_time'), 0, 5) === substr((string) $values['appointment_time'], 0, 5);
+            if (! $unchanged) {
+                $current->update($values);
+            }
         } elseif ($current?->appointment_date->toDateString() !== $data['appointment_date']) {
             // إن كان الموعد محجوزاً مسبقاً في اليوم نفسه فلا نكرره
             $key = ['patient_id' => $record->patient_id, 'appointment_type' => $this->type($record)];

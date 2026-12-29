@@ -18,6 +18,17 @@ const medicationSchema = z.object({
   name_ar: z.string(),
   is_active: z.union([z.boolean(), z.number()]).transform(Boolean).default(true),
 })
+/** التحاليل المعتمدة ووحداتها (lab_tests)، وmax: أكبر قيمة تقبلها الوحدة (LabPanel::MAX، لكشف خطأ الوحدة لا حدّاً طبياً) */
+const labTestSchema = z.object({
+  id: z.number(),
+  code: z.string(),
+  name_ar: z.string(),
+  name_en: z.string(),
+  unit: z.string().nullish(),
+  result_type: z.string(),
+  sort_order: z.number().nullish(),
+  max: z.number().nullish(),
+})
 /** manage: صلاحية رفع كل نوع مرفق وحذفه، من الخادم (Attachment::MANAGE) */
 const attachmentLimitsSchema = z.object({ max_kb: z.number(), types: z.array(z.string()), manage: z.record(z.string(), z.string()).default({}) })
 
@@ -29,6 +40,7 @@ export const lookupsSchema = z.object({
     doctors: z.array(doctorSchema).default([]),
     diagnostic_tests: z.array(diagnosticTestRuleSchema).default([]),
     medications: z.array(medicationSchema).default([]),
+    lab_tests: z.array(labTestSchema).default([]),
     attachments: attachmentLimitsSchema.default({ max_kb: 0, types: [], manage: {} }),
   }),
 })
@@ -39,6 +51,7 @@ export type Hospital = z.infer<typeof hospitalSchema>
 export type Doctor = z.infer<typeof doctorSchema>
 export type DiagnosticTestRule = z.infer<typeof diagnosticTestRuleSchema>
 export type Medication = z.infer<typeof medicationSchema>
+export type LabTest = z.infer<typeof labTestSchema>
 export type AttachmentLimits = z.infer<typeof attachmentLimitsSchema>
 export type Lookups = z.infer<typeof lookupsSchema>['data']
 

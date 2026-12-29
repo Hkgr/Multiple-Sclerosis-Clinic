@@ -1,10 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { CalendarClock, Eye, FolderOpen, LoaderCircle, MoreHorizontal, Pencil, Stethoscope } from 'lucide-react'
+import { CalendarClock, Droplets, Eye, FolderOpen, LoaderCircle, MoreHorizontal, Pencil, Stethoscope } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { usePermissions } from '../../auth/hooks'
 import { useLookupLabel } from '../../lookups/hooks'
-import { canEdit, canStartVisit, staleConfirmation, statusActions, visitStart, type StatusAction } from '../actions'
+import { canEdit, canStartInfusion, canStartVisit, infusionStart, staleConfirmation, statusActions, visitStart, type StatusAction } from '../actions'
 import type { Appointment } from '../api'
 import { formatDay } from '../dates'
 import type { useStatusChange } from '../hooks'
@@ -36,7 +36,9 @@ export function AppointmentActions({ appointment, today, statusChange, onOpen, s
   const actions = manage ? statusActions(appointment, today) : []
   // موعد متابعة اليوم والمريض عند الطبيب: الإجراء الأساسي للطبيب بدء الزيارة. فتحها لا يغيّر حالة الموعد
   const visit = canStartVisit(appointment, today) && can('patients.view') && can('clinical.manage')
-  const primary = visit ? undefined : actions.find((action) => action.primary)
+  // موعد تسريب اليوم والمريض حاضر: الإجراء الأساسي تسجيل الجلسة. فتح النموذج لا يغيّر حالة الموعد، والحفظ يكمله
+  const infusion = canStartInfusion(appointment, today) && can('patients.view') && can('care.manage')
+  const primary = visit || infusion ? undefined : actions.find((action) => action.primary)
   const rest = actions.filter((action) => action !== primary)
   const name = `${appointment.patient.code}، ${formatDay(appointment.appointment_date, { year: false })}`
 
@@ -67,6 +69,16 @@ export function AppointmentActions({ appointment, today, statusChange, onOpen, s
         >
           <Stethoscope className="size-3.5" aria-hidden="true" />
           بدء زيارة
+        </Link>
+      )}
+      {infusion && (
+        <Link
+          to={`/patients/${appointment.patient.id}/infusions/new?appointment=${appointment.id}`}
+          state={{ from: 'reception', appointment: infusionStart(appointment) }}
+          className={rowPrimary}
+        >
+          <Droplets className="size-3.5" aria-hidden="true" />
+          تسجيل تسريبة
         </Link>
       )}
       {primary && (

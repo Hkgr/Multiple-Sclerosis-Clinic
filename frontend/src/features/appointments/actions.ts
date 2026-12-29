@@ -72,6 +72,13 @@ export const visitStart = (appointment: Appointment) => ({
   status: appointment.status,
 })
 
+/** تسجيل تسريبة من الاستقبال: موعد تسريب اليوم والمريض حاضر (في الانتظار أو عند الطبيب)، لم يكتمل ولم يُربط بجلسة */
+export const canStartInfusion = (appointment: Appointment, today: string) =>
+  appointment.appointment_type === 'infusion' && ['waiting', 'with_doctor'].includes(appointment.status) && appointment.appointment_date === today && !isDone(appointment)
+
+/** ما يُمرَّر مع رابط تسجيل التسريبة (حالة التنقل): معرّف الموعد وبصمته كما عُرضا، دون بيانات المريض */
+export const infusionStart = (appointment: Appointment) => ({ id: appointment.id, revision: appointment.revision })
+
 /** التعديل وإعادة الجدولة: لكل موعد لم يتم بزيارة أو تسريبة */
 export const canEdit = (appointment: Appointment) => !isDone(appointment)
 

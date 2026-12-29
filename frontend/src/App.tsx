@@ -30,6 +30,8 @@ const VisitComparePage = lazy(() => import('./features/visits/VisitComparePage')
 const TreatmentFormPage = lazy(() => import('./features/treatments/TreatmentFormPage'))
 const TreatmentDetailsPage = lazy(() => import('./features/treatments/TreatmentDetailsPage'))
 const SwitchTreatmentPage = lazy(() => import('./features/treatments/SwitchTreatmentPage'))
+const InfusionFormPage = lazy(() => import('./features/infusions/InfusionFormPage'))
+const InfusionDetailsPage = lazy(() => import('./features/infusions/InfusionDetailsPage'))
 
 function RootLayout() {
   return (
@@ -76,11 +78,17 @@ const router = createBrowserRouter(
             <Route path="/patients/:patientId/treatments/:treatmentId/edit" element={<TreatmentFormPage />} />
             <Route path="/patients/:patientId/treatments/:treatmentId/switch" element={<SwitchTreatmentPage />} />
           </Route>
+          {/* جلسات التسريب: التسجيل والتعديل لمن يرى المرضى ويملك care.manage (التمريض)، والتفاصيل لمن يرى المرضى */}
+          <Route element={<RequirePermission permission={['patients.view', 'care.manage']} />}>
+            <Route path="/patients/:patientId/infusions/new" element={<InfusionFormPage />} />
+            <Route path="/patients/:patientId/infusions/:infusionId/edit" element={<InfusionFormPage />} />
+          </Route>
           {/* «compare» مسار ثابت يتقدّم على :visitId. الزيارتان معرّفان في العنوان (?a=&b=)، بلا بيانات مريض */}
           <Route element={<RequirePermission permission="patients.view" />}>
             <Route path="/patients/:patientId/visits/compare" element={<VisitComparePage />} />
             <Route path="/patients/:patientId/visits/:visitId" element={<VisitSummaryPage />} />
             <Route path="/patients/:patientId/treatments/:treatmentId" element={<TreatmentDetailsPage />} />
+            <Route path="/patients/:patientId/infusions/:infusionId" element={<InfusionDetailsPage />} />
           </Route>
           {/* العرض لمن يرى المرضى، والحجز وتغيير الحالة لمن يملك care.manage (والخادم يتحقق دائماً) */}
           <Route element={<RequirePermission permission="patients.view" />}>

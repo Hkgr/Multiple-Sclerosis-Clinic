@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeftRight, ArrowRight, CircleCheck, Lock, OctagonPause, Pencil, Trash2 } from 'lucide-react'
+import { ArrowLeftRight, ArrowRight, CircleCheck, Droplets, List, Lock, OctagonPause, Pencil, Trash2 } from 'lucide-react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { Card, InlineError, Skeleton } from '../../components/ui/PageState'
 import { toApiError } from '../../lib/apiError'
@@ -14,6 +14,7 @@ import { usePatient } from '../patients/records/hooks'
 import { usePatientAlerts } from '../patients/workspace/hooks'
 import { ALERT_STYLE } from '../patients/workspace/styles'
 import { Badge, NotRecorded } from '../patients/workspace/ui'
+import { fetchInfusions, infusionKeys } from '../infusions/api'
 import { fetchTreatment, treatmentKeys, type Treatment } from './api'
 import { StopTreatmentDialog } from './components/StopTreatmentDialog'
 import { TreatmentDeleteDialog } from './components/TreatmentDeleteDialog'
@@ -22,7 +23,7 @@ import { isRituximab } from './treatmentValues'
 const action =
   'inline-flex min-h-11 items-center gap-2 rounded-xl border border-navy-800/15 bg-white px-4 text-sm font-medium text-navy-800 transition-colors hover:border-navy-800/30 hover:bg-mist-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500 disabled:cursor-not-allowed disabled:opacity-50'
 
-/** تفاصيل علاج محفوظ، للقراءة، من GET /patients/{p}/treatments/{t}. لا تسريبات هنا: تسجيلها في المرحلة 5B */
+/** تفاصيل علاج محفوظ، للقراءة، من GET /patients/{p}/treatments/{t}. لعلاج Rituximab: جلساته وتسجيل جلسة جديدة له */
 export default function TreatmentDetailsPage() {
   usePageTitle('تفاصيل العلاج الدوائي')
   const params = useParams()
@@ -139,6 +140,7 @@ export default function TreatmentDetailsPage() {
             )}
           </div>
           {patientId !== null && <InfusionAlerts patientId={patientId} />}
+          {patientId !== null && isRituximab(shown) && <TreatmentInfusions patientId={patientId} treatment={shown} canRecord={can('patients.view') && can('care.manage')} />}
           <TreatmentDetails treatment={shown} />
         </>
       )}
@@ -158,6 +160,41 @@ export default function TreatmentDetailsPage() {
         <TreatmentDeleteDialog key={`delete:${patientId}:${treatmentId}`} treatment={deleting} patient={identity} onClose={() => setDeleting(null)} onReadDenied={denyRead} />
       )}
     </div>
+  )
+}
+
+/** جلسات هذا العلاج (Rituximab فقط): عددها وآخرها كما سُجّلت، وتسجيل جلسة له. من قائمة الجلسات المشتركة، لا طلب لكل جلسة */
+function TreatmentInfusions({ patientId, treatment, canRecord }: { patientId: number; treatment: Treatment; canRecord: boolean }) {
+  const list = useQuery({ queryKey: infusionKeys.list(patientId), queryFn: () => fetchInfusions(patientId) })
+  const rows = (list.data ?? []).filter((row) => row.treatment_id === treatment.id)
+  const last = rows[0]
+  return (
+    <Card className="flex flex-wrap items-center gap-x-6 gap-y-3 p-5" aria-labelledby="treatment-infusions">
+      <div className="min-w-0 flex-1">
+        <h2 id="treatment-infusions" className="font-display text-base font-semibold">
+          جلسات التسريب لهذا العلاج
+        </h2>
+        <p className="mt-1 text-sm text-navy-800/75">
+          {list.isPending
+            ? 'جارٍ التحميل…'
+            : list.isError
+              ? 'تعذّر تحميل الجلسات.'
+              : `${formatCount(rows.length)} جلسة مسجّلة${last ? ` · آخرها ${formatDay(last.infusion_date, { weekday: false })}${last.cycle_number != null ? ` · الدورة ${formatCount(last.cycle_number)}` : ''}${last.dose_mg != null ? ` · ${last.dose_mg} mg` : ''}` : ''}`}
+        </p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {canRecord && (
+          <Link to={`/patients/${patientId}/infusions/new?treatment=${treatment.id}`} state={{ from: 'treatment' }} className={action}>
+            <Droplets className="size-4" aria-hidden="true" />
+            تسجيل تسريبة
+          </Link>
+        )}
+        <Link to={`/patients/${patientId}/infusions`} className={action}>
+          <List className="size-4" aria-hidden="true" />
+          عرض جلسات التسريب
+        </Link>
+      </div>
+    </Card>
   )
 }
 

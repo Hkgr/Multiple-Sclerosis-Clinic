@@ -4,6 +4,7 @@ namespace App\Http\Requests;
 
 use App\Models\LabPanel;
 use App\Models\LabTest;
+use App\Support\LabValues;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -53,42 +54,14 @@ class LabPanelRequest extends FormRequest
                 $validator->errors()->add('results', __('validation.empty_labs'));
             }
 
-            foreach ($results as $i => $result) {
-                $test = $this->tests()[$result['code']];
-                $value = $result['value'];
-                $valid = match ($test->result_type) {
-                    'numeric' => is_numeric($value) && $value >= 0,
-                    'qualitative' => in_array($value, ['negative', 'positive', 'not_done'], true),
-                    default => is_string($value) && mb_strlen($value) <= 255,
-                };
-
-                if (! $valid) {
-                    $validator->errors()->add("results.$i.value", __('validation.lab_value', ['test' => $test->name_en]));
-                } elseif ($test->result_type === 'numeric' && $value > $test->maxValue()) {
-                    $validator->errors()->add("results.$i.value", __('validation.lab_unit', ['test' => $test->name_en, 'unit' => $test->unit]));
-                }
-            }
-
-            // العدلات واللمفاويات جزء من الكريات البيض. الأكبر منها مكتوب غالباً بوحدة أخرى (800 بدل 0.8)
-            $wbc = $results->firstWhere('code', 'WBC')['value'] ?? null;
-
-            foreach ($validator->errors()->isEmpty() && $wbc !== null ? $results : [] as $i => $result) {
-                if (in_array($result['code'], ['ANC', 'ALC'], true) && (float) $result['value'] > (float) $wbc) {
-                    $validator->errors()->add("results.$i.value", __('validation.lab_above_wbc', ['test' => $result['code']]));
-                }
-            }
+            LabValues::check($results, $this->tests(), fn ($i, string $message) => $validator->errors()->add("results.$i.value", $message));
         }];
     }
 
     /** النتائج بأعمدة lab_results */
     public function results(): array
     {
-        return collect($this->validated('results'))->map(function (array $result) {
-            $test = $this->tests()[$result['code']];
-            $value = $test->result_type === 'numeric' ? round((float) $result['value'], 3) : $result['value'];
-
-            return ['test_id' => $test->id, $test->valueColumn() => $value];
-        })->all();
+        return LabValues::rows($this->validated('results') ?? [], $this->tests());
     }
 
     /** @return Collection<string, LabTest> */

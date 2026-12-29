@@ -501,6 +501,84 @@ class RealConcurrencyTest extends TestCase
         }
     }
 
+    public function test_simultaneous_sessions_for_one_patient_day_save_exactly_one(): void
+    {
+        [$patient, $body] = $this->infusionForAppointment();
+        // ست محطات تسجّل جلسة اليوم نفسه للموعد نفسه، كل منها بمحاولة مستقلة
+        $results = $this->race(fn (int $worker) => [
+            'uri' => "/api/patients/$patient/infusions", 'key' => 'infusion-attempt-'.Str::random(12), 'body' => ['notes' => "جلسة $worker"] + $body,
+        ]);
+
+        $this->assertSame(1, collect($results)->where('status', 201)->count(), 'one session wins: '.json_encode($this->statusCounts($results)));
+        foreach (collect($results)->where('status', '<>', 201) as $refused) {
+            $this->assertContains($refused['status'], [409, 422]);
+        }
+        $this->assertInfusionSavedOnce($patient, $body['appointment_id'], collect($results)->firstWhere('status', 201)['body']['data']['id']);
+    }
+
+    public function test_one_session_attempt_sent_several_times_at_once_returns_the_same_session(): void
+    {
+        [$patient, $body] = $this->infusionForAppointment();
+        $key = 'infusion-attempt-'.Str::random(12);
+        $results = $this->race(fn () => ['uri' => "/api/patients/$patient/infusions", 'key' => $key, 'body' => $body]);
+
+        $this->assertSame([201 => self::WORKERS], $this->statusCounts($results), 'every copy of the attempt gets the saved session');
+        $ids = array_unique(array_map(fn ($result) => $result['body']['data']['id'], $results));
+        $this->assertCount(1, $ids);
+        $this->assertInfusionSavedOnce($patient, $body['appointment_id'], $ids[0]);
+    }
+
+    public function test_simultaneous_edits_and_deletes_of_one_opened_session_let_exactly_one_through(): void
+    {
+        [$patient, $body] = $this->infusionForAppointment();
+        $infusion = $this->actingAs($this->doctor)->postJson("/api/patients/$patient/infusions", $body)->assertCreated()->json('data');
+        $admin = User::factory()->create(['role_id' => Role::where('code', 'admin')->value('id')])->fresh();
+        $form = Arr::except($infusion, ['id', 'created_at', 'updated_at', 'appointment', 'treatment', 'lab_panel_id']);
+        $form['assessment'] = Arr::except($infusion['assessment'], ['id', 'infusion_id', 'visit_id', 'relapse_id', 'context', 'assessment_date', 'assessed_by', 'assessor', 'source_locked', 'created_at', 'updated_at']);
+        $form['next_appointment'] = Arr::only($infusion['next_appointment'], ['appointment_date']);
+
+        $results = $this->race(fn (int $worker) => ['user_id' => $admin->id] + ($worker % 2 === 0
+            ? ['method' => 'PUT', 'uri' => "/api/patients/$patient/infusions/$infusion[id]", 'body' => ['notes' => "تعديل $worker"] + $form]
+            : ['method' => 'DELETE', 'uri' => "/api/patients/$patient/infusions/$infusion[id]", 'body' => ['revision' => $infusion['revision']]]));
+
+        $won = collect($results)->filter(fn ($result) => in_array($result['status'], [200, 204], true));
+        $this->assertCount(1, $won, 'one write wins: '.json_encode($this->statusCounts($results)));
+        foreach (collect($results)->reject(fn ($result) => in_array($result['status'], [200, 204], true)) as $refused) {
+            $this->assertContains($refused['status'], [404, 409]);
+        }
+        $row = DB::table('infusions')->find($infusion['id']);
+        $linked = DB::table('appointments')->find($body['appointment_id']);
+        if ($won->first()['status'] === 204) {
+            $this->assertNotNull($row->deleted_at);
+            $this->assertNull($row->notes, 'no edit landed before or after the delete');
+            $this->assertSame([null, 'scheduled'], [$linked->infusion_id, $linked->status]);
+        } else {
+            $this->assertNull($row->deleted_at);
+            $this->assertMatchesRegularExpression('/^تعديل \d$/u', $row->notes);
+            $this->assertSame([$infusion['id'], 'completed'], [$linked->infusion_id, $linked->status]);
+        }
+        $this->assertSame(1, DB::table('appointments')->where('source_infusion_id', $infusion['id'])->count(), 'one next appointment, never repeated');
+        $this->assertSame(1, DB::table('lab_panels')->where('infusion_id', $infusion['id'])->count(), 'the lab panel is kept and never duplicated');
+    }
+
+    public function test_booking_the_next_infusion_day_while_a_session_sets_it_keeps_one_active_appointment(): void
+    {
+        [$patient, $body] = $this->infusionForAppointment();
+        $day = $body['next_appointment']['appointment_date'];
+        // محطة تحفظ الجلسة وتحدد موعدها القادم، وبقية المحطات تحجز تسريباً في اليوم نفسه من الاستقبال
+        $results = $this->race(fn (int $worker) => $worker === 1
+            ? ['uri' => "/api/patients/$patient/infusions", 'key' => 'infusion-attempt-'.Str::random(12), 'body' => $body]
+            : ['uri' => '/api/appointments', 'key' => 'appointment-attempt-'.Str::random(12), 'body' => ['patient_id' => $patient, 'appointment_type' => 'infusion', 'appointment_date' => $day]]);
+
+        foreach ($results as $result) {
+            $this->assertContains($result['status'], [201, 409, 422], json_encode($result['body'], JSON_UNESCAPED_UNICODE));
+        }
+        $active = DB::table('appointments')->where(['patient_id' => $patient, 'appointment_type' => 'infusion', 'appointment_date' => $day])
+            ->whereIn('status', Appointment::ACTIVE)->count();
+        $this->assertSame(1, $active, 'exactly one active infusion appointment on that day: '.json_encode($this->statusCounts($results)));
+        $this->assertLessThanOrEqual(1, DB::table('infusions')->where('patient_id', $patient)->count());
+    }
+
     /* ───────────── أدوات ───────────── */
 
     /** مريض عند الطبيب بموعد متابعة اليوم، وزيارة كاملة تختار ذلك الموعد ببصمته */
@@ -520,6 +598,40 @@ class RealConcurrencyTest extends TestCase
             'assessment' => ['edss' => 2.5],
             'next_appointment' => ['appointment_date' => Clinic::today()->addDays(30)->toDateString()],
         ]];
+    }
+
+    /** مريض في الانتظار بموعد تسريب اليوم، وعلاج Rituximab، وجلسة كاملة تختار ذلك الموعد ببصمته */
+    private function infusionForAppointment(): array
+    {
+        $patient = $this->registerPatient([]);
+        $treatment = $this->actingAs($this->doctor)->postJson("/api/patients/$patient/treatments", [
+            'medication_id' => DB::table('medications')->where('name_en', 'Rituximab')->value('id'), 'is_current' => true, 'rituximab' => ['target_disease' => 'ms'],
+        ])->assertCreated()->json('data.id');
+        $today = Clinic::today()->toDateString();
+        $appointment = DB::table('appointments')->insertGetId([
+            'patient_id' => $patient, 'appointment_type' => 'infusion', 'appointment_date' => $today, 'status' => 'waiting',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        return [$patient, [
+            'treatment_id' => $treatment, 'infusion_date' => $today, 'dose_mg' => 1000, 'cycle_number' => 1,
+            'appointment_id' => $appointment, 'appointment_revision' => Appointment::find($appointment)->revision(),
+            'premedications' => [['premedication' => 'steroid']],
+            'assessment' => ['edss' => 2.5],
+            'lab_results' => [['code' => 'WBC', 'value' => 5.2], ['code' => 'ALC', 'value' => 1.1]],
+            'next_dose_decision' => 'give', 'next_appointment' => ['appointment_date' => Clinic::today()->addDays(180)->toDateString()],
+        ]];
+    }
+
+    private function assertInfusionSavedOnce(int $patient, int $appointment, int $infusion): void
+    {
+        $this->assertSame(1, DB::table('infusions')->where('patient_id', $patient)->count());
+        $this->assertSame(1, DB::table('neuro_assessments')->where('patient_id', $patient)->count());
+        $this->assertSame(1, DB::table('lab_panels')->where('patient_id', $patient)->count());
+        $this->assertSame(1, DB::table('infusion_premedications')->where('infusion_id', $infusion)->count());
+        $this->assertSame(1, DB::table('appointments')->where('source_infusion_id', $infusion)->count(), 'one next appointment');
+        $row = DB::table('appointments')->find($appointment);
+        $this->assertSame([$infusion, 'completed'], [$row->infusion_id, $row->status]);
     }
 
     private function assertVisitSavedOnce(int $patient, int $appointment, int $visit): void

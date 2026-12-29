@@ -31,8 +31,8 @@ export type Attachment = z.infer<typeof attachmentSchema>
 /** JSON الطلب كما يُرسل: لا undefined ولا null للحقول الفارغة (تُحذف) */
 export type JsonBody = { [key: string]: JsonValue }
 type JsonValue = string | number | boolean | JsonBody | JsonValue[]
-/** جسم فيه null صريح حين يكون له معنى في العقد (الزيارة المستقلة: appointment_id: null، أو rituximab: null)، لا لحقل تُرك فارغاً */
-export type JsonRequest = { [key: string]: JsonValue | JsonRequest | null }
+/** جسم فيه null صريح حين يكون له معنى في العقد (الزيارة المستقلة: appointment_id: null، أو rituximab: null، أو تفاصيل سطر في قائمة)، لا لحقل تُرك فارغاً */
+export type JsonRequest = { [key: string]: JsonValue | JsonRequest | JsonRequest[] | null }
 
 /** نتيجة طلب إنشاء: replayed = الخادم وجد المحاولة نفسها محفوظة من قبل وأعادها */
 export type Created<T> = { record: T; replayed: boolean }

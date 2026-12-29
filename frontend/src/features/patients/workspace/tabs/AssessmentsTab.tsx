@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { ChevronDown, Lock, Pencil, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
+import { Link } from 'react-router-dom'
 import { GuardDialog } from '../../../../components/form/LeaveDialog'
 import { ConfirmDialog } from '../../../../components/ui/ConfirmDialog'
 import { Skeleton } from '../../../../components/ui/PageState'
@@ -248,6 +249,11 @@ export default function AssessmentsTab() {
                                 <Lock className="size-3" aria-hidden="true" />
                                 {linked ? `من ${linked.label}: للعرض فقط` : 'للعرض فقط'}
                               </Badge>
+                            )}
+                            {present(assessment.infusion_id) && (
+                              <Link to={`/patients/${patient.id}/infusions/${assessment.infusion_id}`} className="text-xs font-medium text-myelin-600 underline-offset-2 hover:underline">
+                                فتح جلسة التسريب
+                              </Link>
                             )}
                           </div>
                           <p className="text-xs text-navy-800/60">الفاحص: {assessment.assessor?.name ?? 'لم يُسجَّل'}</p>
