@@ -1,5 +1,7 @@
 // مشغّل اختبارات الواجهة (node:test + Playwright كما هي): الملفات نفسها، مقسومة بالاسم إلى مرحلتين.
-//   mock   الاختبارات بخادم مُحاكى: ملفان معاً افتراضياً (UI_TEST_CONCURRENCY)، وكل اختبار بسياق متصفح ومعالجات شبكة خاصة به.
+//   mock   الاختبارات بخادم مُحاكى: ملف واحد افتراضياً، وUI_TEST_CONCURRENCY=2 لملفين معاً. كل اختبار بسياق متصفح ومعالجات شبكة خاصة به.
+//          القياس بملفين (ذاكرة حرة نحو 1 GB من 16): 1256 ث للمرحلة المُحاكاة وحدها مقابل 1210 ث لكل الاختبارات متتابعة سابقاً،
+//          واختباران انتهت مهلتهما في انتظار تحميل الصفحة. فلا يُرفع الافتراضي قبل قياس يثبت الفائدة والاستقرار.
 //   live   اختبارات «live …» على Laravel وMariaDB المحليين: واحداً بعد الآخر، لأنها تتشارك الخادم وقاعدة البيانات.
 //   all    mock ثم live. كل اختبار يجري مرة واحدة: الاسم إما يطابق ^live أو لا.
 //   visits ملف الزيارات وحده (الحي منه بشرط متغيراته كالعادة).
@@ -24,7 +26,7 @@ const LIVE_FLAGS = ['AUTH_LIVE_TEST', 'PATIENT_LIVE_TEST']
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const mode = process.argv[2] ?? 'all'
-const concurrency = Number(process.env.UI_TEST_CONCURRENCY ?? 2)
+const concurrency = Number(process.env.UI_TEST_CONCURRENCY ?? 1)
 if (!Number.isInteger(concurrency) || concurrency < 1) {
   console.error(`UI_TEST_CONCURRENCY must be a positive integer, got "${process.env.UI_TEST_CONCURRENCY}".`)
   process.exit(2)
