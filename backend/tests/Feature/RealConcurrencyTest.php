@@ -355,7 +355,65 @@ class RealConcurrencyTest extends TestCase
         $this->assertSame(1, DB::table('appointments')->where('patient_id', $patient)->count());
     }
 
+    public function test_simultaneous_visits_for_one_appointment_save_one_visit_one_assessment_and_one_next_appointment(): void
+    {
+        [$patient, $appointment, $body] = $this->visitForAppointment();
+        // ست محطات تحفظ زيارة الموعد نفسه معاً، كل منها بمحاولة مستقلة
+        $results = $this->race(fn (int $worker) => [
+            'uri' => "/api/patients/$patient/visits", 'key' => 'visit-attempt-'.Str::random(12), 'body' => ['clinical_notes' => "زيارة $worker"] + $body,
+        ]);
+
+        $this->assertSame([201 => 1, 422 => self::WORKERS - 1], $this->statusCounts($results), 'one visit wins, the others are refused as duplicates');
+        foreach (collect($results)->where('status', 422) as $refused) {
+            $this->assertArrayHasKey('visit_date', $refused['body']['errors']);
+        }
+        $this->assertVisitSavedOnce($patient, $appointment, collect($results)->firstWhere('status', 201)['body']['data']['id']);
+        $this->assertSame(1, DB::table('idempotency_keys')->count(), 'refused attempts leave no key behind');
+    }
+
+    public function test_one_visit_attempt_sent_several_times_at_once_returns_the_same_visit(): void
+    {
+        [$patient, $appointment, $body] = $this->visitForAppointment();
+        $key = 'visit-attempt-'.Str::random(12);
+        $results = $this->race(fn () => ['uri' => "/api/patients/$patient/visits", 'key' => $key, 'body' => $body]);
+
+        $this->assertSame([201 => self::WORKERS], $this->statusCounts($results), 'every copy of the attempt gets the saved visit');
+        $ids = array_unique(array_map(fn ($result) => $result['body']['data']['id'], $results));
+        $this->assertCount(1, $ids);
+        $this->assertSame(self::WORKERS - 1, count(array_filter(array_column($results, 'replayed'))));
+        $this->assertVisitSavedOnce($patient, $appointment, $ids[0]);
+    }
+
     /* ───────────── أدوات ───────────── */
+
+    /** مريض عند الطبيب بموعد متابعة اليوم، وزيارة كاملة تختار ذلك الموعد ببصمته */
+    private function visitForAppointment(): array
+    {
+        $patient = $this->registerPatient([]);
+        $today = Clinic::today()->toDateString();
+        $appointment = DB::table('appointments')->insertGetId([
+            'patient_id' => $patient, 'appointment_type' => 'follow_up', 'appointment_date' => $today, 'status' => 'with_doctor',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        return [$patient, $appointment, [
+            'hospital_id' => DB::table('hospitals')->value('id'), 'visit_date' => $today, 'visit_type' => 'follow_up',
+            'appointment_id' => $appointment, 'appointment_revision' => Appointment::find($appointment)->revision(),
+            'symptoms' => [['symptom' => 'fatigue', 'score' => 2]],
+            'assessment' => ['edss' => 2.5],
+            'next_appointment' => ['appointment_date' => Clinic::today()->addDays(30)->toDateString()],
+        ]];
+    }
+
+    private function assertVisitSavedOnce(int $patient, int $appointment, int $visit): void
+    {
+        $this->assertSame(1, DB::table('visits')->where('patient_id', $patient)->count());
+        $this->assertSame(1, DB::table('neuro_assessments')->where('patient_id', $patient)->count());
+        $this->assertSame(1, DB::table('visit_symptoms')->where('visit_id', $visit)->count());
+        $this->assertSame(1, DB::table('appointments')->where('source_visit_id', $visit)->count(), 'one next appointment');
+        $row = DB::table('appointments')->find($appointment);
+        $this->assertSame([$visit, 'completed'], [$row->visit_id, $row->status]);
+    }
 
     /** التشخيص الحالي كما يراه الطبيب عند فتح نموذج التصحيح، ببصمته */
     private function diagnosisAsOpened(int $patient): array

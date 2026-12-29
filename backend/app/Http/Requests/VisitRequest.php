@@ -47,6 +47,10 @@ class VisitRequest extends FormRequest
             'referrals.*.specialty' => ['required', 'distinct', FormRules::lookup('referral_specialty')],
             'referrals.*.details' => ['nullable', 'string', 'max:255'],
             ...FormRules::assessment('assessment.', $full && $this->input('assessment') !== null),
+            // موعد المتابعة الذي تكمله هذه الزيارة، بالبصمة التي رآها الطبيب. null صريحاً: زيارة مستقلة لا تكمل موعداً
+            'appointment_id' => [$full ? 'prohibited' : 'nullable', 'integer', Rule::exists('appointments', 'id')
+                ->where('patient_id', $this->route('patient')->id)->where('appointment_type', 'follow_up')],
+            'appointment_revision' => [$full ? 'prohibited' : 'required_with:appointment_id', 'nullable', 'string', 'size:64'],
             ...FormRules::nextAppointment(),
         ];
     }

@@ -161,9 +161,14 @@ class VisitTest extends TestCase
 
     public function test_next_appointment_does_not_repeat_a_booked_one(): void
     {
-        $this->appointment(['appointment_date' => '2026-07-01']);
-        $this->visit(['next_appointment' => ['appointment_date' => '2026-07-01', 'appointment_time' => '10:00']]);
-        $this->assertSame('10:00', Appointment::sole()->appointment_time);
+        // موعد محجوز في ذلك اليوم: لا يُكرَّر ولا يُكتب فوق وقته بصمت، ولا تُحفظ الزيارة نصف حفظ
+        $booked = $this->appointment(['appointment_date' => '2026-07-01', 'appointment_time' => '09:00']);
+        $before = $this->revisionOf($booked);
+        $this->postJson("/api/patients/$this->patient/visits", $this->minimal() + ['next_appointment' => ['appointment_date' => '2026-07-01', 'appointment_time' => '10:00']])
+            ->assertUnprocessable()->assertJsonValidationErrors(['next_appointment.appointment_date' => 'للمريض موعد متابعة محجوز في هذا التاريخ']);
+        $this->assertSame($before, $this->revisionOf($booked));
+        $this->assertSame(1, Appointment::count());
+        $this->assertDatabaseCount('visits', 0);
     }
 
     public function test_today_table(): void

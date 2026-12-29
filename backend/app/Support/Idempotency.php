@@ -9,6 +9,7 @@ use App\Http\Resources\DiagnosticTestResource;
 use App\Http\Resources\LabPanelResource;
 use App\Http\Resources\PatientResource;
 use App\Http\Resources\PregnancyResource;
+use App\Http\Resources\VisitResource;
 use App\Models\Appointment;
 use App\Models\Attachment;
 use App\Models\Diagnosis;
@@ -18,6 +19,7 @@ use App\Models\LabPanel;
 use App\Models\NeuroAssessment;
 use App\Models\Patient;
 use App\Models\Pregnancy;
+use App\Models\Visit;
 use Closure;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
@@ -51,6 +53,7 @@ class Idempotency
         'diagnoses' => [Diagnosis::class, PatientResource::class],
         'diagnostic-tests' => [DiagnosticTest::class, DiagnosticTestResource::class],
         'appointments' => [Appointment::class, AppointmentResource::class],
+        'visits' => [Visit::class, VisitResource::class],
     ];
 
     /** أنواع يُعاد فيها السجل المالك لا السجل المُنشأ: التشخيص الجديد يُعيد ملف المريض كاملاً */
