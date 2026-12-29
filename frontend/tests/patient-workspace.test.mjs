@@ -91,14 +91,15 @@ test('tabs: one route each, direct URLs, back and forward, lazy data per tab, ge
     assert.equal(await page.title(), 'ملف المريض | عيادة التصلب المتعدد')
     // النظرة العامة لا تطلب بيانات التبويبات الأخرى
     await panel(page, 'مؤشر الإعاقة EDSS').waitFor()
-    assert.equal(calls.assessments + calls.diagnosticTests + calls.attachments, 0, 'other tabs load only when opened')
+    assert.equal(calls.assessments + calls.diagnosticTests + calls.attachments + calls.visits, 0, 'other tabs load only when opened')
     assert.equal(requestsTo(calls, 'alerts')[0].url.search, '?patient_id=142&status=open&per_page=100')
 
-    const names = ['نظرة عامة', 'البيانات الشخصية', 'التاريخ المرضي والتشخيص', 'الفحوص التشخيصية', 'التقييم العصبي وEDSS', 'المرفقات', 'المواعيد']
+    // بترتيب WORKSPACE_TABS
+    const names = ['نظرة عامة', 'البيانات الشخصية', 'التاريخ المرضي والتشخيص', 'الزيارات الطبية', 'الفحوص التشخيصية', 'التقييم العصبي وEDSS', 'المرفقات', 'المواعيد']
     assert.deepEqual((await tabsNav(page).getByRole('link').allInnerTexts()).map((text) => text.trim()), names)
     await currentTab(page, 'نظرة عامة').waitFor()
 
-    const paths = ['', '/personal', '/clinical-history', '/diagnostic-tests', '/assessments', '/attachments', '/appointments']
+    const paths = ['', '/personal', '/clinical-history', '/visits', '/diagnostic-tests', '/assessments', '/attachments', '/appointments']
     for (const [index, name] of names.entries()) {
       await tab(page, name).click()
       await page.waitForURL(`${base}/patients/142${paths[index]}`)
@@ -108,7 +109,8 @@ test('tabs: one route each, direct URLs, back and forward, lazy data per tab, ge
       assert.equal(page.url().includes('00012345678'), false)
     }
     await page.getByRole('heading', { name: 'المواعيد', level: 2 }).waitFor()
-    assert.equal(calls.attachments >= 1 && calls.assessments >= 1 && calls.diagnosticTests >= 1, true)
+    assert.equal(calls.attachments >= 1 && calls.assessments >= 1 && calls.diagnosticTests >= 1 && calls.visits >= 1, true)
+    assert.equal(calls.visit, 0, 'the visits tab reads the list only, never each visit')
 
     // الرجوع والتقدم في المتصفح
     await page.goBack()
