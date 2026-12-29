@@ -182,6 +182,11 @@ function InfusionDetails({ infusion, patientId }: { infusion: Infusion; patientI
         <Item label="عدوى حديثة">{yesNo(infusion.recent_infection)}</Item>
       </Block>
       <Block title="التقييم العصبي وتحاليل اليوم">
+        {infusion.day_labs_ambiguous && (
+          <div role="alert" className="col-span-full rounded-xl bg-gold-400/15 px-3 py-2.5 text-sm text-[#6b480c] ring-1 ring-gold-500/30">
+            للجلسة أكثر من تحليل مسجّل في يوم التسريب، فلا يُعرف أيها تحاليل الجلسة. لا تُعرض القيم هنا ولا تُعدَّل من نموذج الجلسة: راجعها وعدّلها من سجل التحاليل.
+          </div>
+        )}
         <Item label="EDSS">{infusion.assessment?.edss != null ? <bdi dir="ltr">{formatEdss(infusion.assessment.edss)}</bdi> : null}</Item>
         {(['WBC', 'ALC', 'ANC'] as const).map((lab) => {
           const value = infusion.lab_results.find((row) => row.code === lab)?.value

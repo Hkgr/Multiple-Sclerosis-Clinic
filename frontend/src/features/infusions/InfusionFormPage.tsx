@@ -274,9 +274,18 @@ function InfusionCreator({
   const opened = appointmentId === null ? null : (appointments.data?.find((row) => row.id === appointmentId) ?? null)
   // الموعد الذي فُتح منه النموذج مختار مبدئياً، والمستخدم يغيّره صراحة (undefined = لم يختر بعد)
   const [picked, setLink] = useState<LinkChoice | undefined>(undefined)
+  // بعد تعارض الموعد: مواعيد محمّلة بعده فقط، لا نسخة الذاكرة القديمة (0 = لا تعارض)
+  const [reloadAfter, setReloadAfter] = useState(0)
+  const fresh = appointments.data !== undefined && appointments.dataUpdatedAt > reloadAfter
+  const appointmentsLoading = !fresh && (appointments.isFetching || !appointments.isError)
+  const appointmentsFailed = !fresh && appointments.isError && !appointments.isFetching
+  // فُتح النموذج من موعد محدد، أو رُفض موعد الحفظ: لا تُحفظ الجلسة مستقلة إلا باختيار صريح
+  const mustChoose = appointmentId !== null || reloadAfter > 0
   const link: LinkChoice = picked !== undefined ? picked : opened && !isDone(opened) ? { kind: 'appointment', id: opened.id, revision: seenRevision ?? opened.revision } : null
 
-  const preselected = treatmentId !== null && choices.some((row) => row.id === treatmentId) ? String(treatmentId) : choices.length === 1 && choices[0].is_current ? String(choices[0].id) : ''
+  // من علاج محدد: هو وحده إن كان متاحاً، ولا يُختار غيره بدلاً منه. الدخول العادي: العلاج الحالي الوحيد. يُحسب مرة عند الفتح (قيمة النموذج الأولى)
+  const requestedGone = treatmentId !== null && !choices.some((row) => row.id === treatmentId)
+  const preselected = treatmentId !== null ? (requestedGone ? '' : String(treatmentId)) : choices.length === 1 && choices[0].is_current ? String(choices[0].id) : ''
   const form = useInfusionForm(emptyInfusionForm({ treatment_id: preselected, infusion_date: opened?.appointment_date ?? today }), validationContext(choices, lookups))
   const { formRef, sections } = useInfusionSections(form)
   const busy = useRef(false)
@@ -333,6 +342,7 @@ function InfusionCreator({
       if (conflict) {
         // لا اعتماد تلقائي للنسخة الأحدث: يُعرض الموعد كما صار، ويختار المستخدم من جديد
         setLink(null)
+        setReloadAfter(Date.now())
         void appointments.refetch()
         void queryClient.invalidateQueries({ queryKey: ['appointments'] })
         sections.reveal(['appointment'])
@@ -348,10 +358,10 @@ function InfusionCreator({
 
   function linkFor(values: InfusionFormValues): AppointmentLink | 'missing' | 'other-day' | 'unknown' {
     // قبل وصول مواعيد المريض (أو بعد فشل تحميلها) لا يُعرف الموعد المفتوح: لا تُحفظ الجلسة مستقلة ضمنياً
-    if (!appointments.data && link?.kind !== 'standalone') return 'unknown'
+    if (!fresh && link?.kind !== 'standalone') return 'unknown'
     if (link?.kind === 'standalone') return null
     if (link?.kind === 'appointment') return chosen && chosen.appointment_date !== values.infusion_date ? 'other-day' : { id: link.id, revision: link.revision }
-    return candidates.length > 0 ? 'missing' : null
+    return candidates.length > 0 || mustChoose ? 'missing' : null
   }
 
   function start(values: InfusionFormValues) {
@@ -359,7 +369,9 @@ function InfusionCreator({
     if (appointment === 'missing' || appointment === 'other-day' || appointment === 'unknown') {
       setGeneralErrors([
         appointment === 'missing'
-          ? 'للمريض موعد تسريب مفتوح في يوم الجلسة: اختر الموعد الذي تكمله الجلسة، أو «جلسة مستقلة».'
+          ? candidates.length > 0
+            ? 'للمريض موعد تسريب مفتوح في يوم الجلسة: اختر الموعد الذي تكمله الجلسة، أو «جلسة مستقلة».'
+            : 'الموعد الذي فُتحت منه الجلسة لم يعد متاحاً لإكمالها. لم يُحفظ شيء: اختر «جلسة مستقلة» صراحة إن أردت حفظها دون موعد.'
           : appointment === 'other-day'
             ? 'الموعد المختار في يوم آخر غير تاريخ الجلسة. غيّر التاريخ أو اختر «جلسة مستقلة».'
             : 'لم تُحمَّل مواعيد المريض، فلا يُعرف الموعد الذي تكمله الجلسة. أعد تحميل المواعيد ثم احفظ.',
@@ -399,8 +411,9 @@ function InfusionCreator({
         setGeneralErrors([])
         setLink(next)
       }}
-      loading={appointments.isPending}
-      failed={appointments.isError && !appointments.data}
+      loading={appointmentsLoading}
+      failed={appointmentsFailed}
+      mustChoose={mustChoose}
       onRetry={() => void appointments.refetch()}
     />
   )
@@ -411,6 +424,11 @@ function InfusionCreator({
     slots: {
       session: (
         <>
+          {requestedGone && (
+            <p role="alert" className="rounded-xl bg-gold-400/15 px-3 py-2.5 text-sm text-[#6b480c] ring-1 ring-gold-500/30">
+              العلاج الذي فُتح منه النموذج لم يعد متاحاً (ربما حُذف). لم يُختر علاج آخر بدلاً منه: اختر علاج Rituximab صراحة قبل الحفظ.
+            </p>
+          )}
           {chosen && <AppointmentCard appointment={chosen} />}
           <LastSession rows={infusions} />
         </>
@@ -470,8 +488,8 @@ function InfusionCreator({
           pendingLabel: 'جارٍ الحفظ…',
           pending,
           // الحفظ ينتظر مواعيد المريض: بدونها قد تُحفظ الجلسة دون أن تكمل موعدها
-          disabled: locked || appointments.isPending,
-          hint: appointments.isPending
+          disabled: locked || appointmentsLoading,
+          hint: appointmentsLoading
             ? 'جارٍ تحميل مواعيد المريض قبل الحفظ…'
             : link?.kind === 'appointment' ? 'الحفظ يسجّل الجلسة ويكمل موعد التسريب المختار معاً.' : 'الحفظ يسجّل الجلسة وتحاليلها وتقييمها وموعدها القادم معاً.',
         }}
@@ -502,6 +520,7 @@ function AppointmentChooser({
   onChange,
   loading,
   failed,
+  mustChoose,
   onRetry,
 }: {
   candidates: Appointment[]
@@ -511,6 +530,8 @@ function AppointmentChooser({
   onChange: (link: LinkChoice) => void
   loading: boolean
   failed: boolean
+  /** لا اختيار ضمني: خيار «جلسة مستقلة» يظهر ولو لم يبق موعد مرشح */
+  mustChoose: boolean
   onRetry: () => void
 }) {
   const label = useLookupLabel()
@@ -531,10 +552,11 @@ function AppointmentChooser({
           {opened && isDone(opened) ? 'الموعد الذي فُتح منه النموذج سُجّلت له جلسة أو زيارة من قبل.' : 'الموعد الذي فُتح منه النموذج لم يعد موجوداً.'} لن يُكمل الحفظ أي موعد ما لم تختر.
         </p>
       )}
-      {candidates.length === 0 ? (
+      {candidates.length === 0 && !mustChoose ? (
         <p className="rounded-xl bg-mist-50 px-3 py-2.5 text-sm text-navy-800/70">لا موعد تسريب مفتوح للمريض في يوم الجلسة: تُحفظ الجلسة مستقلة، دون إكمال أي موعد.</p>
       ) : (
         <div className="flex flex-wrap gap-2">
+          {candidates.length === 0 && <p className="w-full text-sm text-navy-800/70">لا موعد تسريب مفتوح للمريض في يوم الجلسة الآن. الحفظ دون موعد يحتاج اختيارك الصريح.</p>}
           {candidates.map((row) => (
             <label key={row.id} className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border border-navy-800/15 bg-white px-3 py-2 text-sm has-checked:border-myelin-500 has-checked:bg-myelin-500/[0.08] has-checked:font-semibold">
               <input
@@ -774,7 +796,16 @@ function InfusionEditor({ patient, lookups, treatments, infusions, summary, aler
       ),
       before: <PatientContext patient={patient} summary={summary} alerts={alerts} />,
       assessment: <LastEdssNote summary={summary} />,
-      labs: <RecentCbc summary={summary} />,
+      labs: (
+        <>
+          {initial.day_labs_ambiguous && (
+            <p role="alert" className="rounded-xl bg-gold-400/15 px-3 py-2.5 text-sm text-[#6b480c] ring-1 ring-gold-500/30">
+              للجلسة أكثر من تحليل مسجّل في يوم التسريب، فلا يُعرف أيها تحاليل الجلسة. لا تُعرض القيم هنا ولا تُعدَّل من نموذج الجلسة: راجعها وعدّلها من سجل التحاليل.
+            </p>
+          )}
+          <RecentCbc summary={summary} />
+        </>
+      ),
     },
   })
 

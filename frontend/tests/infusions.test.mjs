@@ -513,6 +513,63 @@ test('409 appointment_changed saves nothing, shows the latest state and asks to 
   }
 })
 
+test('appointment cancelled elsewhere: 409 saves nothing, with no candidate left saving stays blocked until standalone is chosen explicitly', async () => {
+  const server = infusionServer({ permissions: NURSE })
+  const { context, page, calls, errors } = await pageFor({ reducedMotion: 'reduce', api: server.api })
+  try {
+    await page.goto(`${base}/reception`)
+    await page.getByRole('link', { name: 'تسجيل تسريبة' }).click()
+    await page.getByRole('heading', { name: 'تسجيل جلسة تسريب' }).waitFor()
+    await label(page, 'رقم الدورة').fill('4')
+    // محطة أخرى تلغي الموعد بعد فتح النموذج
+    server.schedule.set(3, { status: 'cancelled' })
+    await save(page).click()
+    await eventually(() => requestsTo(calls, 'createInfusion').length === 1, 'the first save is sent')
+    await page.getByRole('alert').filter({ hasText: /موعد التسريب/ }).first().waitFor()
+    assert.equal(server.state.rows.size, 1, '409: nothing saved')
+    const chooser = group(page, 'الموعد الذي تكمله الجلسة')
+    await chooser.getByText('لا موعد تسريب مفتوح للمريض في يوم الجلسة الآن. الحفظ دون موعد يحتاج اختيارك الصريح.').waitFor()
+    assert.equal(await chooser.locator('input:checked').count(), 0, 'nothing chosen implicitly')
+    // حفظ دون اختيار: لا طلب جديد
+    await save(page).click()
+    await page.getByText(/الموعد الذي فُتحت منه الجلسة لم يعد متاحاً لإكمالها/).first().waitFor()
+    assert.equal(requestsTo(calls, 'createInfusion').length, 1, 'no new POST without an explicit choice')
+    assert.equal(await label(page, 'رقم الدورة').inputValue(), '4', 'entered values are kept')
+    await choose(page, 'الموعد الذي تكمله الجلسة', 'جلسة مستقلة (لا تكمل موعداً)')
+    await save(page).dblclick()
+    await page.waitForURL(new RegExp('/infusions/80$'))
+    const sent = requestsTo(calls, 'createInfusion')
+    assert.equal(sent.length, 2, 'one more POST for the explicit standalone save')
+    assert.equal(sent[1].json.appointment_id, null)
+    assert.notEqual(sent[0].headers['idempotency-key'], sent[1].headers['idempotency-key'])
+    assert.equal(server.schedule.state.rows.find((item) => item.id === 3).status, 'cancelled')
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('a treatment link that is no longer available never falls back to the current Rituximab', async () => {
+  const server = infusionServer({ permissions: NURSE, appointments: receptionDay().filter((item) => item.id !== 3) })
+  const { context, page, calls, errors } = await pageFor({ reducedMotion: 'reduce', api: server.api })
+  try {
+    await page.goto(`${base}/patients/${PATIENT}/infusions/new?treatment=99`)
+    await page.getByRole('heading', { name: 'تسجيل جلسة تسريب' }).waitFor()
+    await page.getByText(/العلاج الذي فُتح منه النموذج لم يعد متاحاً/).waitFor()
+    assert.equal(await group(page, 'علاج Rituximab').locator('input:checked').count(), 0, 'the other current Rituximab is not chosen')
+    await save(page).click()
+    await page.getByText('اختر علاج Rituximab الذي تتبعه الجلسة.').first().waitFor()
+    assert.equal(calls.createInfusion, 0, 'nothing sent without an explicit treatment')
+    await group(page, 'علاج Rituximab').locator('input').first().check()
+    await save(page).click()
+    await page.waitForURL(new RegExp('/infusions/80$'))
+    assert.equal(requestsTo(calls, 'createInfusion')[0].json.treatment_id, 40)
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
 test('uncertain save: the form locks, the same attempt is resent once and the saved session is returned, not duplicated', async () => {
   const server = infusionServer({ appointments: receptionDay().filter((item) => item.id !== 3) })
   server.state.createPlan.push('saved-abort')
