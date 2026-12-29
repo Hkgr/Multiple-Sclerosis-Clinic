@@ -242,6 +242,65 @@ test('visit: save from reception — the chosen appointment completes, one reque
   }
 })
 
+test('visit: a failed background refresh keeps the form — values, chosen appointment and save survive; the warning retries the refresh', async () => {
+  const server = visitServer()
+  let patientDown = false
+  const patient = server.api.patient
+  const { context, page, calls, errors } = await pageFor({
+    reducedMotion: 'reduce',
+    api: { user: signedIn(DOCTOR), ...server.api, patient: (route) => (patientDown ? { status: 503, json: { message: 'Service Unavailable' } } : patient(route)) },
+  })
+  try {
+    await openFromReception(page)
+    const revision = revisionOf(server.appointments.state.rows.find((item) => item.id === 50))
+    const notes = page.getByLabel('الملاحظات السريرية وخطة المتابعة', { exact: true })
+    await notes.fill('ملاحظة قبل انقطاع التحديث')
+    await radioIn(page, 'التعب', '2 متوسط').check()
+    await radioIn(page, 'EDSS (درجة واحدة، يحددها الفاحص)', '4.0').check()
+
+    // تحديث في الخلفية يفشل: عودة الاتصال تعيد جلب ملف المريض، والخادم يرد 503 (بعد إعادة المحاولة التلقائية)
+    patientDown = true
+    const before = requestsTo(calls, 'patient').length
+    await context.setOffline(true)
+    await context.setOffline(false)
+    const warning = page.getByRole('alert').filter({ hasText: 'تعذّر تحديث بيانات المريض من الخادم' })
+    await warning.waitFor({ timeout: 15000 })
+    assert.ok(requestsTo(calls, 'patient').length > before, 'the patient was refetched in the background')
+
+    // النموذج باقٍ بكل ما أُدخل، والموعد المختار كما هو
+    assert.equal(await page.getByRole('heading', { name: 'تسجيل زيارة طبية', level: 1 }).count(), 1)
+    assert.equal(await notes.inputValue(), 'ملاحظة قبل انقطاع التحديث')
+    assert.equal(await radioIn(page, 'التعب', '2 متوسط').isChecked(), true)
+    assert.equal(await radioIn(page, 'EDSS (درجة واحدة، يحددها الفاحص)', '4.0').isChecked(), true)
+    assert.equal(await page.getByRole('radio', { name: /موعد في تاريخ الزيارة/ }).isChecked(), true)
+    assert.equal(await saveButton(page).isEnabled(), true)
+
+    // عاد الخادم: «إعادة تحميل البيانات» تجلبه وتزيل التنبيه
+    patientDown = false
+    await warning.getByRole('button', { name: 'إعادة تحميل البيانات' }).click()
+    await warning.waitFor({ state: 'detached' })
+    assert.equal(await notes.inputValue(), 'ملاحظة قبل انقطاع التحديث')
+
+    await saveButton(page).click()
+    await page.getByRole('heading', { name: 'ملخص الزيارة الطبية', level: 1 }).waitFor()
+    assert.equal(calls.createVisit, 1)
+    const [request] = requestsTo(calls, 'createVisit')
+    assert.equal(request.json.appointment_id, 50)
+    assert.equal(request.json.appointment_revision, revision)
+    assert.equal(request.json.clinical_notes, 'ملاحظة قبل انقطاع التحديث')
+    assert.deepEqual(request.json.symptoms, [{ symptom: 'fatigue', score: 2 }])
+    assert.deepEqual(request.json.assessment, { edss: 4 })
+
+    // المحفوظ كما يعيده الخادم
+    const neuro = page.getByRole('region', { name: 'التقييم العصبي وEDSS' })
+    assert.equal(await neuro.getByRole('definition').filter({ hasText: /^4(\.0)?$/ }).count(), 1)
+    await page.getByText('ملاحظة قبل انقطاع التحديث').waitFor()
+    assert.deepEqual(errors.filter((message) => !/503/.test(message)), [])
+  } finally {
+    await context.close()
+  }
+})
+
 test('visit: server errors map to nested fields — sections open, values kept, counts per section, first invalid field focused', async () => {
   const server = visitServer()
   const keys = {

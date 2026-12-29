@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
-import { ArrowRight } from 'lucide-react'
+import { ArrowRight, TriangleAlert } from 'lucide-react'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { z } from 'zod'
-import { Card, InlineError, Skeleton } from '../../components/ui/PageState'
+import { Card, InlineError, RetryButton, Skeleton } from '../../components/ui/PageState'
 import { toApiError } from '../../lib/apiError'
 import { clinicToday } from '../../lib/format'
 import { usePageTitle } from '../../lib/usePageTitle'
@@ -72,6 +72,16 @@ export default function NewVisitPage() {
   }
 
   const loading = patient.isPending || lookups.isPending || (appointments.isPending && !appointments.isError)
+  // فشل التحميل الأول يحجب النموذج. فشل تحديث في الخلفية بعد أن حُمّلت البيانات لا يحجبه: النموذج يبقى بكل ما أُدخل
+  // (ومحاولة الحفظ المعلّقة)، مع تنبيه وإعادة محاولة. ملف حُذف (404) يبقى نهائياً كما هو
+  const patientGone = patient.isError && toApiError(patient.error).status === 404
+  const stale = [patient.isError && patient.data !== undefined && !patientGone ? 'بيانات المريض' : null, lookups.isError && lookups.data !== undefined ? 'القوائم' : null].filter(
+    (name) => name !== null,
+  )
+  const retryStale = () => {
+    if (patient.isError) void patient.refetch()
+    if (lookups.isError) void lookups.refetch()
+  }
 
   return (
     <div className="mx-auto max-w-6xl">
@@ -85,15 +95,13 @@ export default function NewVisitPage() {
         </h1>
       </header>
 
-      {patient.isError ? (
-        toApiError(patient.error).status === 404 ? (
-          <NotFound />
-        ) : (
-          <Card>
-            <InlineError message={`تعذّر تحميل ملف المريض. ${patient.error.message}`} onRetry={() => void patient.refetch()} />
-          </Card>
-        )
-      ) : lookups.isError ? (
+      {patientGone ? (
+        <NotFound />
+      ) : patient.isError && !patient.data ? (
+        <Card>
+          <InlineError message={`تعذّر تحميل ملف المريض. ${patient.error.message}`} onRetry={() => void patient.refetch()} />
+        </Card>
+      ) : lookups.isError && !lookups.data ? (
         <Card>
           <InlineError message={`تعذّر تحميل القوائم اللازمة للنموذج. ${lookups.error.message}`} onRetry={() => void lookups.refetch()} />
         </Card>
@@ -108,6 +116,15 @@ export default function NewVisitPage() {
         </div>
       ) : (
         <>
+          {stale.length > 0 && (
+            <div role="alert" className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-gold-400/15 px-4 py-3 text-sm text-[#6b480c] ring-1 ring-gold-500/30">
+              <TriangleAlert className="size-4 shrink-0" aria-hidden="true" />
+              <p className="min-w-0 flex-1 leading-relaxed">
+                تعذّر تحديث {stale.join(' و')} من الخادم. ما أدخلته في النموذج باقٍ كما هو، والمعروض آخر نسخة حُمّلت. الحفظ يتحقق من كل شيء على الخادم.
+              </p>
+              <RetryButton onRetry={retryStale}>إعادة تحميل البيانات</RetryButton>
+            </div>
+          )}
           {/* هوية مختصرة ثابتة أثناء التمرير: الاسم والرمز والتشخيص، دون رقم وطني */}
           <div
             className="sticky top-0 z-20 -mx-4 mb-3 border-b border-navy-800/[0.06] bg-mist-50/95 px-4 backdrop-blur-sm sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8"

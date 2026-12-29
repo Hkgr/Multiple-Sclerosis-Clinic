@@ -1,7 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { z } from 'zod'
 import { getParsed } from '../../lib/request'
-import { appointmentKeys } from '../appointments/api'
 import { createParsed, patientKeys, type Created, type JsonRequest } from '../patients/api'
 import { assessmentSchema } from '../patients/workspace/api'
 import { refreshPatient } from '../patients/workspace/api'
@@ -89,9 +88,10 @@ export async function createVisit(attempt: VisitAttempt): Promise<Created<Visit>
 }
 
 /**
- * بعد الحفظ: ملف المريض كله (الملخص والرأس والتقييمات وEDSS)، وسجل المرضى، والتنبيهات،
- * وكل جداول المواعيد (الاستقبال والتقويم ولوحة التحكم)، فالموعد اكتمل والموعد القادم حُجز.
+ * بعد الحفظ: ملف المريض كله (['patients', id]: الملخص والرأس والتقييمات وEDSS والزيارات)، وسجل المرضى، والتنبيهات،
+ * وكل جداول المواعيد (['appointments']: الاستقبال والتقويم ومواعيد المريض)، فالموعد اكتمل والموعد القادم حُجز.
+ * refreshPatient يبطل هذه المفاتيح كلها مرة واحدة: إبطال ثانٍ لـ ['appointments'] يلغي الجلب الجاري ويعيده فقط.
  */
 export async function refreshAfterVisit(queryClient: QueryClient, patientId: number) {
-  await Promise.all([refreshPatient(queryClient, patientId), queryClient.invalidateQueries({ queryKey: appointmentKeys.all })])
+  await refreshPatient(queryClient, patientId)
 }
