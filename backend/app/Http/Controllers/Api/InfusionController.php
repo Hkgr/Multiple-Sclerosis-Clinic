@@ -18,11 +18,13 @@ use App\Services\AppointmentPlanner;
 use App\Support\Assessments;
 use App\Support\Idempotency;
 use App\Support\LabValues;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -132,6 +134,7 @@ class InfusionController extends Controller
         abort_unless(Patient::lockForUpdate()->find($infusion->patient_id), 404); // مريض حُذف
         $date = $data['infusion_date'];
         $creating = ! $infusion->exists;
+        $savedDate = $creating ? null : $infusion->infusion_date->toDateString();
 
         $this->ensureTreatment($infusion->patient_id, (int) $data['treatment_id'], $date);
 
@@ -156,7 +159,7 @@ class InfusionController extends Controller
         }
 
         Assessments::save($infusion, 'infusion', $data['assessment'] ?? null, ['assessment_date' => $date]);
-        $this->saveLabs($infusion, $data['lab_results'] ?? [], $date);
+        $this->saveLabs($infusion, $data['lab_results'] ?? [], $date, $savedDate);
         $this->appointments->saveNext($infusion, $data['next_appointment'] ?? null);
 
         // الربط يُقرَّر عند الإنشاء وحده. التعديل لا يربط ولا ينقل ولا يفصل: الجلسة المستقلة تبقى مستقلة
@@ -245,29 +248,72 @@ class InfusionController extends Controller
     }
 
     /**
-     * WBC وALC وANC في تحليل يوم التسريب المرتبط بالجلسة (أقدم تحليل مرتبط بها)، بتاريخها. بقية نتائج ذلك التحليل لا تُمس.
-     * لا يُنشأ تحليل فارغ، ولا يُعاد كتابة ما لم يتغير (تعديل الملاحظات لا يمس التحاليل)،
-     * وإفراغ الثلاثة يحذف التحليل (حذفاً مؤرشفاً) فقط إن لم يبق فيه شيء آخر.
+     * WBC وALC وANC في تحليل يوم الجلسة (Infusion::dayPanels، كما يعرضه InfusionResource). بقية محتوى التحليل لا يُمس.
+     * المقارنة بما رآه المستخدم: القيم الثلاث نفسها = لا كتابة في التحاليل أصلاً (تعديل الملاحظات لا يمس تاريخ تحليل ولا نتائجه).
+     * - تغيير تاريخ الجلسة ينقل تحليل يومها معها فقط إن لم يكن فيه غير هذه القيم الثلاث، ولا تحليل مرتبط آخر في التاريخ الجديد؛ وإلا 422.
+     * - أكثر من تحليل ليوم الجلسة، أو تحليل لم يره المستخدم في التاريخ الجديد: لا يُختار أحدها، والتعديل يُرفض 422 دون أي كتابة.
+     * - إفراغ الثلاثة يؤرشف التحليل فقط إن لم يبق فيه أي محتوى طبي آخر. حذف الجلسة لا يحذف تحاليلها.
+     * داخل معاملة الحفظ وبعد قفل المريض والتحاليل المرتبطة (lockAsSeen)، فالرفض يلغي الحفظ كله.
      */
-    private function saveLabs(Infusion $infusion, array $results, string $date): void
+    private function saveLabs(Infusion $infusion, array $results, string $date, ?string $savedDate): void
     {
-        $panel = LabPanel::where('infusion_id', $infusion->id)->orderBy('id')->first();
-        if ($results === [] && $panel === null) {
+        $tests = LabTest::whereIn('code', Infusion::LAB_CODES)->get()->keyBy('code');
+        $codes = $tests->mapWithKeys(fn (LabTest $test) => [$test->id => $test->code]);
+        $linked = $infusion->exists ? LabPanel::with('results')->where('infusion_id', $infusion->id)->orderBy('id')->get() : new EloquentCollection;
+        $managed = fn (?LabPanel $panel) => $panel === null ? [] : $panel->results->filter(fn ($row) => $codes->has($row->test_id))
+            ->mapWithKeys(fn ($row) => [$codes[$row->test_id] => round((float) $row->numeric_value, 3)])->sortKeys()->all();
+        $wanted = collect($results)->mapWithKeys(fn (array $row) => [$row['code'] => round((float) $row['value'], 3)])->sortKeys()->all();
+
+        $seenPanels = Infusion::dayPanels($linked, $savedDate ?? $date);
+        $panel = $seenPanels->count() === 1 ? $seenPanels->first() : null;
+        $seen = $managed($panel);
+
+        if ($savedDate !== null && $savedDate !== $date) {
+            $target = Infusion::dayPanels($linked, $date);
+            if ($panel !== null) {
+                // تحليل اليوم ينتقل مع الجلسة فقط إن كان كله قيم الجلسة الثلاث: لا تُنقل نتائج أو بيانات طبية أخرى إلى تاريخ لم يقصده أحد
+                if ($this->hasOtherContent($panel, $codes) || $target->isNotEmpty()) {
+                    throw ValidationException::withMessages(['infusion_date' => __('infusions.labs_move', ['date' => $savedDate])]);
+                }
+                $panel->update(['panel_date' => $date]);
+            } else {
+                if ($wanted === $seen) {
+                    return;
+                }
+                if ($target->count() > 1 || ($target->count() === 1 && $managed($target->first()) !== $seen)) {
+                    throw ValidationException::withMessages(['lab_results' => __('infusions.labs_ambiguous')]);
+                }
+                $panel = $target->first();
+            }
+        } elseif ($seenPanels->count() > 1) {
+            if ($wanted !== []) {
+                throw ValidationException::withMessages(['lab_results' => __('infusions.labs_ambiguous')]);
+            }
+
             return;
         }
 
-        $tests = LabTest::whereIn('code', Infusion::LAB_CODES)->get()->keyBy('code');
-        $panel ??= new LabPanel(['patient_id' => $infusion->patient_id, 'context' => 'infusion', 'infusion_id' => $infusion->id]);
-        if (! $panel->exists || $panel->panel_date?->toDateString() !== $date) {
-            $panel->fill(['panel_date' => $date])->save();
+        if ($wanted === $seen) {
+            return;
+        }
+        if ($panel === null) {
+            $panel = LabPanel::create(['patient_id' => $infusion->patient_id, 'context' => 'infusion', 'infusion_id' => $infusion->id, 'panel_date' => $date]);
         }
 
-        $others = $panel->results()->whereNotIn('test_id', $tests->pluck('id'))->get()->map(fn ($row) => $row->only($row->getFillable()))->all();
+        $others = $panel->results->reject(fn ($row) => $codes->has($row->test_id))->map(fn ($row) => $row->only($row->getFillable()))->values()->all();
         $panel->replaceList('results', [...$others, ...LabValues::rows($results, $tests)]);
 
-        if ($others === [] && $results === [] && $panel->other_tests === null && $panel->recent_infection === null) {
+        if ($results === [] && ! $this->hasOtherContent($panel, $codes)) {
             $panel->delete();
         }
+    }
+
+    /** محتوى طبي في التحليل غير WBC وALC وANC: نتائج أخرى، أو التفسير، أو التحاليل الأخرى، أو العدوى الحديثة وتفاصيلها، أو العلاج */
+    private function hasOtherContent(LabPanel $panel, Collection $codes): bool
+    {
+        return $panel->results()->whereNotIn('test_id', $codes->keys())->exists()
+            || filled($panel->interpretation) || filled($panel->other_tests)
+            || $panel->recent_infection !== null || filled($panel->recent_infection_details) || $panel->treatment_id !== null;
     }
 
     private function conflict(string $reason, string $message): HttpResponseException

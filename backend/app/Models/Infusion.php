@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Models\Concerns\Audited;
 use App\Models\Concerns\HasCreator;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -65,10 +66,22 @@ class Infusion extends Model
         return $this->belongsTo(Treatment::class)->withTrashed();
     }
 
-    /** تحاليل يوم التسريب المرتبطة بها. النموذج يدير WBC وALC وANC في أقدمها، ولا يمس بقية نتائجه */
+    /** كل التحاليل المرتبطة بالجلسة (قد يُربط بها من سجل التحاليل تحليل بتاريخ آخر). نموذج الجلسة يدير تحليل يومها وحده: dayPanels */
     public function labPanels(): HasMany
     {
         return $this->hasMany(LabPanel::class)->orderBy('id');
+    }
+
+    /**
+     * تحليل يوم الجلسة: المرتبط بها وتاريخه تاريخ الجلسة. القراءة (InfusionResource) والكتابة (InfusionController::saveLabs) تختاران به معاً.
+     * واحد = يديره نموذج الجلسة (WBC وALC وANC فقط). أكثر من واحد = لا يُختار أحدها اعتباطاً. تحليل مرتبط بتاريخ آخر لا يمسه النموذج.
+     *
+     * @param  Collection<int, LabPanel>  $panels
+     * @return Collection<int, LabPanel>
+     */
+    public static function dayPanels(Collection $panels, string $date): Collection
+    {
+        return $panels->filter(fn (LabPanel $panel) => $panel->panel_date?->toDateString() === $date)->values();
     }
 
     /** التسريب القادم الذي حددته هذه التسريبة */

@@ -51,14 +51,30 @@ class LabPanelController extends Controller
 
     public function destroy(Patient $patient, LabPanel $lab): Response
     {
-        $lab->delete();
+        DB::transaction(function () use ($lab) {
+            $this->lockPatient($lab->patient_id);
+            LabPanel::lockForUpdate()->find($lab->id)?->delete();
+        });
         $this->alerts->refreshPatient($patient->id);
 
         return response()->noContent();
     }
 
+    /**
+     * المريض أولاً، كبقية كتابات ملفه: تحليل مرتبط بجلسة تسريب جزء من بصمتها (Infusion::revision)،
+     * فلا تمر كتابته بين قراءة الجلسة وحساب بصمتها (InfusionResource يقرأ تحت قفل مشترك على المريض)، ولا بين قفل الجلسة وتعديلها.
+     */
+    private function lockPatient(int $patientId): void
+    {
+        abort_unless(Patient::lockForUpdate()->find($patientId), 404); // مريض حُذف
+    }
+
     private function save(LabPanel $panel, LabPanelRequest $request): LabPanel
     {
+        $this->lockPatient($panel->patient_id);
+        if ($panel->exists) {
+            $panel = LabPanel::lockForUpdate()->find($panel->id) ?? abort(404);
+        }
         $panel->fill(Arr::except($request->validated(), 'results'))->save();
         $panel->replaceList('results', $request->results());
 

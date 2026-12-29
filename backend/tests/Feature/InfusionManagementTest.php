@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Http\Resources\InfusionResource;
 use App\Models\Appointment;
 use App\Models\Infusion;
 use App\Models\LabPanel;
@@ -217,6 +218,90 @@ class InfusionManagementTest extends TestCase
         $this->assertSame(2, LabPanel::withTrashed()->count());
     }
 
+    public function test_the_response_and_its_revision_come_from_one_current_reading_not_the_model_handed_in(): void
+    {
+        $saved = $this->infusion($this->full());
+        // نسخة قديمة بعلاقاتها، ثم تعديل من «محطة أخرى» قبل بناء المورد
+        $stale = Infusion::with([...Infusion::LISTS, 'assessment', 'labPanels.results.test'])->find($saved['id']);
+        DB::table('infusions')->where('id', $saved['id'])->update(['notes' => 'تعديل متزامن اصطناعي']);
+        DB::table('infusion_premedications')->where('infusion_id', $saved['id'])->where('premedication', 'other')->delete();
+        DB::table('lab_results')->where('test_id', DB::table('lab_tests')->where('code', 'WBC')->value('id'))->update(['numeric_value' => 7]);
+
+        $data = (new InfusionResource($stale))->resolve(request());
+        $this->assertSame('تعديل متزامن اصطناعي', $data['notes']);
+        $this->assertCount(1, $data['premedications']);
+        $this->assertEquals(7, collect($data['lab_results'])->firstWhere('code', 'WBC')['value']);
+        $this->assertSame(Infusion::find($saved['id'])->revision(), $data['revision'], 'the revision belongs to the data returned');
+        $this->assertNotSame($saved['revision'], $data['revision']);
+        // البيانات المعادة وبصمتها نسخة واحدة: التعديل بها يُقبل، وبالقديمة يُرفض
+        $this->putJson($this->url("infusions/$saved[id]"), ['notes' => 'بعد المراجعة'] + $this->form($saved))->assertConflict()->assertJsonPath('reason', 'infusion_changed');
+        $this->putJson($this->url("infusions/$saved[id]"), ['notes' => 'بعد المراجعة'] + $this->form($data))->assertOk();
+    }
+
+    public function test_a_notes_only_edit_never_moves_or_rewrites_a_linked_panel_of_another_date(): void
+    {
+        $infusion = $this->infusion();
+        // تحليل ربطه سجل التحاليل بالجلسة بتاريخ قبلها: ليس تحليل يومها
+        $earlier = LabPanel::create(['patient_id' => $this->patient, 'context' => 'infusion', 'infusion_id' => $infusion['id'], 'panel_date' => '2026-06-10']);
+        $earlier->results()->createMany([['test_id' => $this->labTestId('WBC'), 'numeric_value' => 3], ['test_id' => $this->labTestId('HB'), 'numeric_value' => 11]]);
+        $opened = $this->getJson($this->url("infusions/$infusion[id]"))->assertJsonPath('data.lab_results', [])->assertJsonPath('data.lab_panel_id', null)->json('data');
+
+        $this->putJson($this->url("infusions/$infusion[id]"), ['notes' => 'ملاحظة فقط'] + $this->form($opened))->assertOk();
+        $this->assertSame('2026-06-10', $earlier->fresh()->panel_date->toDateString());
+        $this->assertEqualsCanonicalizing(['WBC' => 3.0, 'HB' => 11.0], $this->resultsOf($earlier->id));
+        $this->assertSame(1, LabPanel::count(), 'no new panel for an unchanged empty CBC');
+    }
+
+    public function test_emptying_the_cbc_never_archives_a_panel_that_keeps_an_interpretation(): void
+    {
+        $infusion = $this->infusion(['lab_results' => [['code' => 'WBC', 'value' => 4]]]);
+        $panel = LabPanel::sole();
+        $panel->update(['interpretation' => 'تفسير اصطناعي', 'recent_infection_details' => null]);
+        $opened = $this->getJson($this->url("infusions/$infusion[id]"))->json('data');
+
+        $this->putJson($this->url("infusions/$infusion[id]"), ['lab_results' => []] + $this->form($opened))->assertOk()->assertJsonPath('data.lab_results', []);
+        $this->assertNull($panel->fresh()->deleted_at);
+        $this->assertSame('تفسير اصطناعي', $panel->fresh()->interpretation);
+        $this->assertSame([], $this->resultsOf($panel->id));
+    }
+
+    public function test_two_panels_on_the_session_day_are_never_picked_arbitrarily(): void
+    {
+        $infusion = $this->infusion(['lab_results' => [['code' => 'WBC', 'value' => 4]]]);
+        $first = LabPanel::sole();
+        $second = LabPanel::create(['patient_id' => $this->patient, 'context' => 'infusion', 'infusion_id' => $infusion['id'], 'panel_date' => '2026-06-15']);
+        $second->results()->create(['test_id' => $this->labTestId('WBC'), 'numeric_value' => 7]);
+        $opened = $this->getJson($this->url("infusions/$infusion[id]"))
+            ->assertJsonPath('data.lab_results', [])->assertJsonPath('data.lab_panel_id', null)->assertJsonPath('data.day_labs_ambiguous', true)->json('data');
+
+        // تعديل الملاحظات يمر دون لمس أي من التحليلين
+        $opened = $this->putJson($this->url("infusions/$infusion[id]"), ['notes' => 'ملاحظة'] + $this->form($opened))->assertOk()->json('data');
+        // أما تعديل القيم فلا يُعرف تحليله: 422 ولا كتابة
+        $this->putJson($this->url("infusions/$infusion[id]"), ['notes' => 'لن تُحفظ', 'lab_results' => [['code' => 'WBC', 'value' => 5]]] + $this->form($opened))
+            ->assertUnprocessable()->assertJsonValidationErrors('lab_results');
+        $this->assertSame(['WBC' => 4.0], $this->resultsOf($first->id));
+        $this->assertSame(['WBC' => 7.0], $this->resultsOf($second->id));
+        $this->assertSame('ملاحظة', Infusion::find($infusion['id'])->notes);
+    }
+
+    public function test_changing_the_session_date_moves_only_a_cbc_only_panel_and_refuses_one_with_other_results(): void
+    {
+        $only = $this->infusion(['infusion_date' => '2026-06-01', 'lab_results' => [['code' => 'WBC', 'value' => 4]]]);
+        $moved = $this->putJson($this->url("infusions/$only[id]"), ['infusion_date' => '2026-06-02'] + $this->form($only))->assertOk()->json('data');
+        $this->assertEquals([['code' => 'WBC', 'value' => 4]], $moved['lab_results']);
+        $this->assertSame('2026-06-02', LabPanel::where('infusion_id', $only['id'])->sole()->panel_date->toDateString());
+
+        $mixed = $this->infusion(['lab_results' => [['code' => 'WBC', 'value' => 5]]]);
+        $panel = LabPanel::where('infusion_id', $mixed['id'])->sole();
+        $panel->results()->create(['test_id' => $this->labTestId('HB'), 'numeric_value' => 12.5]);
+        $opened = $this->getJson($this->url("infusions/$mixed[id]"))->json('data');
+        $this->putJson($this->url("infusions/$mixed[id]"), ['infusion_date' => '2026-06-14', 'notes' => 'لن تُحفظ'] + $this->form($opened))
+            ->assertUnprocessable()->assertJsonValidationErrors('infusion_date');
+        $this->assertSame('2026-06-15', $panel->fresh()->panel_date->toDateString());
+        $this->assertEqualsCanonicalizing(['WBC' => 5.0, 'HB' => 12.5], $this->resultsOf($panel->id));
+        $this->assertSame('2026-06-15', Infusion::find($mixed['id'])->infusion_date->toDateString());
+    }
+
     public function test_delete_removes_only_its_own_assessment_cancels_its_next_reopens_its_appointment_and_keeps_labs_and_the_drug_lock(): void
     {
         $booked = $this->appointment('2026-06-15');
@@ -308,7 +393,7 @@ class InfusionManagementTest extends TestCase
     /** ما ترسله الواجهة عند التعديل: كل الحقول، والتقييم بحقوله فقط، والموعد القادم بتاريخه ووقته */
     private function form(array $record): array
     {
-        $form = Arr::except($record, ['id', 'created_at', 'updated_at', 'appointment', 'treatment', 'lab_panel_id']);
+        $form = Arr::except($record, ['id', 'created_at', 'updated_at', 'appointment', 'treatment', 'lab_panel_id', 'day_labs_ambiguous']);
         $form['assessment'] = $record['assessment'] ? Arr::except($record['assessment'], ['id', 'infusion_id', 'visit_id', 'relapse_id', 'context', 'assessment_date', 'assessed_by', 'assessor', 'source_locked', 'created_at', 'updated_at']) : null;
         $form['next_appointment'] = $record['next_appointment'] ? Arr::only($record['next_appointment'], ['appointment_date', 'appointment_time']) : null;
 
@@ -321,6 +406,11 @@ class InfusionManagementTest extends TestCase
         unset($form['rituximab']['previous_treatment_name']);
 
         return $form;
+    }
+
+    private function labTestId(string $code): int
+    {
+        return DB::table('lab_tests')->where('code', $code)->value('id');
     }
 
     private function resultsOf(int $panel): array
