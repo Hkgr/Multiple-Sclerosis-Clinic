@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowRight, ChevronLeft, ChevronRight, CircleCheck, Lock, Pencil, Trash2 } from 'lucide-react'
+import { ArrowRight, ChevronLeft, ChevronRight, CircleCheck, FlaskConical, Lock, Pencil, Trash2 } from 'lucide-react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { Card, InlineError, Skeleton } from '../../components/ui/PageState'
 import { toApiError } from '../../lib/apiError'
@@ -136,12 +136,70 @@ export default function InfusionDetailsPage() {
               ) : null}
             </nav>
           </div>
+          <InfusionLabs infusion={shown} patientId={patientId ?? 0} manage={manage} />
           <InfusionDetails infusion={shown} patientId={patientId ?? 0} />
         </>
       )}
 
       {identity && !forbidden && <InfusionDeleteDialog key={`delete:${patientId}:${infusionId}`} infusion={deleting} patient={identity} onClose={() => setDeleting(null)} onReadDenied={denyRead} />}
     </div>
+  )
+}
+
+/**
+ * تحاليل الجلسة في سجل التحاليل: تحليل واحد مرتبط يُفتح أو يُعدَّل مباشرة، وأكثر من واحد يُعرض كله للمراجعة دون اختيار أحدها.
+ * الإضافة تفتح نموذج التحاليل مرتبطاً بالجلسة، ولا تغيّر الجلسة ولا تاريخها ولا تدمج تحليلين.
+ */
+function InfusionLabs({ infusion, patientId, manage }: { infusion: Infusion; patientId: number; manage: boolean }) {
+  const linked = infusion.linked_labs
+  const only = linked.length === 1 ? linked[0] : null
+  return (
+    <Card className="space-y-3 p-5" aria-labelledby="infusion-labs">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+        <div className="min-w-0 flex-1">
+          <h2 id="infusion-labs" className="font-display text-base font-semibold">
+            تحاليل الجلسة في سجل التحاليل
+          </h2>
+          <p className="mt-1 text-sm text-navy-800/75">
+            {linked.length === 0
+              ? 'لا تحاليل مرتبطة بهذه الجلسة.'
+              : only
+                ? `تحليل واحد مرتبط بالجلسة (${formatDay(only.panel_date, { weekday: false })}).`
+                : `${formatCount(linked.length)} تحاليل مرتبطة بالجلسة: راجعها كلها، فلا يُختار أحدها تلقائياً.`}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {only && (
+            <Link to={`/patients/${patientId}/labs/${only.id}`} className={action}>
+              فتح التحليل
+            </Link>
+          )}
+          {only && manage && (
+            <Link to={`/patients/${patientId}/labs/${only.id}/edit`} className={action}>
+              <Pencil className="size-4" aria-hidden="true" />
+              تعديل التحليل
+            </Link>
+          )}
+          {manage && (
+            <Link to={`/patients/${patientId}/labs/new?infusion=${infusion.id}`} state={{ from: 'infusion' }} className={action}>
+              <FlaskConical className="size-4" aria-hidden="true" />
+              إضافة تحليل لهذه الجلسة
+            </Link>
+          )}
+        </div>
+      </div>
+      {linked.length > 1 && (
+        <ul className="flex flex-wrap gap-2 text-sm">
+          {linked.map((row) => (
+            <li key={row.id}>
+              <Link to={`/patients/${patientId}/labs/${row.id}`} className="font-medium text-myelin-600 underline-offset-2 hover:underline">
+                تحليل {formatDay(row.panel_date, { weekday: false })}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
   )
 }
 

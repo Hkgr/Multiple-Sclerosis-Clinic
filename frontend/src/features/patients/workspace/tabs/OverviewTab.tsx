@@ -130,7 +130,15 @@ function Overview({ patientId, summary }: { patientId: number; summary: PatientS
         </Facts>
       </Panel>
 
-      <Panel title="آخر التحاليل">
+      <Panel
+        title="آخر التحاليل"
+        actions={
+          <Link to={`/patients/${patientId}/labs`} className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2 text-sm font-medium text-myelin-600 hover:bg-myelin-500/10 focus-visible:outline-2 focus-visible:outline-myelin-500">
+            كل التحاليل
+            <ChevronLeft className="size-4" aria-hidden="true" />
+          </Link>
+        }
+      >
         <table className="w-full text-sm">
           <caption className="sr-only">آخر قيمة لكل تحليل وتاريخها</caption>
           <thead>

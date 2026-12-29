@@ -89,6 +89,8 @@ export const infusionSchema = z.object({
   lab_results: z.array(z.object({ code: z.string(), value: decimal })).default([]),
   /** أكثر من تحليل ليوم الجلسة: لا قيم تُعرض ولا تُعدَّل من النموذج (الخادم يرفض تعديلها 422) */
   day_labs_ambiguous: z.boolean().default(false),
+  /** كل التحاليل المرتبطة بالجلسة (infusion_id)، للعرض والروابط فقط */
+  linked_labs: z.array(z.object({ id: z.number(), panel_date: z.string() })).default([]),
   /** بصمة الجلسة وكل ما يرتبط بها (Infusion::revision): التعديل والحذف يرسلانها */
   revision: z.string(),
 })
