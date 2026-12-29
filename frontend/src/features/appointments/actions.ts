@@ -75,6 +75,9 @@ export const fieldLabel = (key: string) => FIELD_LABELS[key] ?? null
 /** رسالة عربية لرفض طلب موعد، دون نص تقني من الخادم */
 export function appointmentError(error: unknown): string {
   const apiError = toApiError(error)
+  if (apiError.kind === 'conflict' && apiError.reason === 'appointment_changed') {
+    return 'تغيّر هذا الموعد من محطة أخرى بعد أن عرضته، فلم يُنفَّذ ما طلبته. عُرضت آخر حالة له، فراجعها قبل أي إجراء.'
+  }
   if (apiError.kind === 'conflict') return 'سُجّلت زيارة أو تسريبة لهذا الموعد، فلم يعد قابلاً للتغيير. عُرضت آخر حالة له.'
   if (apiError.kind === 'forbidden') return 'حسابك لا يملك صلاحية إدارة المواعيد.'
   if (apiError.status === 404) return 'لم يعد هذا الموعد أو مريضه موجوداً. عُرضت آخر البيانات.'

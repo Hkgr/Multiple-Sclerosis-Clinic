@@ -12,11 +12,12 @@ import { toApiError } from '../../../lib/apiError'
 import { clinicToday, formatTime } from '../../../lib/format'
 import { localizeServerMessage } from '../../../lib/serverMessages'
 import { lookupOptions, useLookups } from '../../lookups/hooks'
-import { isUncertain } from '../../patients/api'
+import { isUncertain, type Created } from '../../patients/api'
 import { appointmentError, fieldLabel } from '../actions'
-import { createAppointment, findSaved, refreshAfterChange, updateAppointment, type Appointment, type AppointmentBody } from '../api'
+import { activeOn, createAppointment, fetchLatest, isStale, newBookingAttempt, refreshAfterChange, updateAppointment, type Appointment, type AppointmentBody, type BookingAttempt } from '../api'
 import { formatDay, isIsoDate } from '../dates'
 import { primaryButton, secondaryButton } from '../ui'
+import { LatestVersion, OtherBookings, SwitchPatientPrompt } from './integrity'
 import { PatientPicker, type PickedPatient } from './PatientPicker'
 
 export const NOTES_MAX = 500
@@ -46,13 +47,29 @@ export type FormMode =
   | { kind: 'edit'; appointment: Appointment }
   | { kind: 'reschedule'; appointment: Appointment }
 
-type Status = { kind: 'idle' } | { kind: 'error'; message: string } | { kind: 'uncertain'; checking: boolean; failed: boolean } | { kind: 'locked'; message: string }
+/**
+ * - uncertain: حجز لم يتأكد (انقطاع، 5xx، جواب غير مفهوم). المحاولة مجمّدة، والنموذج لا يُعدَّل ولا يتغيّر مريضه
+ *   حتى يُتحقق منها (إعادتها بالمفتاح نفسه) أو يُتخلى عنها صراحة.
+ * - taken: التحقق أظهر أن للمريض موعداً آخر من النوع نفسه في ذلك اليوم لم تحفظه هذه المحاولة: لا يُقال «حُفظ».
+ * - conflict: تعديل على نسخة تغيّرت بعد فتح النموذج (409). آخر نسخة تُعرض، وقيم المستخدم تبقى، ولا إعادة إلا بخيار.
+ * - locked: أكملته زيارة أو تسريبة، أو حُذف مريضه: لا إرسال بعد ذلك.
+ */
+type Status =
+  | { kind: 'idle' }
+  | { kind: 'error'; message: string }
+  | { kind: 'uncertain'; attempt: BookingAttempt; checking: boolean; failed: boolean }
+  | { kind: 'taken'; key: string; rows: Appointment[] }
+  | { kind: 'conflict'; latest: Appointment | null; loading: boolean }
+  | { kind: 'locked'; message: string }
 
 function defaultsFor(mode: FormMode): AppointmentFormValues {
   if (mode.kind === 'create') {
     return { patient: mode.patient ?? null, appointment_type: '', visit_type: '', appointment_date: mode.date ?? clinicToday(), appointment_time: '', notes: '' }
   }
-  const { appointment } = mode
+  return valuesOf(mode.appointment)
+}
+
+function valuesOf(appointment: Appointment): AppointmentFormValues {
   return {
     patient: { id: appointment.patient.id, code: appointment.patient.code, full_name: appointment.patient.full_name },
     appointment_type: appointment.appointment_type,
@@ -83,6 +100,8 @@ const SERVER_FIELDS: Record<string, FieldPath<AppointmentFormValues>> = {
   notes: 'notes',
 }
 
+type Submission = { kind: 'create'; attempt: BookingAttempt } | { kind: 'update'; id: number; body: AppointmentBody; revision: string }
+
 export function AppointmentForm({ mode, lockPatient = false, onSaved, onCancel, onDirtyChange }: {
   mode: FormMode
   /** من ملف المريض: المريض محدد ولا يتغير */
@@ -96,28 +115,30 @@ export function AppointmentForm({ mode, lockPatient = false, onSaved, onCancel, 
   const formRef = useRef<HTMLFormElement>(null)
   const sending = useRef(false)
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
+  const [askSwitch, setAskSwitch] = useState(false)
   const form = useForm<AppointmentFormValues>({ defaultValues: defaultsFor(mode), resolver: zodResolver(schema), shouldFocusError: false })
-  const { control, formState, handleSubmit, setError, setValue, getValues } = form
+  const { control, formState, handleSubmit, setError, setValue, getValues, clearErrors, reset } = form
   const type = useWatch({ control, name: 'appointment_type' })
   const date = useWatch({ control, name: 'appointment_date' })
-  const existing = mode.kind === 'create' ? null : mode.appointment
+  // النسخة التي فُتح عليها النموذج: تحديث القائمة في الخلفية لا يغيّرها، فلا يُرسل التعديل ببصمة لم يرها المستخدم
+  const [opened, setOpened] = useState<Appointment | null>(() => (mode.kind === 'create' ? null : mode.appointment))
+  // المحاولة الجارية: نتيجة محاولة تُركت أو استُبدلت لا تُطبَّق
+  const attemptRef = useRef<BookingAttempt | null>(null)
 
   // نوع الزيارة للمتابعة فقط: يُمسح عند تغيير النوع، فلا تُرسل قيمة مخفية
   useEffect(() => {
     if (type !== 'follow_up' && getValues('visit_type') !== '') setValue('visit_type', '', { shouldDirty: true })
   }, [type, getValues, setValue])
 
-  const dirty = formState.isDirty || status.kind === 'uncertain'
+  const dirty = formState.isDirty || status.kind === 'uncertain' || status.kind === 'conflict'
   useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange])
 
   const mutation = useMutation({
     retry: false,
-    mutationFn: (values: AppointmentFormValues) => {
-      const body = toBody(values)
-      if (existing) return updateAppointment(existing.id, body)
-      if (!values.patient) throw new Error('patient required')
-      return createAppointment(values.patient.id, body)
-    },
+    mutationFn: async (submission: Submission): Promise<Created<Appointment>> =>
+      submission.kind === 'create'
+        ? createAppointment(submission.attempt)
+        : { record: await updateAppointment(submission.id, submission.body, submission.revision), replayed: false },
   })
 
   function finish(saved: Appointment, message: string) {
@@ -127,70 +148,180 @@ export function AppointmentForm({ mode, lockPatient = false, onSaved, onCancel, 
     onSaved(saved)
   }
 
-  /** حجز لم يتأكد: يُبحث عنه على الخادم قبل السماح بأي إعادة، فلا يتكرر */
-  async function verify(values: AppointmentFormValues) {
-    if (!values.patient) return
-    setStatus({ kind: 'uncertain', checking: true, failed: false })
+  function showServerErrors(fieldErrors: Record<string, string[]>) {
+    const general: string[] = []
+    for (const [key, messages] of Object.entries(fieldErrors)) {
+      const path = SERVER_FIELDS[key]
+      const message = localizeServerMessage(messages[0] ?? '', key, fieldLabel(key))
+      if (path && (mode.kind !== 'reschedule' || path === 'appointment_date' || path === 'appointment_time')) setError(path, { type: 'server', message })
+      else general.push(message)
+    }
+    focusFirstInvalid(formRef.current)
+    return general
+  }
+
+  /** الحجز: المحاولة الأولى أو إعادتها كما هي. لا تُقرأ قيم النموذج عند الإعادة */
+  function book(attempt: BookingAttempt, retrying: boolean) {
+    attemptRef.current = attempt
+    setStatus(retrying ? { kind: 'uncertain', attempt, checking: true, failed: false } : { kind: 'idle' })
+    mutation.mutate(
+      { kind: 'create', attempt },
+      {
+        onSettled: () => {
+          sending.current = false
+        },
+        onSuccess: ({ record, replayed }) => {
+          if (attemptRef.current !== attempt) return
+          attemptRef.current = null
+          setStatus({ kind: 'idle' })
+          finish(record, !retrying ? 'حُجز الموعد.' : replayed ? 'تبيّن أن الموعد حُفظ قبل انقطاع الاتصال، ولم يُكرَّر.' : 'لم يكن الحجز قد وصل إلى الخادم، وحُجز الآن مرة واحدة.')
+        },
+        onError: (error) => {
+          if (attemptRef.current !== attempt) return
+          const apiError = toApiError(error)
+          if (apiError.kind === 'unauthenticated') return
+          if (isUncertain(apiError)) {
+            setStatus({ kind: 'uncertain', attempt, checking: false, failed: retrying })
+            return
+          }
+          attemptRef.current = null
+          if (apiError.kind === 'validation') {
+            const general = showServerErrors(apiError.fieldErrors)
+            // بعد محاولة غير مؤكدة: المكرر ليس هذا الحجز (لو كان، لأعاده الخادم بمفتاحه). يُعرض للمراجعة، ولا يُنسب إليها
+            if (retrying && 'appointment_date' in apiError.fieldErrors) {
+              setStatus({ kind: 'taken', key: attempt.key, rows: [] })
+              void activeOn(attempt.patientId, attempt.body.appointment_type, attempt.body.appointment_date)
+                .then((rows) => setStatus((current) => (current.kind === 'taken' && current.key === attempt.key ? { ...current, rows } : current)))
+                .catch(() => undefined)
+              return
+            }
+            setStatus(general.length > 0 ? { kind: 'error', message: general.join(' ') } : { kind: 'idle' })
+            return
+          }
+          setStatus({ kind: 'error', message: `${appointmentError(apiError)} قيمك باقية في النموذج.` })
+        },
+      },
+    )
+  }
+
+  /** آخر نسخة بعد رفض الكتابة على نسخة قديمة */
+  async function loadLatest(appointment: Appointment) {
+    setStatus({ kind: 'conflict', latest: null, loading: true })
     try {
-      const saved = await findSaved(values.patient.id, values.appointment_type, values.appointment_date)
-      if (saved) {
-        setStatus({ kind: 'idle' })
-        finish(saved, 'تبيّن أن الموعد حُفظ قبل انقطاع الاتصال.')
+      const latest = await fetchLatest(appointment)
+      if (!latest) {
+        setStatus({ kind: 'locked', message: 'لم يعد هذا الموعد أو مريضه موجوداً. عُرضت آخر البيانات.' })
+      } else if (latest.visit_id || latest.infusion_id) {
+        setOpened(latest)
+        setStatus({ kind: 'locked', message: 'سُجّلت زيارة أو تسريبة لهذا الموعد، فلم يعد قابلاً للتغيير. عُرضت آخر حالة له.' })
       } else {
-        setStatus({ kind: 'error', message: 'تحققنا من الخادم: الموعد لم يُحفظ. قيمك باقية، ويمكنك الحفظ مجدداً.' })
+        setStatus({ kind: 'conflict', latest, loading: false })
       }
     } catch {
-      setStatus({ kind: 'uncertain', checking: false, failed: true })
+      setStatus({ kind: 'conflict', latest: null, loading: false })
+    } finally {
+      void refreshAfterChange(queryClient, appointment.patient.id)
     }
   }
 
-  function send(values: AppointmentFormValues) {
-    if (sending.current || status.kind === 'locked' || status.kind === 'uncertain') return
-    sending.current = true
+  function update(current: Appointment, values: AppointmentFormValues) {
     setStatus({ kind: 'idle' })
-    mutation.mutate(values, {
-      onSettled: () => {
-        sending.current = false
-      },
-      onSuccess: (saved) => {
-        const moved = existing && existing.appointment_date !== saved.appointment_date
-        finish(saved, existing ? (moved ? `نُقل الموعد إلى ${formatDay(saved.appointment_date)}.` : 'حُفظ تعديل الموعد.') : 'حُجز الموعد.')
-      },
-      onError: (error) => {
-        const apiError = toApiError(error)
-        if (apiError.kind === 'unauthenticated') return
-        if (!existing && isUncertain(apiError)) {
-          void verify(values)
-          return
-        }
-        if (apiError.kind === 'validation') {
-          const general: string[] = []
-          for (const [key, messages] of Object.entries(apiError.fieldErrors)) {
-            const path = SERVER_FIELDS[key]
-            const message = localizeServerMessage(messages[0] ?? '', key, fieldLabel(key))
-            if (path && (mode.kind !== 'reschedule' || path === 'appointment_date' || path === 'appointment_time')) setError(path, { type: 'server', message })
-            else general.push(message)
+    mutation.mutate(
+      { kind: 'update', id: current.id, body: toBody(values), revision: current.revision },
+      {
+        onSettled: () => {
+          sending.current = false
+        },
+        onSuccess: ({ record }) => {
+          const moved = current.appointment_date !== record.appointment_date
+          finish(record, moved ? `نُقل الموعد إلى ${formatDay(record.appointment_date)}.` : 'حُفظ تعديل الموعد.')
+        },
+        onError: (error) => {
+          const apiError = toApiError(error)
+          if (apiError.kind === 'unauthenticated') return
+          if (apiError.kind === 'validation') {
+            const general = showServerErrors(apiError.fieldErrors)
+            setStatus(general.length > 0 ? { kind: 'error', message: general.join(' ') } : { kind: 'idle' })
+            return
           }
-          setStatus(general.length > 0 ? { kind: 'error', message: general.join(' ') } : { kind: 'idle' })
-          focusFirstInvalid(formRef.current)
-          return
-        }
-        if (existing && (apiError.kind === 'conflict' || apiError.status === 404)) {
-          // أكملته زيارة أو تسريبة (أو حُذف مريضه) والنموذج مفتوح: لا يُعاد الإرسال، وتُعرض آخر بيانات
-          setStatus({ kind: 'locked', message: appointmentError(apiError) })
-          void refreshAfterChange(queryClient, existing.patient.id)
-          return
-        }
-        setStatus({ kind: 'error', message: `${appointmentError(apiError)} قيمك باقية في النموذج.` })
+          if (isStale(apiError)) {
+            void loadLatest(current)
+            return
+          }
+          if (apiError.kind === 'conflict' || apiError.status === 404) {
+            // أكملته زيارة أو تسريبة (أو حُذف مريضه) والنموذج مفتوح: لا يُعاد الإرسال، وتُعرض آخر بيانات
+            setStatus({ kind: 'locked', message: appointmentError(apiError) })
+            void refreshAfterChange(queryClient, current.patient.id)
+            return
+          }
+          setStatus({ kind: 'error', message: `${appointmentError(apiError)} قيمك باقية في النموذج.` })
+        },
       },
-    })
+    )
   }
 
-  const pending = mutation.isPending || (status.kind === 'uncertain' && status.checking)
+  function send(values: AppointmentFormValues) {
+    if (sending.current || status.kind === 'locked' || status.kind === 'uncertain' || status.kind === 'conflict') return
+    sending.current = true
+    if (opened) {
+      update(opened, values)
+      return
+    }
+    if (!values.patient) {
+      sending.current = false
+      return
+    }
+    // محاولة جديدة بمفتاح جديد: قيم النموذج تُجمَّد لحظة الإرسال
+    book(newBookingAttempt(values.patient.id, toBody(values)), false)
+  }
+
+  function verify(attempt: BookingAttempt) {
+    if (sending.current) return
+    sending.current = true
+    book(attempt, true)
+  }
+
+  /** التخلي عن محاولة غير مؤكدة: النموذج يعود قابلاً للتعديل، والحجز التالي محاولة جديدة بمفتاح جديد */
+  function abandon() {
+    attemptRef.current = null
+    setStatus({ kind: 'error', message: 'تُركت المحاولة السابقة دون تأكيد. إن كانت قد حُفظت فسيرفض الخادم حجزاً مكرراً من النوع نفسه في اليوم نفسه.' })
+  }
+
+  /** قيم تخص المريض المختار: تُمسح عند تغييره (التاريخ ونوع الموعد يبقيان: يخصّان اليوم المختار لا المريض) */
+  const patientDetails = () => {
+    const values = getValues()
+    return values.notes.trim() !== '' || values.appointment_time !== '' || values.visit_type !== ''
+  }
+
+  function clearPatientDetails() {
+    setValue('notes', '', { shouldDirty: true })
+    setValue('appointment_time', '', { shouldDirty: true })
+    setValue('visit_type', '', { shouldDirty: true })
+    clearErrors()
+    attemptRef.current = null
+    setStatus({ kind: 'idle' })
+  }
+
+  function choosePatient(next: PickedPatient | null, apply: (value: PickedPatient | null) => void) {
+    const current = getValues('patient')
+    if (current && next?.id !== current.id) {
+      if (patientDetails()) {
+        setAskSwitch(true)
+        return
+      }
+      clearPatientDetails()
+    }
+    apply(next)
+  }
+
+  const uncertain = status.kind === 'uncertain'
+  const pending = mutation.isPending || (status.kind === 'conflict' && status.loading)
+  const frozen = pending || uncertain || status.kind === 'locked'
   const types = lookupOptions(lookups.data, 'appointment_type').map((option) => ({ value: option.code, label: option.label_ar }))
   const visitTypes = lookupOptions(lookups.data, 'visit_type').map((option) => ({ value: option.code, label: option.label_ar }))
-  const moving = existing !== null && isIsoDate(date) && date !== existing.appointment_date
+  const moving = opened !== null && isIsoDate(date) && date !== opened.appointment_date
   const submitLabel = mode.kind === 'create' ? 'حجز الموعد' : mode.kind === 'reschedule' ? 'نقل الموعد' : 'حفظ التعديل'
+  const picked = form.getValues('patient')
 
   return (
     <FormProvider {...form}>
@@ -201,25 +332,42 @@ export function AppointmentForm({ mode, lockPatient = false, onSaved, onCancel, 
         onSubmit={(event) => void handleSubmit(send, () => focusFirstInvalid(formRef.current))(event)}
         className="space-y-5"
       >
-        <fieldset disabled={pending || status.kind === 'locked'} className="min-w-0 space-y-5">
+        <fieldset disabled={frozen} className="min-w-0 space-y-5">
           <Controller
             control={control}
             name="patient"
             render={({ field, fieldState }) => (
-              <PatientPicker value={field.value} onChange={field.onChange} locked={lockPatient || existing !== null} error={fieldState.error?.message} />
+              <PatientPicker
+                value={field.value}
+                onChange={(next) => choosePatient(next, field.onChange)}
+                locked={lockPatient || opened !== null || askSwitch}
+                error={fieldState.error?.message}
+              />
             )}
           />
+          {askSwitch && picked && (
+            <SwitchPatientPrompt
+              name={picked.full_name}
+              cleared="الوقت ونوع الزيارة والملاحظات"
+              onCancel={() => setAskSwitch(false)}
+              onConfirm={() => {
+                setAskSwitch(false)
+                clearPatientDetails()
+                setValue('patient', null, { shouldDirty: true })
+              }}
+            />
+          )}
 
-          {mode.kind === 'reschedule' && existing && (
+          {mode.kind === 'reschedule' && opened && (
             <div className="rounded-xl bg-white p-3 text-sm ring-1 ring-navy-800/[0.06]">
               <p className="text-navy-800/65">الموعد الحالي</p>
               <p className="mt-0.5 font-semibold">
-                {formatDay(existing.appointment_date)}
-                {existing.appointment_time && (
+                {formatDay(opened.appointment_date)}
+                {opened.appointment_time && (
                   <>
                     {' · '}
                     <bdi dir="ltr" className="tabular-nums">
-                      {formatTime(existing.appointment_time)}
+                      {formatTime(opened.appointment_time)}
                     </bdi>
                   </>
                 )}
@@ -239,11 +387,11 @@ export function AppointmentForm({ mode, lockPatient = false, onSaved, onCancel, 
             <TimeField />
           </div>
 
-          {moving && existing && (
+          {moving && opened && (
             <p className="flex items-start gap-2 rounded-xl bg-gold-400/15 p-3 text-sm leading-relaxed text-[#6b480c] ring-1 ring-gold-500/30">
               <CalendarClock className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <span>
-                من {formatDay(existing.appointment_date)} إلى {formatDay(date)}. نقل الموعد إلى يوم آخر يعيد حالته إلى «مجدول».
+                من {formatDay(opened.appointment_date)} إلى {formatDay(date)}. نقل الموعد إلى يوم آخر يعيد حالته إلى «مجدول».
               </span>
             </p>
           )}
@@ -267,13 +415,72 @@ export function AppointmentForm({ mode, lockPatient = false, onSaved, onCancel, 
           <div role="alert" className="space-y-2 rounded-xl bg-gold-400/15 p-3 text-sm text-[#6b480c] ring-1 ring-gold-500/30">
             <p>
               {status.checking
-                ? 'انقطع الاتصال قبل تأكيد الحجز. جارٍ التحقق من الخادم هل حُفظ الموعد…'
-                : 'لم يتأكد الحجز، وتعذّر التحقق منه الآن. لا تُعِد الحجز قبل التحقق، حتى لا يتكرر.'}
+                ? 'جارٍ التحقق: تُرسل المحاولة نفسها بمفتاحها، فإن كانت قد حُفظت يعيدها الخادم ولا يكرّرها…'
+                : status.failed
+                  ? 'تعذّر التحقق من الحجز الآن. القيم مجمّدة كما أُرسلت. أعد التحقق، أو تخلَّ عن المحاولة لتعديل النموذج.'
+                  : 'لم يتأكد الحجز: انقطع الاتصال قبل وصول الجواب. القيم مجمّدة كما أُرسلت حتى يُتحقق منها.'}
             </p>
-            {status.failed && (
-              <button type="button" className={secondaryButton} onClick={() => void verify(getValues())}>
-                التحقق مجدداً
+            <p className="text-xs">التحقق يرسل المحاولة نفسها بمفتاحها: إن كانت قد حُفظت تُعرض كما هي، وإلا تُحفظ الآن مرة واحدة.</p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={secondaryButton} disabled={status.checking} onClick={() => verify(status.attempt)}>
+                {status.checking && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
+                التحقق من الحجز
               </button>
+              <button type="button" className={secondaryButton} disabled={status.checking} onClick={abandon}>
+                التخلي عن هذه المحاولة
+              </button>
+            </div>
+          </div>
+        )}
+        {status.kind === 'taken' && (
+          <div role="alert" className="space-y-2 rounded-xl bg-crimson-500/[0.07] p-3 text-sm text-crimson-600 ring-1 ring-crimson-500/25">
+            <p>لم يُحفظ حجزك: للمريض موعد نشط آخر من النوع نفسه في هذا اليوم، حُجز بغير هذه المحاولة (من محطة أخرى أو قبلها). راجعه قبل أي حجز.</p>
+            {status.rows.length > 0 && <OtherBookings rows={status.rows} />}
+          </div>
+        )}
+        {status.kind === 'conflict' && (
+          <div role="alert" className="space-y-3 rounded-xl bg-gold-400/15 p-3 text-sm text-[#6b480c] ring-1 ring-gold-500/30">
+            <p>تغيّر هذا الموعد من محطة أخرى بعد أن فتحت النموذج، فلم يُحفظ ما أرسلته ولم يُكتب فوق التغيير. قيمك باقية في النموذج.</p>
+            {status.loading ? (
+              <p role="status">جارٍ جلب آخر نسخة محفوظة…</p>
+            ) : status.latest ? (
+              <LatestVersion appointment={status.latest}>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    className={secondaryButton}
+                    onClick={() => {
+                      const latest = status.latest
+                      if (!latest) return
+                      setOpened(latest)
+                      reset(valuesOf(latest))
+                      setStatus({ kind: 'idle' })
+                    }}
+                  >
+                    اعتماد آخر نسخة
+                  </button>
+                  <button
+                    type="button"
+                    className={secondaryButton}
+                    onClick={() => {
+                      // قيم المستخدم تبقى، وتُحفظ فوق آخر نسخة فقط حين يضغط الحفظ مجدداً
+                      setOpened(status.latest)
+                      setStatus({ kind: 'idle' })
+                    }}
+                  >
+                    إبقاء قيمي على آخر نسخة
+                  </button>
+                </div>
+              </LatestVersion>
+            ) : (
+              <div className="space-y-2">
+                <p>تعذّر جلب آخر نسخة. لا يُحفظ شيء قبل مراجعتها.</p>
+                {opened && (
+                  <button type="button" className={secondaryButton} onClick={() => void loadLatest(opened)}>
+                    إعادة المحاولة
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -283,9 +490,9 @@ export function AppointmentForm({ mode, lockPatient = false, onSaved, onCancel, 
             {status.kind === 'locked' ? 'إغلاق' : 'إلغاء'}
           </button>
           {status.kind !== 'locked' && (
-            <button type="submit" className={primaryButton} disabled={pending || status.kind === 'uncertain'} aria-disabled={pending}>
-              {pending && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
-              {mutation.isPending ? 'جارٍ الحفظ…' : submitLabel}
+            <button type="submit" className={primaryButton} disabled={pending || uncertain || status.kind === 'conflict'} aria-disabled={pending}>
+              {mutation.isPending && !uncertain && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
+              {mutation.isPending && !uncertain ? 'جارٍ الحفظ…' : submitLabel}
             </button>
           )}
         </div>

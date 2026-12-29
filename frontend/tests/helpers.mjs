@@ -147,6 +147,7 @@ function appointment(id, time, type, visitType, status, code, name, diagnosis, e
     status,
     visit_id: status === 'completed' ? 100 + id : null,
     notes: null,
+    revision: `fixture-revision-${id}`,
     patient: { id, code, full_name: name, sex: 'female', birth_year: 1990, phone: null, diagnosis, edss, edss_change: change, treatment },
   }
 }

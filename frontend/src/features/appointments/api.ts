@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { api } from '../../lib/api'
 import { ApiError, toApiError } from '../../lib/apiError'
 import { getParsed } from '../../lib/request'
-import { patientKeys } from '../patients/api'
+import { newAttemptKey, patientKeys, type Created } from '../patients/api'
 
 /*
  * المواعيد كما في AppointmentResource (docs/api/visits.md). كل ما يُعرض يُتحقق منه.
@@ -23,6 +23,8 @@ const appointmentSchema = z.object({
   visit_id: number,
   infusion_id: number,
   notes: text,
+  // بصمة النسخة المحفوظة (Appointment::revision): تُرسل مع كل تعديل أو تغيير حالة
+  revision: z.string().min(1),
   // لمواعيد التسريب فقط: آخر تسريبة مسجّلة (تاريخ ودورة وجرعة) وتنبيهات الخادم المفتوحة لهذا الموعد
   infusion: z
     .object({ last_date: text, last_cycle: number, last_dose_mg: number, alerts: z.array(z.string()).default([]) })
@@ -102,17 +104,48 @@ async function send(method: 'post' | 'put', url: string, body: object): Promise<
   }
 }
 
-export const createAppointment = (patientId: number, body: AppointmentBody) => send('post', '/appointments', { patient_id: patientId, ...body })
-export const updateAppointment = (id: number, body: AppointmentBody) => send('put', `/appointments/${id}`, body)
-export const changeStatus = (id: number, status: string) => send('put', `/appointments/${id}/status`, { status })
-
 /**
- * لا يوجد Idempotency-Key للمواعيد. بعد نتيجة غير مؤكدة (انقطاع، 5xx، جواب غير مفهوم) يُبحث عن الموعد
- * بطلب جديد قبل أي إعادة: موعد نشط للمريض من النوع نفسه في اليوم نفسه هو ما حُفظ.
+ * محاولة حجز: المفتاح والمريض والجسم كما أُرسلت أول مرة، مجمّدة. إعادتها بعد نتيجة غير مؤكدة ترسلها كما هي
+ * (لا قيم النموذج الحالية)، فيعيد الخادم الموعد الذي حفظته إن كانت قد وصلت (Idempotent-Replayed)، أو يحفظها الآن مرة واحدة.
  */
-export async function findSaved(patientId: number, type: string, date: string): Promise<Appointment | null> {
+export type BookingAttempt = Readonly<{ key: string; patientId: number; body: Readonly<AppointmentBody> }>
+
+export function newBookingAttempt(patientId: number, body: AppointmentBody): BookingAttempt {
+  return Object.freeze({ key: newAttemptKey(), patientId, body: Object.freeze({ ...body }) })
+}
+
+export async function createAppointment(attempt: BookingAttempt): Promise<Created<Appointment>> {
+  try {
+    const response = await api.post<unknown>('/appointments', { patient_id: attempt.patientId, ...attempt.body }, { headers: { 'Idempotency-Key': attempt.key } })
+    const parsed = oneSchema.safeParse(response.data)
+    // 201 بجواب غير مفهوم: ربما حُفظ، فيُعامل كنتيجة غير مؤكدة
+    if (response.status !== 201 || !parsed.success) throw new ApiError('invalid-response', response.status)
+    return { record: parsed.data.data, replayed: response.headers['idempotent-replayed'] === 'true' }
+  } catch (error) {
+    throw toApiError(error)
+  }
+}
+
+/** التعديل وتغيير الحالة يحملان بصمة النسخة التي رآها المستخدم: نسخة تغيّرت بعدها تُرفض (409 appointment_changed) */
+export const updateAppointment = (id: number, body: AppointmentBody, revision: string) => send('put', `/appointments/${id}`, { ...body, revision })
+export const changeStatus = (id: number, status: string, revision: string) => send('put', `/appointments/${id}/status`, { status, revision })
+
+/** تغيّر الموعد من محطة أخرى منذ أن عُرض (لا: أكملته زيارة، فذلك appointment_done) */
+export const isStale = (error: unknown) => {
+  const apiError = toApiError(error)
+  return apiError.kind === 'conflict' && apiError.reason === 'appointment_changed'
+}
+
+/** آخر نسخة محفوظة من موعد، بطلب جديد. null: لم يعد موجوداً (حُذف مريضه) */
+export async function fetchLatest(appointment: Pick<Appointment, 'id' | 'patient'>): Promise<Appointment | null> {
+  const rows = await fetchAppointments({ patient_id: appointment.patient.id })
+  return rows.find((row) => row.id === appointment.id) ?? null
+}
+
+/** مواعيد نشطة للمريض من النوع نفسه في اليوم نفسه: ما يمنع حجزاً رُفض كمكرر */
+export async function activeOn(patientId: number, type: string, date: string): Promise<Appointment[]> {
   const rows = await fetchAppointments({ patient_id: patientId, from: date, to: date, type })
-  return rows.find((row) => isActive(row.status)) ?? null
+  return rows.filter((row) => isActive(row.status))
 }
 
 /** بعد أي حجز أو تغيير: كل جداول المواعيد، وملخص المريض (الموعد القادم في الرأس)، والتنبيهات */

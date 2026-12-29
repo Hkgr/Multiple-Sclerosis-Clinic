@@ -6,20 +6,35 @@ import { clinicToday } from '../../../lib/format'
 import { isUncertain } from '../../patients/api'
 import { lookupOptions, useLookupLabel, useLookups } from '../../lookups/hooks'
 import { appointmentError } from '../actions'
-import { appointmentKeys, changeStatus, createAppointment, fetchAppointments, findSaved, isActive, refreshAfterChange, type Appointment } from '../api'
+import {
+  appointmentKeys,
+  changeStatus,
+  createAppointment,
+  fetchAppointments,
+  fetchLatest,
+  isActive,
+  isStale,
+  newBookingAttempt,
+  refreshAfterChange,
+  type Appointment,
+  type BookingAttempt,
+} from '../api'
 import { field, primaryButton, secondaryButton } from '../ui'
 import { AppointmentStatusBadge, TimeText, TypeTag } from './bits'
+import { SwitchPatientPrompt } from './integrity'
 import { PatientPicker, type PickedPatient } from './PatientPicker'
 
 /**
- * - created: موعد اليوم موجود (أُنشئ الآن، أو تبيّن أنه حُفظ)، وتسجيل الحضور لم يتم: الإعادة تسجّل الحضور فقط.
- * - uncertain: الحجز لم يتأكد وتعذّر التحقق: لا إنشاء قبل التحقق، فلا يتكرر الموعد.
+ * - created: موعد اليوم محفوظ (أُنشئ الآن، أو تأكد أنه هذه المحاولة)، وتسجيل الحضور لم يتم: الإعادة تسجّل الحضور فقط، بمعرّفه.
+ * - uncertain: الحجز لم يتأكد. المحاولة مجمّدة، ولا حجز آخر ولا تغيير للمريض حتى يُتحقق منها أو يُتخلى عنها.
+ * - taken: للمريض موعد اليوم من النوع نفسه لم تحفظه هذه المحاولة: يُعرض في مواعيد اليوم، ولا يُسجَّل الحضور عليه إلا بطلب صريح.
  */
 type Step =
   | { kind: 'idle' }
   | { kind: 'error'; message: string }
   | { kind: 'created'; appointment: Appointment; message: string | null }
-  | { kind: 'uncertain'; type: string }
+  | { kind: 'uncertain'; attempt: BookingAttempt; checking: boolean; failed: boolean }
+  | { kind: 'taken' }
   | { kind: 'done'; appointment: Appointment }
 
 /**
@@ -37,7 +52,15 @@ export function WalkInForm({ onDone, onBusyChange }: { onDone: () => void; onBus
   const [time, setTime] = useState('')
   const [notes, setNotes] = useState('')
   const [step, setStep] = useState<Step>({ kind: 'idle' })
+  const [askSwitch, setAskSwitch] = useState(false)
   const sending = useRef(false)
+  const arriving = useRef(false)
+  // المريض المعروض الآن: جواب يصل بعد تغييره لا يُطبَّق
+  const patientRef = useRef<number | null>(null)
+  const pick = (next: PickedPatient | null) => {
+    patientRef.current = next?.id ?? null
+    setPatient(next)
+  }
 
   const existing = useQuery({
     queryKey: appointmentKeys.query({ patient_id: patient?.id, from: today, to: today }),
@@ -48,73 +71,106 @@ export function WalkInForm({ onDone, onBusyChange }: { onDone: () => void; onBus
   const takenTypes = new Set(todays.filter((row) => isActive(row.status)).map((row) => row.appointment_type))
   const types = lookupOptions(lookups.data, 'appointment_type').filter((option) => !takenTypes.has(option.code))
 
-  const create = useMutation({ retry: false, mutationFn: (body: Parameters<typeof createAppointment>[1]) => createAppointment(patient?.id ?? 0, body) })
-  const arrive = useMutation({ retry: false, mutationFn: (id: number) => changeStatus(id, 'waiting') })
+  const create = useMutation({ retry: false, mutationFn: createAppointment })
+  const arrive = useMutation({ retry: false, mutationFn: (appointment: Appointment) => changeStatus(appointment.id, 'waiting', appointment.revision) })
   const busy = create.isPending || arrive.isPending
-  const unfinished = busy || step.kind === 'created' || step.kind === 'uncertain'
+  const unfinished = busy || step.kind === 'created' || step.kind === 'uncertain' || step.kind === 'taken'
   useEffect(() => onBusyChange(unfinished || (patient !== null && step.kind !== 'done')), [unfinished, patient, step.kind, onBusyChange])
 
+  const current = (patientId: number) => patientRef.current === patientId
+
   async function markArrived(appointment: Appointment) {
+    if (arriving.current) return
+    arriving.current = true
+    const patientId = appointment.patient.id
     try {
-      const saved = await arrive.mutateAsync(appointment.id)
-      setStep({ kind: 'done', appointment: saved })
+      const saved = await arrive.mutateAsync(appointment)
+      if (current(patientId)) setStep({ kind: 'done', appointment: saved })
     } catch (error) {
-      if (toApiError(error).kind === 'unauthenticated') return
-      setStep({ kind: 'created', appointment, message: `${appointmentError(error)} الموعد محجوز لليوم، وأعد تسجيل الحضور فقط.` })
+      const apiError = toApiError(error)
+      if (apiError.kind === 'unauthenticated' || !current(patientId)) return
+      if (isStale(apiError)) await afterStale(appointment)
+      else setStep({ kind: 'created', appointment, message: `${appointmentError(apiError)} الموعد محجوز لليوم، وأعد تسجيل الحضور فقط.` })
     } finally {
-      void refreshAfterChange(queryClient, appointment.patient.id)
+      arriving.current = false
+      void refreshAfterChange(queryClient, patientId)
     }
   }
 
-  /** الموعد الذي حُفظ رغم الرفض أو الانقطاع: إن وُجد يُكمل عليه، فلا يُحجز ثانية */
-  async function adopt(appointmentType: string): Promise<boolean> {
-    if (!patient) return false
-    const saved = await findSaved(patient.id, appointmentType, today)
-    if (!saved) return false
-    if (saved.status === 'scheduled' || saved.status === 'missed') await markArrived(saved)
-    else setStep({ kind: 'done', appointment: saved })
-    return true
-  }
-
-  async function verify(appointmentType: string) {
+  /** تغيّر الموعد قبل تسجيل الحضور (أو سُجّل حضوره بطلب لم يصل جوابه): آخر نسخة تقرر، ولا إعادة تلقائية */
+  async function afterStale(appointment: Appointment) {
     try {
-      if (!(await adopt(appointmentType))) setStep({ kind: 'error', message: 'تحققنا من الخادم: لم يُحجز الموعد. يمكنك المحاولة مجدداً.' })
+      const latest = await fetchLatest(appointment)
+      if (!current(appointment.patient.id)) return
+      if (latest && (latest.status === 'waiting' || latest.status === 'with_doctor')) setStep({ kind: 'done', appointment: latest })
+      else if (latest && (latest.status === 'scheduled' || latest.status === 'missed') && !latest.visit_id && !latest.infusion_id)
+        setStep({ kind: 'created', appointment: latest, message: `تغيّر هذا الموعد من محطة أخرى (${label('appointment_status', latest.status)}). راجعه، ثم أعد تسجيل الحضور إن كان المريض حاضراً.` })
+      else setStep({ kind: 'error', message: 'تغيّر هذا الموعد من محطة أخرى فلم يُسجَّل الحضور. راجع مواعيد اليوم أدناه.' })
     } catch {
-      setStep({ kind: 'uncertain', type: appointmentType })
+      if (current(appointment.patient.id)) setStep({ kind: 'created', appointment, message: 'تغيّر هذا الموعد من محطة أخرى، وتعذّر جلب آخر حالة له. أعد المحاولة بعد مراجعته.' })
     }
   }
 
-  async function registerNew() {
+  /** الحجز: المحاولة الأولى أو إعادتها كما هي (المفتاح نفسه)، فلا يتكرر الموعد */
+  async function book(attempt: BookingAttempt, retrying: boolean) {
+    if (sending.current) return
+    sending.current = true
+    setStep(retrying ? { kind: 'uncertain', attempt, checking: true, failed: false } : { kind: 'idle' })
+    try {
+      const { record } = await create.mutateAsync(attempt)
+      if (!current(attempt.patientId)) return
+      // الموعد محفوظ من هذه اللحظة وهو هذه المحاولة: أي فشل بعدها يعيد تسجيل الحضور فقط
+      setStep({ kind: 'created', appointment: record, message: null })
+      sending.current = false
+      await markArrived(record)
+    } catch (error) {
+      const apiError = toApiError(error)
+      if (apiError.kind === 'unauthenticated' || !current(attempt.patientId)) return
+      if (isUncertain(apiError)) setStep({ kind: 'uncertain', attempt, checking: false, failed: retrying })
+      else if (apiError.kind === 'validation' && 'appointment_date' in apiError.fieldErrors) {
+        // موعد آخر للمريض من النوع نفسه اليوم، لم تحفظه هذه المحاولة (لو حفظته لأعاده الخادم بمفتاحها)
+        setStep({ kind: 'taken' })
+        void existing.refetch()
+      } else setStep({ kind: 'error', message: appointmentError(apiError) })
+    } finally {
+      sending.current = false
+      void refreshAfterChange(queryClient, attempt.patientId)
+    }
+  }
+
+  function registerNew() {
     if (!patient || sending.current) return
     if (!type) {
       setStep({ kind: 'error', message: 'اختر نوع الموعد.' })
       return
     }
-    sending.current = true
-    setStep({ kind: 'idle' })
-    try {
-      const saved = await create.mutateAsync({
+    void book(
+      newBookingAttempt(patient.id, {
         appointment_type: type,
         appointment_date: today,
         appointment_time: time || null,
         visit_type: type === 'follow_up' && visitType ? visitType : null,
         notes: notes.trim() || null,
-      })
-      // الموعد محفوظ من هذه اللحظة: أي فشل بعدها يعيد تسجيل الحضور فقط
-      setStep({ kind: 'created', appointment: saved, message: null })
-      await markArrived(saved)
-    } catch (error) {
-      const apiError = toApiError(error)
-      if (apiError.kind === 'unauthenticated') return
-      if (isUncertain(apiError) || (apiError.kind === 'validation' && 'appointment_date' in apiError.fieldErrors)) {
-        await verify(type)
-      } else {
-        setStep({ kind: 'error', message: appointmentError(apiError) })
-      }
-    } finally {
-      sending.current = false
-      if (patient) void refreshAfterChange(queryClient, patient.id)
+      }),
+      false,
+    )
+  }
+
+  function clearDetails() {
+    setType('')
+    setVisitType('')
+    setTime('')
+    setNotes('')
+    setStep({ kind: 'idle' })
+  }
+
+  function choosePatient(next: PickedPatient | null) {
+    if (patient && next?.id !== patient.id && (notes.trim() !== '' || time !== '' || visitType !== '' || type !== '')) {
+      setAskSwitch(true)
+      return
     }
+    clearDetails()
+    pick(next)
   }
 
   if (step.kind === 'done') {
@@ -139,15 +195,19 @@ export function WalkInForm({ onDone, onBusyChange }: { onDone: () => void; onBus
   const locked = step.kind === 'created' || step.kind === 'uncertain'
   return (
     <div className="space-y-5">
-      <PatientPicker
-        value={patient}
-        locked={locked || busy}
-        onChange={(next) => {
-          setPatient(next)
-          setType('')
-          setStep({ kind: 'idle' })
-        }}
-      />
+      <PatientPicker value={patient} locked={locked || busy || askSwitch} onChange={choosePatient} />
+      {askSwitch && patient && (
+        <SwitchPatientPrompt
+          name={patient.full_name}
+          cleared="نوع الموعد والوقت والملاحظات"
+          onCancel={() => setAskSwitch(false)}
+          onConfirm={() => {
+            setAskSwitch(false)
+            clearDetails()
+            pick(null)
+          }}
+        />
+      )}
 
       {patient && (
         <section aria-labelledby="walk-in-today" className="space-y-2">
@@ -177,7 +237,7 @@ export function WalkInForm({ onDone, onBusyChange }: { onDone: () => void; onBus
                     <AppointmentStatusBadge status={row.status} />
                   </span>
                   {(row.status === 'scheduled' || row.status === 'missed') && !locked && (
-                    <button type="button" className={primaryButton} disabled={busy} onClick={() => void markArrived(row)}>
+                    <button type="button" className={primaryButton} disabled={busy} onClick={() => { setStep({ kind: 'idle' }); void markArrived(row) }}>
                       {arrive.isPending && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
                       تسجيل الحضور على هذا الموعد
                     </button>
@@ -203,11 +263,34 @@ export function WalkInForm({ onDone, onBusyChange }: { onDone: () => void; onBus
       )}
       {step.kind === 'uncertain' && (
         <div role="alert" className="space-y-2 rounded-xl bg-gold-400/15 p-3 text-sm text-[#6b480c] ring-1 ring-gold-500/30">
-          <p>لم يتأكد الحجز، وتعذّر التحقق منه الآن. لا تُعِد الحجز قبل التحقق، حتى لا يتكرر الموعد.</p>
-          <button type="button" className={secondaryButton} onClick={() => void verify(step.type)}>
-            التحقق مجدداً
-          </button>
+          <p>
+            {step.checking
+              ? 'جارٍ التحقق: تُرسل المحاولة نفسها بمفتاحها، فإن كانت قد حُفظت يعيدها الخادم ولا يكرّرها…'
+              : step.failed
+                ? 'تعذّر التحقق من الحجز الآن. لا يُحجز موعد آخر قبل التحقق، حتى لا يتكرر.'
+                : 'لم يتأكد الحجز: انقطع الاتصال قبل وصول الجواب. لا يُحجز موعد آخر قبل التحقق، حتى لا يتكرر.'}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={secondaryButton} disabled={busy} onClick={() => void book(step.attempt, true)}>
+              {step.checking && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
+              التحقق من الحجز
+            </button>
+            <button
+              type="button"
+              className={secondaryButton}
+              disabled={busy}
+              onClick={() => setStep({ kind: 'error', message: 'تُركت المحاولة السابقة دون تأكيد. راجع مواعيد اليوم قبل حجز جديد: إن كانت قد حُفظت فسيرفض الخادم حجزاً مكرراً.' })}
+            >
+              التخلي عن هذه المحاولة
+            </button>
+          </div>
         </div>
+      )}
+      {step.kind === 'taken' && (
+        <p role="alert" className="flex items-start gap-2 rounded-xl bg-crimson-500/[0.07] p-3 text-sm text-crimson-600 ring-1 ring-crimson-500/25">
+          <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          لم يُحفظ حجزك: للمريض موعد اليوم من النوع نفسه حُجز بغير هذه المحاولة. راجعه في مواعيد اليوم أعلاه، وسجّل الحضور عليه إن كان هو المقصود.
+        </p>
       )}
       {step.kind === 'error' && (
         <p role="alert" className="flex items-start gap-2 rounded-xl bg-crimson-500/[0.07] p-3 text-sm text-crimson-600 ring-1 ring-crimson-500/25">
@@ -220,7 +303,7 @@ export function WalkInForm({ onDone, onBusyChange }: { onDone: () => void; onBus
         types.length === 0 ? (
           <p className="text-sm text-navy-800/65">للمريض موعد نشط اليوم من كل نوع، فلا يُحجز موعد آخر.</p>
         ) : (
-          <fieldset disabled={busy} className="space-y-4 rounded-xl bg-white p-3 ring-1 ring-navy-800/[0.06]">
+          <fieldset disabled={busy || askSwitch} className="space-y-4 rounded-xl bg-white p-3 ring-1 ring-navy-800/[0.06]">
             <legend className="px-1 text-sm font-semibold">موعد جديد لليوم</legend>
             <div role="radiogroup" aria-label="نوع الموعد" className="flex flex-wrap gap-2">
               {types.map((option) => (

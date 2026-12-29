@@ -5,7 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { base, getBrowser, pageFor, patientRecord, signedIn, summaryOf } from './helpers.mjs'
-import { ACTIVE, addDays, appointmentServer, receptionDay, row, today } from './appointment-server.mjs'
+import { ACTIVE, addDays, appointmentServer, receptionDay, revisionOf, row, today } from './appointment-server.mjs'
 
 const DOCTOR = ['patients.view', 'patients.manage', 'clinical.manage', 'care.manage', 'alerts.handle', 'reports.view', 'data.export']
 const NURSE = ['patients.view', 'care.manage']
@@ -266,7 +266,7 @@ test('booking: an infusion with no visit type; a duplicate is refused on its fie
   }
 })
 
-test('booking with an uncertain outcome: the server is checked before any retry, so a saved booking is never duplicated', async () => {
+test('booking with an uncertain outcome: nothing is resent until asked; the check resends the same attempt, so a saved booking is never duplicated', async () => {
   const server = appointmentServer()
   const { context, page, calls } = await pageFor({
     reducedMotion: 'reduce',
@@ -289,10 +289,13 @@ test('booking with an uncertain outcome: the server is checked before any retry,
     await form.getByRole('radio', { name: 'تسريب' }).check()
     await form.getByLabel('تاريخ الموعد').fill(addDays(today, 9))
     await form.getByRole('button', { name: 'حجز الموعد' }).click()
-    await page.getByText('تبيّن أن الموعد حُفظ قبل انقطاع الاتصال.').waitFor()
-    assert.equal(calls.createAppointment, 1, 'no second booking')
-    const check = requestsTo(calls, 'appointments').find((request) => request.url.searchParams.has('patient_id')).url.searchParams
-    assert.deepEqual(Object.fromEntries(check), { patient_id: '14', from: addDays(today, 9), to: addDays(today, 9), type: 'infusion' })
+    await form.getByText('لم يتأكد الحجز', { exact: false }).waitFor()
+    assert.equal(calls.createAppointment, 1, 'nothing resent on its own')
+    await form.getByRole('button', { name: 'التحقق من الحجز' }).click()
+    await page.getByText('تبيّن أن الموعد حُفظ قبل انقطاع الاتصال، ولم يُكرَّر.').waitFor()
+    const [first, check] = requestsTo(calls, 'createAppointment')
+    assert.equal(check.headers['idempotency-key'], first.headers['idempotency-key'], 'the same attempt')
+    assert.deepEqual(check.json, first.json)
     assert.equal(server.state.rows.filter((item) => item.patient.id === 14 && item.appointment_type === 'infusion').length, 1)
   } finally {
     await context.close()
@@ -309,10 +312,11 @@ test('booking with an uncertain outcome: the server is checked before any retry,
     await form.getByRole('option', { name: /رامي اختبار/ }).click()
     await form.getByRole('radio', { name: 'تسريب' }).check()
     await form.getByRole('button', { name: 'حجز الموعد' }).click()
-    await form.getByText('تحققنا من الخادم: الموعد لم يُحفظ.', { exact: false }).waitFor()
+    await form.getByText('لم يتأكد الحجز', { exact: false }).waitFor()
     assert.equal(await form.getByRole('radio', { name: 'تسريب' }).isChecked(), true)
-    await form.getByRole('button', { name: 'حجز الموعد' }).click()
-    await second.page.getByText('حُجز الموعد.').waitFor()
+    await form.getByRole('button', { name: 'التحقق من الحجز' }).click()
+    await second.page.getByText('لم يكن الحجز قد وصل إلى الخادم، وحُجز الآن مرة واحدة.').waitFor()
+    assert.equal(again.state.rows.filter((item) => item.patient.id === 14 && item.appointment_type === 'infusion').length, 1)
     assert.equal(second.calls.createAppointment, 2)
   } finally {
     await second.context.close()
@@ -337,7 +341,7 @@ test('edit, reschedule and cancel: patient locked, previous and proposed dates w
     await page.getByText('حُفظ تعديل الموعد.').waitFor()
     const edit = requestsTo(calls, 'updateAppointment')[0]
     assert.equal(edit.json.patient_id, undefined, 'the patient is never sent on edit')
-    assert.deepEqual(Object.keys(edit.json).sort(), ['appointment_date', 'appointment_time', 'appointment_type', 'notes', 'visit_type'])
+    assert.deepEqual(Object.keys(edit.json).sort(), ['appointment_date', 'appointment_time', 'appointment_type', 'notes', 'revision', 'visit_type'])
 
     // إعادة الجدولة من التفاصيل
     await form.getByRole('button', { name: 'إعادة جدولة الموعد' }).click()
@@ -349,12 +353,13 @@ test('edit, reschedule and cancel: patient locked, previous and proposed dates w
     await page.getByText(`نُقل الموعد إلى ${day(moved)}.`).waitFor()
     assert.equal(server.state.rows.find((item) => item.id === 40).appointment_date, moved)
 
-    // الإلغاء بالحالة وبتأكيد، لا حذف
+    // الإلغاء بالحالة وبتأكيد، لا حذف، ببصمة النسخة بعد النقل
+    const afterMove = revisionOf(server.state.rows.find((item) => item.id === 40))
     await form.getByRole('button', { name: 'إلغاء الموعد' }).click()
     await form.getByText('يبقى الموعد في السجل بحالة «ملغى»، ولا يُحذف.').waitFor()
     await form.getByRole('button', { name: 'إلغاء الموعد' }).click()
     await page.getByText('أُلغي الموعد.').waitFor()
-    assert.deepEqual(requestsTo(calls, 'appointmentStatus').at(-1).json, { status: 'cancelled' })
+    assert.deepEqual(requestsTo(calls, 'appointmentStatus').at(-1).json, { status: 'cancelled', revision: afterMove })
     assert.equal(calls.requests.some((request) => request.method === 'DELETE'), false)
     await form.getByRole('button', { name: 'استعادة الموعد' }).waitFor()
     await page.keyboard.press('Escape')
@@ -543,16 +548,17 @@ test('walk-in: an existing appointment today gets the attendance; otherwise a bo
 test('walk-in partial failure: the booking is kept and only the attendance is retried; an uncertain booking is checked, never repeated', async () => {
   const server = appointmentServer()
   let failStatus = true
+  let salmaTries = 0
   const { context, page, calls } = await pageFor({
     reducedMotion: 'reduce',
     api: {
       user: signedIn(DOCTOR),
       ...server.api,
       appointmentStatus: (route) => (failStatus ? { status: 500, json: {} } : server.api.appointmentStatus(route)),
-      // حجز سلمى: يُحفظ ثم ينقطع الاتصال
+      // حجز سلمى الأول: يُحفظ ثم ينقطع الاتصال
       createAppointment: (route) => {
         const result = server.api.createAppointment(route)
-        return route.request().postDataJSON().patient_id === 11 ? 'abort' : result
+        return route.request().postDataJSON().patient_id === 11 && (salmaTries += 1) === 1 ? 'abort' : result
       },
     },
   })
@@ -578,15 +584,17 @@ test('walk-in partial failure: the booking is kept and only the attendance is re
     const halaToday = server.state.rows.filter((item) => item.patient.id === 13 && item.appointment_type === 'follow_up' && item.appointment_date === today)
     assert.deepEqual(halaToday.map((item) => item.status), ['waiting'])
 
-    // سلمى: الحجز انقطع بعد حفظه، فيُبحث عنه ويُسجّل الحضور عليه
+    // سلمى: الحجز انقطع بعد حفظه، فالتحقق يعيد المحاولة نفسها فيُعاد الموعد نفسه ويُسجّل الحضور عليه
     await page.getByRole('button', { name: 'تسجيل حضور دون موعد مسبق' }).click()
     form = drawer(page)
     await form.getByRole('combobox', { name: 'المريض' }).fill('سلمى')
     await form.getByRole('option', { name: /سلمى اختبار/ }).click()
     await form.getByRole('radio', { name: 'تسريب' }).check()
     await form.getByRole('button', { name: 'حجز لليوم وتسجيل الحضور' }).click()
+    await form.getByText('لم يتأكد الحجز', { exact: false }).waitFor()
+    await form.getByRole('button', { name: 'التحقق من الحجز' }).click()
     await form.getByRole('button', { name: 'تم', exact: true }).waitFor()
-    assert.equal(calls.createAppointment, 2)
+    assert.equal(calls.createAppointment, 3)
     const salma = server.state.rows.filter((item) => item.patient.id === 11 && item.appointment_type === 'infusion' && ACTIVE.includes(item.status))
     assert.deepEqual(salma.map((item) => item.status), ['waiting'], 'exactly one active infusion, now waiting')
   } finally {
@@ -831,6 +839,347 @@ test('server refusals: 403, 404 and 409 on status changes in Arabic with a refre
   }
 })
 
+/* ───────────── G. سلامة البيانات بين المرضى والمحطات ───────────── */
+
+test('booking: changing the patient asks first, then clears that patient\'s time, visit type and notes; the date stays; the request carries nothing of the previous patient', async () => {
+  const server = appointmentServer()
+  const target = addDays(today, 6)
+  const { context, page, calls, errors } = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(DOCTOR), ...server.api } })
+  try {
+    await page.goto(`${base}/appointments?date=${target}`)
+    await page.getByRole('button', { name: 'حجز موعد جديد' }).click()
+    const form = drawer(page)
+    await form.getByRole('combobox', { name: 'المريض' }).fill('باسل')
+    await form.getByRole('option', { name: /باسل اختبار/ }).click()
+    await form.getByRole('radio', { name: 'متابعة' }).check()
+    await form.getByRole('combobox', { name: 'نوع الزيارة' }).selectOption('urgent')
+    await form.getByLabel('وقت الموعد').fill('10:15')
+    await form.getByLabel('ملاحظات').fill('ملاحظة خاصة بباسل')
+
+    // التراجع يُبقي المريض وقيمه
+    await form.getByRole('button', { name: 'تغيير المريض: MS-0012' }).click()
+    const ask = form.getByRole('alert').filter({ hasText: 'تغيير المريض يمسح' })
+    await ask.waitFor()
+    await ask.getByRole('button', { name: 'إبقاء المريض' }).click()
+    await form.getByRole('group', { name: 'المريض' }).getByText('MS-0012').waitFor()
+    assert.equal(await form.getByLabel('ملاحظات').inputValue(), 'ملاحظة خاصة بباسل')
+
+    await form.getByRole('button', { name: 'تغيير المريض: MS-0012' }).click()
+    await form.getByRole('alert').filter({ hasText: 'تغيير المريض يمسح' }).getByRole('button', { name: 'تغيير المريض' }).click()
+    assert.equal(await form.getByLabel('ملاحظات').inputValue(), '')
+    assert.equal(await form.getByLabel('وقت الموعد').inputValue(), '')
+    assert.equal(await form.getByRole('combobox', { name: 'نوع الزيارة' }).inputValue(), '')
+    assert.equal(await form.getByLabel('تاريخ الموعد').inputValue(), target, 'the chosen calendar day stays')
+
+    await form.getByRole('combobox', { name: 'المريض' }).fill('هالة')
+    await form.getByRole('option', { name: /هالة اختبار/ }).click()
+    await form.getByRole('button', { name: 'حجز الموعد' }).click()
+    await page.getByText('حُجز الموعد.').waitFor()
+    assert.deepEqual(requestsTo(calls, 'createAppointment')[0].json, {
+      patient_id: 13, appointment_type: 'follow_up', appointment_date: target, appointment_time: null, visit_type: null, notes: null,
+    })
+
+    // بلا قيم خاصة بالمريض: التغيير لا يسأل
+    await page.keyboard.press('Escape')
+    await page.getByRole('button', { name: 'حجز موعد جديد' }).click()
+    await drawer(page).getByRole('combobox', { name: 'المريض' }).fill('رامي')
+    await drawer(page).getByRole('option', { name: /رامي اختبار/ }).click()
+    await drawer(page).getByRole('button', { name: 'تغيير المريض: MS-0014' }).click()
+    await drawer(page).getByRole('combobox', { name: 'المريض' }).waitFor()
+    assert.equal(await drawer(page).getByText('تغيير المريض يمسح').count(), 0)
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('walk-in: changing the patient asks first and clears the visit type, time and notes; the booking sent is only the new patient\'s', async () => {
+  const server = appointmentServer()
+  const { context, page, calls, errors } = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(NURSE), ...server.api } })
+  try {
+    await page.goto(`${base}/reception`)
+    await page.getByRole('button', { name: 'تسجيل حضور دون موعد مسبق' }).click()
+    const form = drawer(page)
+    await form.getByRole('combobox', { name: 'المريض' }).fill('هالة')
+    await form.getByRole('option', { name: /هالة اختبار/ }).click()
+    await form.getByRole('radio', { name: 'متابعة' }).check()
+    await form.getByLabel('نوع الزيارة').selectOption('urgent')
+    await form.getByLabel('وقت الموعد (اختياري)').fill('11:45')
+    await form.getByLabel('ملاحظات').fill('ملاحظة خاصة بهالة')
+
+    await form.getByRole('button', { name: 'تغيير المريض: MS-0013' }).click()
+    await form.getByRole('alert').filter({ hasText: 'تغيير المريض يمسح' }).getByRole('button', { name: 'تغيير المريض' }).click()
+    await form.getByRole('combobox', { name: 'المريض' }).fill('سلمى')
+    await form.getByRole('option', { name: /سلمى اختبار/ }).click()
+    await form.getByRole('radiogroup', { name: 'نوع الموعد' }).waitFor()
+    assert.equal(await form.getByRole('radio', { checked: true }).count(), 0, 'no type carried over')
+    assert.equal(await form.getByLabel('ملاحظات').inputValue(), '')
+    assert.equal(await form.getByLabel('وقت الموعد (اختياري)').inputValue(), '')
+
+    await form.getByRole('radio', { name: 'تسريب' }).check()
+    await form.getByRole('button', { name: 'حجز لليوم وتسجيل الحضور' }).click()
+    await form.getByRole('button', { name: 'تم', exact: true }).waitFor()
+    assert.deepEqual(requestsTo(calls, 'createAppointment')[0].json, {
+      patient_id: 11, appointment_type: 'infusion', appointment_date: today, appointment_time: null, visit_type: null, notes: null,
+    })
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('stale edit: a background refresh does not move the open form to the new version; the save is refused (409), the latest is shown, entered values stay, and nothing is resent without a choice', async () => {
+  const server = appointmentServer()
+  const { context, page, calls } = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(DOCTOR), ...server.api } })
+  try {
+    await page.clock.install()
+    await page.goto(`${base}/reception`)
+    await openMenu(queue(page).getByRole('row', { name: /رامي اختبار/ }), page, 'تعديل الموعد')
+    const form = drawer(page)
+    const opened = server.state.rows.find((item) => item.id === 4)
+    await form.getByLabel('ملاحظات').fill('ملاحظتي')
+
+    // محطة أخرى تنقل الوقت وتكتب ملاحظة، والقائمة تتحدّث في الخلفية
+    server.set(4, { appointment_time: '12:15', notes: 'ملاحظة المحطة الأخرى' })
+    const loads = calls.appointments
+    await page.clock.runFor(31_000)
+    await eventually(() => calls.appointments > loads, 'background refresh ran')
+    assert.equal(await form.getByLabel('ملاحظات').inputValue(), 'ملاحظتي', 'the refresh does not replace what is being typed')
+
+    await form.getByRole('button', { name: 'حفظ التعديل' }).click()
+    const review = form.getByRole('region', { name: 'آخر نسخة محفوظة' })
+    await review.waitFor()
+    assert.match(await review.innerText(), /12:15/)
+    assert.match(await review.innerText(), /ملاحظة المحطة الأخرى/)
+    assert.equal(await form.getByLabel('ملاحظات').inputValue(), 'ملاحظتي', 'entered values are kept for review')
+    assert.equal(calls.updateAppointment, 1)
+    assert.equal(requestsTo(calls, 'updateAppointment')[0].json.revision !== undefined, true)
+    assert.equal(server.state.rows.find((item) => item.id === 4).notes, 'ملاحظة المحطة الأخرى', 'nothing was overwritten')
+    assert.equal(await form.getByRole('button', { name: 'حفظ التعديل' }).isDisabled(), true, 'no retry before a choice')
+
+    // الاختيار الصريح: قيمي على آخر نسخة، ثم حفظ جديد
+    await review.getByRole('button', { name: 'إبقاء قيمي على آخر نسخة' }).click()
+    assert.equal(await form.getByLabel('ملاحظات').inputValue(), 'ملاحظتي')
+    await form.getByRole('button', { name: 'حفظ التعديل' }).click()
+    await page.getByText('حُفظ تعديل الموعد.').waitFor()
+    const resent = requestsTo(calls, 'updateAppointment')[1].json
+    assert.notEqual(resent.revision, requestsTo(calls, 'updateAppointment')[0].json.revision)
+    assert.equal(resent.appointment_time, '10:30', 'the time in the form was the user\'s, kept as it was')
+    assert.equal(server.state.rows.find((item) => item.id === 4).notes, 'ملاحظتي')
+    assert.notEqual(opened, undefined)
+  } finally {
+    await context.close()
+  }
+})
+
+test('stale edit: «use the latest» replaces the form with the saved version; a cancellation by another user is shown as such', async () => {
+  const later = addDays(today, 4)
+  const server = appointmentServer([...receptionDay(), row(70, { patient: 12, date: later, time: '08:00' })])
+  const { context, page, calls } = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(DOCTOR), ...server.api } })
+  try {
+    await page.goto(`${base}/appointments?date=${later}`)
+    await openMenu(page.getByRole('row', { name: /باسل اختبار/ }), page, 'إعادة جدولة الموعد')
+    const form = drawer(page)
+    await form.getByLabel('التاريخ الجديد').fill(addDays(later, 2))
+    server.set(70, { status: 'cancelled', notes: 'ألغاه الاستقبال' })
+    await form.getByRole('button', { name: 'نقل الموعد' }).click()
+    const review = form.getByRole('region', { name: 'آخر نسخة محفوظة' })
+    await review.getByText('ملغى').waitFor()
+    assert.equal(server.state.rows.find((item) => item.id === 70).appointment_date, later, 'the move was not written')
+    await review.getByRole('button', { name: 'اعتماد آخر نسخة' }).click()
+    assert.equal(await form.getByLabel('التاريخ الجديد').inputValue(), later)
+    assert.equal(calls.updateAppointment, 1)
+  } finally {
+    await context.close()
+  }
+})
+
+test('reception: acting on an outdated status is refused, the latest state is shown, and nothing is retried automatically', async () => {
+  const server = appointmentServer()
+  const { context, page, calls } = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(NURSE), ...server.api } })
+  try {
+    await page.goto(`${base}/reception`)
+    const rami = queue(page).getByRole('row', { name: /رامي اختبار/ })
+    await rami.getByRole('button', { name: 'تسجيل الحضور' }).waitFor()
+    // الطبيب سجّل غيابه من محطته، والشاشة لم تتحدّث بعد
+    server.set(4, { status: 'missed' })
+    await rami.getByRole('button', { name: 'تسجيل الحضور' }).click()
+    await page.getByText('تغيّر هذا الموعد من محطة أخرى بعد أن عرضته', { exact: false }).waitFor()
+    await rami.getByText('لم يحضر').waitFor()
+    assert.equal(calls.appointmentStatus, 1)
+    assert.equal(server.state.rows.find((item) => item.id === 4).status, 'missed')
+  } finally {
+    await context.close()
+  }
+})
+
+test('uncertain booking: the same attempt (key and original values) is resent only on request; a replay is confirmed as this booking; editing and switching patient wait for it', async () => {
+  const server = appointmentServer()
+  const { context, page, calls } = await pageFor({
+    reducedMotion: 'reduce',
+    api: { user: signedIn(DOCTOR), ...server.api, createAppointment: (route, count) => {
+      const result = server.api.createAppointment(route)
+      return count === 1 ? 'abort' : result
+    } },
+  })
+  try {
+    await page.goto(`${base}/appointments`)
+    await page.getByRole('button', { name: 'حجز موعد جديد' }).click()
+    const form = drawer(page)
+    await form.getByRole('combobox', { name: 'المريض' }).fill('رامي')
+    await form.getByRole('option', { name: /رامي اختبار/ }).click()
+    await form.getByRole('radio', { name: 'تسريب' }).check()
+    await form.getByLabel('تاريخ الموعد').fill(addDays(today, 9))
+    await form.getByLabel('ملاحظات').fill('المحاولة الأصلية')
+    await form.getByRole('button', { name: 'حجز الموعد' }).click()
+    await form.getByText('لم يتأكد الحجز', { exact: false }).waitFor()
+    assert.equal(calls.createAppointment, 1, 'nothing is resent by itself')
+    assert.equal(await form.getByLabel('ملاحظات').isDisabled(), true, 'values are frozen while the attempt is unresolved')
+    assert.equal(await form.getByRole('button', { name: /تغيير المريض/ }).isDisabled(), true)
+
+    await form.getByRole('button', { name: 'التحقق من الحجز' }).evaluate((button) => {
+      button.click()
+      button.click()
+    })
+    await page.getByText('تبيّن أن الموعد حُفظ قبل انقطاع الاتصال، ولم يُكرَّر.').waitFor()
+    assert.equal(calls.createAppointment, 2, 'one verification request')
+    const [first, second] = requestsTo(calls, 'createAppointment')
+    assert.equal(first.headers['idempotency-key'], second.headers['idempotency-key'])
+    assert.match(first.headers['idempotency-key'], /^[A-Za-z0-9_-]{16,100}$/)
+    assert.deepEqual(second.json, first.json, 'the original request, not the current form')
+    assert.equal(server.state.rows.filter((item) => item.patient.id === 14 && item.appointment_type === 'infusion').length, 1)
+  } finally {
+    await context.close()
+  }
+})
+
+test('uncertain booking: another user\'s appointment for the same day and type is never reported as this booking; abandoning the attempt frees the form', async () => {
+  const server = appointmentServer()
+  const day = addDays(today, 9)
+  const { context, page, calls } = await pageFor({
+    reducedMotion: 'reduce',
+    // الطلب الأول لا يصل أبداً، ثم تحجز محطة أخرى الموعد نفسه بتفاصيل أخرى
+    api: { user: signedIn(DOCTOR), ...server.api, createAppointment: (route, count) => (count === 1 ? 'abort' : server.api.createAppointment(route)) },
+  })
+  try {
+    await page.goto(`${base}/appointments`)
+    await page.getByRole('button', { name: 'حجز موعد جديد' }).click()
+    const form = drawer(page)
+    await form.getByRole('combobox', { name: 'المريض' }).fill('رامي')
+    await form.getByRole('option', { name: /رامي اختبار/ }).click()
+    await form.getByRole('radio', { name: 'تسريب' }).check()
+    await form.getByLabel('تاريخ الموعد').fill(day)
+    await form.getByLabel('ملاحظات').fill('حجزي')
+    await form.getByRole('button', { name: 'حجز الموعد' }).click()
+    await form.getByText('لم يتأكد الحجز', { exact: false }).waitFor()
+    server.state.rows.push(row(90, { patient: 14, date: day, type: 'infusion', time: '13:00', notes: 'حجز من الاستقبال' }))
+
+    await form.getByRole('button', { name: 'التحقق من الحجز' }).click()
+    const other = form.getByRole('alert').filter({ hasText: 'لم يُحفظ حجزك' })
+    await other.waitFor()
+    assert.match(await other.innerText(), /13:00/)
+    assert.match(await other.innerText(), /حجز من الاستقبال/)
+    assert.equal(await page.getByText(/حُجز الموعد|تبيّن أن الموعد حُفظ/).count(), 0, 'no success claimed')
+    assert.equal(server.state.rows.filter((item) => item.patient.id === 14 && item.appointment_type === 'infusion' && item.appointment_date === day).length, 1)
+
+    // نتيجة غير مؤكدة ثم التخلي عن المحاولة: النموذج يعود قابلاً للتعديل، والحجز التالي بمفتاح جديد
+    await form.getByLabel('تاريخ الموعد').fill(addDays(day, 1))
+    await form.getByRole('button', { name: 'حجز الموعد' }).click()
+    await page.getByText('حُجز الموعد.').waitFor()
+    const keys = requestsTo(calls, 'createAppointment').map((request) => request.headers['idempotency-key'])
+    assert.equal(keys[0], keys[1])
+    assert.notEqual(keys[2], keys[1], 'a new attempt has a new key')
+  } finally {
+    await context.close()
+  }
+
+  const third = appointmentServer()
+  const abandon = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(DOCTOR), ...third.api, createAppointment: () => 'abort' } })
+  try {
+    await abandon.page.goto(`${base}/appointments`)
+    await abandon.page.getByRole('button', { name: 'حجز موعد جديد' }).click()
+    const form = drawer(abandon.page)
+    await form.getByRole('combobox', { name: 'المريض' }).fill('رامي')
+    await form.getByRole('option', { name: /رامي اختبار/ }).click()
+    await form.getByRole('radio', { name: 'تسريب' }).check()
+    await form.getByRole('button', { name: 'حجز الموعد' }).click()
+    await form.getByRole('button', { name: 'التحقق من الحجز' }).click()
+    await form.getByText('تعذّر التحقق', { exact: false }).waitFor()
+    await form.getByRole('button', { name: 'التخلي عن هذه المحاولة' }).click()
+    assert.equal(await form.getByLabel('ملاحظات').isDisabled(), false)
+    assert.equal(await form.getByRole('button', { name: /تغيير المريض/ }).isDisabled(), false)
+  } finally {
+    await abandon.context.close()
+  }
+})
+
+test('walk-in uncertain booking: a different appointment found for the patient is offered for review, never attended automatically; a confirmed booking keeps its id and only the attendance is retried', async () => {
+  const server = appointmentServer()
+  let statusFails = true
+  const tries = {}
+  const { context, page, calls } = await pageFor({
+    reducedMotion: 'reduce',
+    api: {
+      user: signedIn(NURSE),
+      ...server.api,
+      createAppointment: (route) => {
+        const patient = route.request().postDataJSON().patient_id
+        tries[patient] = (tries[patient] ?? 0) + 1
+        // هالة: الطلب الأول لا يصل. سلمى: الأول يُحفظ ثم ينقطع الاتصال
+        if (patient === 13 && tries[13] === 1) return 'abort'
+        const result = server.api.createAppointment(route)
+        return patient === 11 && tries[11] === 1 ? 'abort' : result
+      },
+      appointmentStatus: (route) => (statusFails ? { status: 500, json: {} } : server.api.appointmentStatus(route)),
+    },
+  })
+  try {
+    await page.goto(`${base}/reception`)
+    await page.getByRole('button', { name: 'تسجيل حضور دون موعد مسبق' }).click()
+    let form = drawer(page)
+    await form.getByRole('combobox', { name: 'المريض' }).fill('هالة')
+    await form.getByRole('option', { name: /هالة اختبار/ }).click()
+    await form.getByRole('radio', { name: 'متابعة' }).check()
+    await form.getByRole('button', { name: 'حجز لليوم وتسجيل الحضور' }).click()
+    await form.getByText('لم يتأكد الحجز', { exact: false }).waitFor()
+    server.state.rows.push(row(91, { patient: 13, time: '15:00', notes: 'حجز من محطة أخرى' }))
+    await form.getByRole('button', { name: 'التحقق من الحجز' }).click()
+    await form.getByRole('alert').filter({ hasText: 'لم يُحفظ حجزك' }).waitFor()
+    assert.equal(calls.appointmentStatus, 0, 'no attendance on someone else\'s booking without review')
+    // المراجعة الصريحة: الموعد الآخر ظاهر في مواعيد اليوم بزر حضوره
+    await form.getByRole('button', { name: 'تسجيل الحضور على هذا الموعد' }).waitFor()
+    await page.keyboard.press('Escape')
+    await form.getByText('لم يكتمل تسجيل الحضور.', { exact: false }).waitFor()
+    await form.getByRole('alert').filter({ hasText: 'لم يكتمل تسجيل الحضور' }).getByRole('button', { name: 'إغلاق', exact: true }).click()
+    await page.locator('dialog[open]').waitFor({ state: 'detached' })
+
+    // سلمى: الحجز حُفظ والجواب انقطع، ثم يفشل تسجيل الحضور، ثم يُعاد الحضور وحده
+    await page.getByRole('button', { name: 'تسجيل حضور دون موعد مسبق' }).click()
+    form = drawer(page)
+    await form.getByRole('combobox', { name: 'المريض' }).fill('سلمى')
+    await form.getByRole('option', { name: /سلمى اختبار/ }).click()
+    await form.getByRole('radio', { name: 'تسريب' }).check()
+    await form.getByRole('button', { name: 'حجز لليوم وتسجيل الحضور' }).click()
+    await form.getByText('لم يتأكد الحجز', { exact: false }).waitFor()
+    await form.getByRole('button', { name: 'التحقق من الحجز' }).click()
+    await form.getByText('الموعد محجوز لليوم، وأعد تسجيل الحضور فقط.', { exact: false }).waitFor()
+    const salma = server.state.rows.filter((item) => item.patient.id === 11 && item.appointment_type === 'infusion' && ACTIVE.includes(item.status))
+    assert.equal(salma.length, 1)
+    const creates = calls.createAppointment
+    statusFails = false
+    await form.getByRole('button', { name: 'إعادة تسجيل الحضور' }).evaluate((button) => {
+      button.click()
+      button.click()
+    })
+    await form.getByRole('button', { name: 'تم', exact: true }).waitFor()
+    assert.equal(calls.createAppointment, creates, 'the booking is not sent again')
+    assert.equal(requestsTo(calls, 'appointmentStatus').filter((request) => request.url.pathname.endsWith(`/${salma[0].id}/status`)).length, 2, 'one failed and one repeated attendance, no duplicate')
+    assert.equal(server.state.rows.find((item) => item.id === salma[0].id).status, 'waiting')
+  } finally {
+    await context.close()
+  }
+})
+
 /* ───────────── F. خادم Laravel المحلي (اختياري) ───────────── */
 
 // PATIENT_LIVE_TEST=1 مع TEST_NURSE_EMAIL/TEST_NURSE_PASSWORD (الاستقبال) وTEST_EMAIL/TEST_PASSWORD (طبيب) لحسابات تطوير اصطناعية،
@@ -852,10 +1201,10 @@ test('live local Laravel: reception and doctor sessions on a synthetic patient; 
     await page.getByLabel('كلمة المرور', { exact: true }).fill(password)
     await page.getByRole('button', { name: 'دخول', exact: true }).click()
     await page.waitForURL(`${base}/dashboard`)
-    const api = async (method, url, data) => {
+    const api = async (method, url, data, extra = {}) => {
       const xsrf = decodeURIComponent((await context.cookies()).find((cookie) => cookie.name === 'XSRF-TOKEN')?.value ?? '')
-      const response = await page.request.fetch(`${base}/api${url}`, { method, data, headers: { Accept: 'application/json', Origin: base, Referer: `${base}/`, 'X-XSRF-TOKEN': xsrf } })
-      return { status: response.status(), body: response.status() === 204 ? null : await response.json() }
+      const response = await page.request.fetch(`${base}/api${url}`, { method, data, headers: { Accept: 'application/json', Origin: base, Referer: `${base}/`, 'X-XSRF-TOKEN': xsrf, ...extra } })
+      return { status: response.status(), headers: response.headers(), body: response.status() === 204 ? null : await response.json() }
     }
     sessions.push({ context, page, api })
   }
@@ -974,6 +1323,41 @@ test('live local Laravel: reception and doctor sessions on a synthetic patient; 
     assert.equal((await doctor.api('GET', `/patients/${id}/summary`)).body.data.next_follow_up, null)
     await doctor.page.keyboard.press('Escape')
     await nextCell.getByText('لا موعد مجدول').waitFor()
+
+    // 10. محاولة الحجز بمفتاحها: إعادتها تعيد الموعد نفسه ولا تكرّره، والمفتاح لا يُستعمل لطلب آخر
+    const third = addDays(today, 20)
+    const key = { 'Idempotency-Key': `live-${serial}-booking-attempt` }
+    const attempt = { patient_id: id, appointment_type: 'follow_up', appointment_date: third, appointment_time: '09:00' }
+    const booked = await reception.api('POST', '/appointments', attempt, key)
+    const replay = await reception.api('POST', '/appointments', attempt, key)
+    assert.deepEqual([booked.status, replay.status, replay.headers['idempotent-replayed'], replay.body.data.id], [201, 201, 'true', booked.body.data.id])
+    const misuse = await reception.api('POST', '/appointments', { ...attempt, appointment_time: '09:30' }, key)
+    assert.deepEqual([misuse.status, Object.keys(misuse.body.errors)], [422, ['idempotency_key']])
+    assert.deepEqual((await fresh({ patient_id: id, from: third, to: third })).map((item) => item.appointment_time), ['09:00'])
+
+    // 11. جلستان على الموعد نفسه: الطبيب يفتح التعديل، والاستقبال يغيّره قبل أن يحفظ الطبيب
+    const opened = booked.body.data
+    await doctor.page.goto(`${base}/appointments?date=${third}`)
+    await openMenu(doctor.page.getByRole('table', { name: `مواعيد ${day(third)}` }).getByRole('row', { name: new RegExp(name) }), doctor.page, 'تعديل الموعد')
+    form = drawer(doctor.page)
+    await form.getByLabel('ملاحظات').fill('ملاحظة الطبيب')
+    const other = await reception.api('PUT', `/appointments/${opened.id}`, { appointment_type: 'follow_up', appointment_date: third, appointment_time: '11:00', visit_type: null, notes: 'ملاحظة الاستقبال', revision: opened.revision })
+    assert.equal(other.status, 200)
+    const staleStatus = await doctor.api('PUT', `/appointments/${opened.id}/status`, { status: 'cancelled', revision: opened.revision })
+    assert.deepEqual([staleStatus.status, staleStatus.body.reason], [409, 'appointment_changed'])
+    const byHand = await doctor.api('PUT', `/appointments/${opened.id}/status`, { status: 'completed', revision: other.body.data.revision })
+    assert.deepEqual([byHand.status, Object.keys(byHand.body.errors)], [422, ['status']])
+    await form.getByRole('button', { name: 'حفظ التعديل' }).click()
+    await form.getByRole('region', { name: 'آخر نسخة محفوظة' }).getByText('ملاحظة الاستقبال').waitFor()
+    let kept = (await fresh({ patient_id: id, from: third, to: third }))[0]
+    assert.deepEqual([kept.appointment_time, kept.notes, kept.status], ['11:00', 'ملاحظة الاستقبال', 'scheduled'], 'the other session\'s change is not overwritten')
+    assert.equal(await form.getByLabel('ملاحظات').inputValue(), 'ملاحظة الطبيب', 'the doctor\'s values stay')
+    await form.getByRole('button', { name: 'إبقاء قيمي على آخر نسخة' }).click()
+    await form.getByRole('button', { name: 'حفظ التعديل' }).click()
+    await doctor.page.getByText('حُفظ تعديل الموعد.').waitFor()
+    kept = (await fresh({ patient_id: id, from: third, to: third }))[0]
+    assert.deepEqual([kept.appointment_time, kept.notes], ['09:00', 'ملاحظة الطبيب'])
+    await doctor.page.keyboard.press('Escape')
 
     // 9. الخصوصية: لا تخزين، ولا اسم أو رقم وطني في الروابط أو السجل
     for (const session of sessions) {

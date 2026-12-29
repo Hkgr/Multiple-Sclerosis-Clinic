@@ -54,7 +54,8 @@ export function usePatientAppointments(patientId: number) {
 export function useStatusChange() {
   const queryClient = useQueryClient()
   // عبر useMutation: 401 ينهي الجلسة من MutationCache كبقية الطلبات
-  const mutation = useMutation({ mutationFn: ({ id, status }: { id: number; status: string }) => changeStatus(id, status), retry: false })
+  // البصمة المرسلة هي بصمة الموعد كما يُعرض للمستخدم لحظة النقر
+  const mutation = useMutation({ mutationFn: ({ id, status, revision }: { id: number; status: string; revision: string }) => changeStatus(id, status, revision), retry: false })
   const { mutateAsync } = mutation
   const inFlight = useRef(new Set<number>())
   const [pending, setPending] = useState<ReadonlySet<number>>(new Set())
@@ -65,7 +66,7 @@ export function useStatusChange() {
       inFlight.current.add(appointment.id)
       setPending(new Set(inFlight.current))
       try {
-        const saved = await mutateAsync({ id: appointment.id, status })
+        const saved = await mutateAsync({ id: appointment.id, status, revision: appointment.revision })
         toast.success(labels.done)
         return saved
       } catch (error) {
