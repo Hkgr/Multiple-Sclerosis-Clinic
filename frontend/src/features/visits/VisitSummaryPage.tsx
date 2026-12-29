@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, ChevronLeft, ChevronRight, CircleCheck, ClipboardList, GitCompareArrows, Lock, Pencil, Trash2 } from 'lucide-react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { Card, InlineError, Skeleton } from '../../components/ui/PageState'
@@ -36,6 +36,9 @@ export default function VisitSummaryPage() {
   const justSaved = state.saved === true
   const { can } = usePermissions()
   const [deleting, setDeleting] = useState<Visit | null>(null)
+  // رفض قراءة الزيارة من طلب مباشر (التحقق من حذف غير مؤكد): يبقى حتى يُعاد فتح الصفحة، ولا تُعاد البيانات المخزنة
+  const [readDenied, setReadDenied] = useState(false)
+  const queryClient = useQueryClient()
   const patient = usePatient(patientId)
   const visit = useQuery({
     queryKey: visitKeys.one(patientId ?? 0, visitId ?? 0),
@@ -51,7 +54,7 @@ export default function VisitSummaryPage() {
   const status = visit.isError ? toApiError(visit.error).status : null
   const notFound = patientId === null || visitId === null || status === 404
   // رفض الخادم (403) نهائي: تُخفى الزيارة ولا يُعاد الطلب
-  const forbidden = status === 403 || (patient.isError && toApiError(patient.error).status === 403)
+  const forbidden = readDenied || status === 403 || (patient.isError && toApiError(patient.error).status === 403)
   const shown = forbidden ? null : (visit.data ?? null)
   const editable = can('patients.view') && can('clinical.manage')
   const deletable = can('patients.view') && can('patients.delete')
@@ -173,8 +176,18 @@ export default function VisitSummaryPage() {
           العودة إلى الاستقبال
         </Link>
       </nav>
-      {patient.data && (
-        <VisitDeleteDialog visit={deleting} patient={{ id: patient.data.id, full_name: patient.data.full_name, code: patient.data.code }} onClose={() => setDeleting(null)} />
+      {/* سحب صلاحية القراءة يغلق النافذة ويزيل ما تعرضه */}
+      {patient.data && !forbidden && (
+        <VisitDeleteDialog
+          visit={deleting}
+          patient={{ id: patient.data.id, full_name: patient.data.full_name, code: patient.data.code }}
+          onClose={() => setDeleting(null)}
+          onReadDenied={() => {
+            setDeleting(null)
+            setReadDenied(true)
+            if (patientId !== null) queryClient.removeQueries({ queryKey: ['patients', patientId, 'visits'] })
+          }}
+        />
       )}
     </div>
   )

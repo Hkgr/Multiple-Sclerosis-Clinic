@@ -59,6 +59,8 @@ type Props = {
   appointments: UseQueryResult<Appointment[]>
   treatments: UseQueryResult<PatientTreatment[]>
   edssHistory: EdssPoint[] | undefined
+  /** رفض الخادم قراءة الزيارة (403) في طلب مباشر: الصفحة تُخفي البيانات والنموذج، فلا حفظ ولا إعادة إرسال */
+  onReadDenied: () => void
 }
 
 /** قيمة محفوظة لم تعد في القوائم (موقوفة): تبقى خياراً ظاهراً باسمها، فلا تضيع ولا تُستبدل بصمت */
@@ -95,7 +97,7 @@ function withSavedLookups(lookups: Lookups, visit: Visit): Lookups {
   return { ...lookups, options, doctors, hospitals }
 }
 
-export function VisitEditForm({ patient, lookups: activeLookups, initial, latest, today, appointments, treatments, edssHistory }: Props) {
+export function VisitEditForm({ patient, lookups: activeLookups, initial, latest, today, appointments, treatments, edssHistory, onReadDenied }: Props) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const label = useLookupLabel()
@@ -178,7 +180,10 @@ export function VisitEditForm({ patient, lookups: activeLookups, initial, latest
     } catch (failure) {
       const apiError = toApiError(failure)
       if (apiError.status === 404) setBanner({ kind: 'error', final: true, title: 'حُذفت هذه الزيارة من مكان آخر، فلم تُحفظ تعديلاتك.', message: 'ما أدخلته ما زال ظاهراً للمراجعة فقط.' })
-      else if (apiError.status === 403) setBanner({ kind: 'error', final: true, title: 'لم تُحفظ التعديلات: حسابك لم يعد يملك صلاحية الاطلاع على هذه الزيارة.' })
+      else if (apiError.status === 403) {
+        sent.current = null
+        onReadDenied()
+      }
       else setBanner({ kind: 'fetching-latest', failed: true })
     }
   }
@@ -223,7 +228,9 @@ export function VisitEditForm({ patient, lookups: activeLookups, initial, latest
           return
         }
         if (apiError.kind === 'forbidden') {
+          // رفض الكتابة وحدها: القيم تبقى ظاهرة لمن يحق له قراءتها. تُعاد قراءة الزيارة، فإن رُفضت القراءة أيضاً أُخفيت الصفحة
           setBanner({ kind: 'error', final: true, title: 'لم تُحفظ التعديلات: حسابك لا يملك صلاحية تعديل الزيارات الطبية.' })
+          void queryClient.invalidateQueries({ queryKey: visitKeys.one(patient.id, base.visit.id) })
           return
         }
         if (apiError.status === 404) {
@@ -291,6 +298,9 @@ export function VisitEditForm({ patient, lookups: activeLookups, initial, latest
       if (apiError.status === 404) {
         sent.current = null
         setBanner({ kind: 'error', final: true, title: 'حُذفت هذه الزيارة من مكان آخر، فلم تُحفظ تعديلاتك.' })
+      } else if (apiError.status === 403) {
+        sent.current = null
+        onReadDenied()
       } else setBanner({ kind: 'uncertain', checking: false, failed: true })
     }
   }

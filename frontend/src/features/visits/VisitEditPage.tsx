@@ -1,4 +1,5 @@
-import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, Lock, TriangleAlert } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 import { Card, InlineError, RetryButton, Skeleton } from '../../components/ui/PageState'
@@ -38,12 +39,15 @@ export default function VisitEditPage() {
   const appointments = usePatientAppointments(patientId ?? 0)
   const summary = usePatientSummary(patientId ?? 0)
   const treatments = useQuery({ queryKey: visitKeys.treatments(patientId ?? 0), queryFn: () => fetchTreatments(patientId ?? 0), enabled: patientId !== null })
+  const queryClient = useQueryClient()
+  // رفض قراءة من طلب مباشر (مراجعة التعارض، التحقق من حفظ غير مؤكد): نهائي في هذه الصفحة، والبيانات المخزنة تُزال
+  const [readDenied, setReadDenied] = useState(false)
   const summaryHref = patientId && visitId ? `/patients/${patientId}/visits/${visitId}` : '/patients'
 
   const status = (error: unknown) => (error ? toApiError(error).status : null)
   const gone = patientId === null || visitId === null || status(patient.error) === 404 || (visit.isError && !visit.data && status(visit.error) === 404)
   // 403 نهائي ولو بقيت نسخة في الذاكرة المؤقتة: تُخفى البيانات والنموذج
-  const forbidden = status(patient.error) === 403 || status(visit.error) === 403
+  const forbidden = readDenied || status(patient.error) === 403 || status(visit.error) === 403
   const loading = patient.isPending || lookups.isPending || visit.isPending || (appointments.isPending && !appointments.isError)
   const stale = [
     patient.isError && patient.data !== undefined ? 'بيانات المريض' : null,
@@ -138,6 +142,10 @@ export default function VisitEditPage() {
               appointments={appointments}
               treatments={treatments}
               edssHistory={summary.data?.edss.history}
+              onReadDenied={() => {
+                setReadDenied(true)
+                if (patientId !== null) queryClient.removeQueries({ queryKey: ['patients', patientId, 'visits'] })
+              }}
             />
           </div>
         </>

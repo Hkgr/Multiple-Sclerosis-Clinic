@@ -75,7 +75,9 @@ const idOf = (route) => Number(new URL(route.request().url()).pathname.split('/'
 
 /** خادم الزيارات: القائمة الأحدث أولاً، والتفصيل، والتعديل الكامل والحذف ببصمة النسخة */
 function historyServer(permissions = ADMIN) {
-  const state = { visits: new Map(visits().map((item) => [item.id, item])), visitStatus: null, listStatus: null, putStatus: null }
+  // visitReads: ردود مخطَّطة لقراءات الزيارة التالية بالترتيب (رقم حالة أو 'abort')، ثم الرد العادي.
+  // deleteMode: 403 يرفض الحذف، و'abort' يحذف ثم يقطع الاتصال قبل الرد (نتيجة غير مؤكدة)
+  const state = { visits: new Map(visits().map((item) => [item.id, item])), visitStatus: null, listStatus: null, putStatus: null, visitReads: [], deleteMode: null }
   const appointments = appointmentServer([
     row(60, { patient: PATIENT, date: addDays(today, -1), time: '10:00', visit: 'follow_up', status: 'completed', visit_id: 12 }),
     row(61, { patient: PATIENT, date: NEXT, time: '09:30', visit: 'follow_up', source_visit_id: 12 }),
@@ -93,6 +95,11 @@ function historyServer(permissions = ADMIN) {
       treatments: () => ({ status: 200, json: { data: TREATMENTS } }),
       visits: () => (state.listStatus ? { status: state.listStatus, json: { message: 'تعذّر.' } } : { status: 200, json: { data: sorted().map(listRow) } }),
       visit: (route) => {
+        if (state.visitReads.length) {
+          const planned = state.visitReads.shift()
+          if (planned === 'abort') return 'abort'
+          return { status: planned, json: { message: 'تعذّر.' } }
+        }
         if (state.visitStatus) return { status: state.visitStatus, json: { message: 'مرفوض.' } }
         const found = state.visits.get(idOf(route))
         return found ? { status: 200, json: { data: found } } : { status: 404, json: {} }
@@ -112,10 +119,12 @@ function historyServer(permissions = ADMIN) {
         return { status: 200, json: { data: updated } }
       },
       deleteVisit: (route) => {
+        if (state.deleteMode === 403) return { status: 403, json: { message: 'غير مصرح.' } }
         const current = state.visits.get(idOf(route))
         if (!current) return { status: 404, json: {} }
         if (new URL(route.request().url()).searchParams.get('revision') !== current.revision) return { status: 409, json: { message: 'تغيّرت الزيارة.', reason: 'visit_changed' } }
         state.visits.delete(current.id)
+        if (state.deleteMode === 'abort') return 'abort'
         return { status: 204 }
       },
     },
@@ -436,6 +445,136 @@ test('visit history: responsive at 1280, 768 and 390 — cards on mobile, no hor
     await page.getByRole('button', { name: 'حفظ التعديلات' }).waitFor()
     assert.ok(await noHorizontalScroll(page), 'edit at 390')
     assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('visit delete: an uncertain delete stays uncertain until a GET is decisive — failed checks keep it, closing keeps it, one DELETE only', async () => {
+  const server = historyServer(ADMIN)
+  const { context, page, calls, errors } = await pageFor({ api: server.api })
+  try {
+    await page.goto(`${base}/patients/${PATIENT}/visits/12`)
+    await page.getByText('ملاحظة أولى').waitFor()
+    const readsBefore = calls.visit
+    server.state.deleteMode = 'abort'
+    await page.getByRole('button', { name: 'حذف الزيارة' }).click()
+    const dialog = page.getByRole('dialog', { name: 'حذف الزيارة الطبية؟' })
+    await dialog.getByRole('button', { name: 'حذف الزيارة' }).click()
+    const check = dialog.getByRole('button', { name: 'التحقق من النتيجة' })
+    await check.waitFor()
+    await dialog.getByText(/لم يصل رد مؤكد من الخادم/).waitFor()
+
+    // GET الأول يفشل (503) والثاني ينقطع: النتيجة تبقى غير مؤكدة، والزر للتحقق فقط
+    server.state.visitReads = [503, 'abort']
+    await check.click()
+    await dialog.getByText(/النتيجة ما زالت غير مؤكدة/).waitFor()
+    assert.equal(await check.isEnabled(), true)
+    // الإغلاق وإعادة الفتح لا يعيدان زر الحذف
+    await dialog.getByRole('button', { name: 'إلغاء' }).click()
+    await page.getByRole('button', { name: 'حذف الزيارة' }).click()
+    await check.waitFor()
+    assert.equal(await dialog.getByRole('button', { name: 'حذف الزيارة' }).count(), 0)
+    await check.click()
+    await eventually(async () => server.state.visitReads.length === 0 && (await check.isEnabled()), 'the second check failed and can be repeated')
+    assert.equal(await check.count(), 1, 'still uncertain after the second failed check')
+
+    // GET الثالث حاسم: الزيارة لم تعد موجودة
+    await check.click()
+    await page.waitForURL(`${base}/patients/${PATIENT}/visits`)
+    await page.getByText('تبيّن بعد التحقق أن الزيارة حُذفت.').waitFor()
+    assert.equal(calls.deleteVisit, 1, 'DELETE was sent once')
+    assert.equal(calls.visit - readsBefore, 3, 'three verification reads, nothing else')
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('visit access: a 403 on a direct read (conflict review, uncertain edit, uncertain delete) hides the visit and the form, closes the dialog, and cached data does not return', async () => {
+  const server = historyServer(ADMIN)
+  const { context, page, calls } = await pageFor({ api: server.api })
+  try {
+    // مراجعة التعارض: أحدث نسخة مرفوضة القراءة
+    await page.goto(`${base}/patients/${PATIENT}/visits/12/edit`)
+    const notes = page.getByLabel('الملاحظات السريرية وخطة المتابعة')
+    await notes.fill('ملاحظتي')
+    server.change(12, { clinical_notes: 'ملاحظة زميل' })
+    server.state.visitStatus = 403
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await page.getByRole('heading', { name: 'لا تملك صلاحية الاطلاع على هذه الزيارة' }).waitFor()
+    assert.equal(await notes.count(), 0, 'the form is gone')
+    assert.equal(calls.updateVisit, 1)
+    // البيانات المخزنة لا تعود: الملخص يُقرأ من جديد ويُرفض
+    await page.getByRole('link', { name: 'العودة إلى ملخص الزيارة' }).click()
+    await page.getByText('لا تملك صلاحية الاطلاع على هذه الزيارة.').waitFor()
+    assert.equal(await page.getByText(/ملاحظة (أولى|زميل)/).count(), 0)
+
+    // تعديل غير مؤكد ثم قراءة التحقق مرفوضة
+    server.state.visitStatus = null
+    await page.goto(`${base}/patients/${PATIENT}/visits/12/edit`)
+    await notes.fill('ملاحظة أخرى')
+    server.state.putStatus = 503
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await page.getByText('حفظ التعديلات غير مؤكد.').waitFor()
+    server.state.visitStatus = 403
+    await page.getByRole('button', { name: 'التحقق من النتيجة' }).click()
+    await page.getByRole('heading', { name: 'لا تملك صلاحية الاطلاع على هذه الزيارة' }).waitFor()
+    assert.equal(await notes.count(), 0)
+
+    // حذف غير مؤكد ثم قراءة التحقق مرفوضة: تُغلق النافذة وتُزال بياناتها
+    server.state.visitStatus = null
+    server.state.putStatus = null
+    await page.goto(`${base}/patients/${PATIENT}/visits/11`)
+    await page.getByRole('button', { name: 'حذف الزيارة' }).click()
+    const dialog = page.getByRole('dialog', { name: 'حذف الزيارة الطبية؟' })
+    server.state.deleteMode = 'abort'
+    await dialog.getByRole('button', { name: 'حذف الزيارة' }).click()
+    await dialog.getByRole('button', { name: 'التحقق من النتيجة' }).waitFor()
+    server.state.visitStatus = 403
+    await dialog.getByRole('button', { name: 'التحقق من النتيجة' }).click()
+    await page.getByText('لا تملك صلاحية الاطلاع على هذه الزيارة.').waitFor()
+    assert.equal(await page.locator('dialog[open]').count(), 0, 'the dialog is closed')
+    assert.equal(await page.getByText('MS-0142').count(), 0, 'no patient identity left on the page')
+    assert.equal(calls.deleteVisit, 1)
+  } finally {
+    await context.close()
+  }
+})
+
+test('visit access: a write-only 403 keeps what the user may read; a delete is refused while the patient attends the next appointment', async () => {
+  const server = historyServer(ADMIN)
+  const { context, page, calls, errors } = await pageFor({ api: server.api })
+  try {
+    await page.goto(`${base}/patients/${PATIENT}/visits/12/edit`)
+    const notes = page.getByLabel('الملاحظات السريرية وخطة المتابعة')
+    await notes.fill('ملاحظة لا تُحفظ')
+    server.state.putStatus = 403
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await page.getByText(/لا يملك صلاحية تعديل الزيارات الطبية/).waitFor()
+    await eventually(async () => calls.visit >= 2, 'the visit is read again to check read access')
+    assert.equal(await notes.inputValue(), 'ملاحظة لا تُحفظ', 'the values stay visible')
+    assert.equal(await page.getByRole('heading', { name: 'لا تملك صلاحية الاطلاع على هذه الزيارة' }).count(), 0)
+
+    await page.goto(`${base}/patients/${PATIENT}/visits/12`)
+    server.state.deleteMode = 403
+    await page.getByRole('button', { name: 'حذف الزيارة' }).click()
+    const dialog = page.getByRole('dialog', { name: 'حذف الزيارة الطبية؟' })
+    await dialog.getByRole('button', { name: 'حذف الزيارة' }).click()
+    await dialog.getByText('لم تُحذف الزيارة: حسابك لا يملك صلاحية حذف الزيارات.').waitFor()
+    await dialog.getByRole('button', { name: 'إلغاء' }).click()
+    await page.getByText('ملاحظة أولى').waitFor()
+
+    // الموعد القادم صار «في الانتظار»: النافذة تشرح، والحذف معطّل
+    server.state.deleteMode = null
+    const current = server.state.visits.get(12)
+    server.change(12, { next_appointment: { ...current.next_appointment, status: 'waiting' } })
+    await page.reload()
+    await page.getByRole('button', { name: 'حذف الزيارة' }).click()
+    await dialog.getByText(/المريض حاضر الآن لموعد المتابعة/).waitFor()
+    assert.equal(await dialog.getByRole('button', { name: 'حذف الزيارة' }).isDisabled(), true)
+    assert.equal(calls.deleteVisit, 1)
+    assert.deepEqual(errors.filter((message) => !/403/.test(message)), [])
   } finally {
     await context.close()
   }

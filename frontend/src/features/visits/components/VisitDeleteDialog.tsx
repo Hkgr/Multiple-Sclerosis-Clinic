@@ -10,82 +10,103 @@ import { useLookupLabel } from '../../lookups/hooks'
 import { isUncertain } from '../../patients/api'
 import { deleteVisit, fetchVisit, refreshAfterVisit, type Visit } from '../api'
 
-const ACTIVE = ['scheduled', 'waiting', 'with_doctor']
+const ATTENDING = ['waiting', 'with_doctor']
 
 type Props = {
   /** الزيارة كما عُرضت لحظة فتح النافذة: بصمتها مجمّدة، فلا يُحذف ما تغيّر بعد ذلك */
   visit: Visit | null
   patient: { id: number; full_name: string; code: string }
   onClose: () => void
+  /** رفض الخادم قراءة الزيارة (403): الصفحة تُخفي بياناتها وتُغلق النافذة */
+  onReadDenied: () => void
 }
 
+const UNCERTAIN = 'لم يصل رد مؤكد من الخادم، وقد تكون الزيارة حُذفت. «التحقق من النتيجة» يسأل الخادم دون إعادة الحذف.'
+const STILL_UNCERTAIN = 'تعذّر التأكد من نتيجة الحذف (انقطع الاتصال أو تعذّر رد الخادم). النتيجة ما زالت غير مؤكدة: «التحقق من النتيجة» يسأل الخادم فقط ولا يعيد الحذف.'
+
 /**
- * حذف زيارة بتأكيد يذكر آثاره الفعلية (من بيانات الزيارة نفسها): يُحذف تقييمها العصبي، ويُلغى موعدها القادم إن كان نشطاً،
- * ويعود الموعد الذي أكملته إلى «مجدول». الخادم يرفض كل شيء (409) إن تغيّرت الزيارة أو مواعيدها منذ فتح النافذة.
- * نتيجة غير مؤكدة (انقطاع، 5xx) لا تُعلن نجاحاً ولا فشلاً قبل GET، ولا يُعاد الطلب تلقائياً.
+ * حذف زيارة بتأكيد يذكر آثاره الفعلية (من بيانات الزيارة نفسها): يُحذف تقييمها العصبي، ويُلغى موعدها القادم إن كان «مجدولاً»،
+ * ويعود الموعد الذي أكملته إلى «مجدول». الخادم يرفض كل شيء (409) إن تغيّرت الزيارة أو مواعيدها منذ فتح النافذة،
+ * أو كان المريض حاضراً الآن لموعدها القادم.
+ *
+ * نتيجة غير مؤكدة (انقطاع، 5xx) لا تُعلن نجاحاً ولا فشلاً: تبقى «غير مؤكدة» ولا يُرسل DELETE آخر، حتى يعطي GET نتيجة حاسمة:
+ * 404 = حُذفت. البصمة نفسها = لم تُحذف (وإعادة الحذف قرار صريح). بصمة أخرى = تغيّرت وتحتاج مراجعة. 403 = لا صلاحية قراءة.
+ * فشل GET بالشبكة أو 5xx يبقيها غير مؤكدة، وإغلاق النافذة لا يمحو ذلك.
  */
-export function VisitDeleteDialog({ visit, patient, onClose }: Props) {
+export function VisitDeleteDialog({ visit, patient, onClose, onReadDenied }: Props) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const label = useLookupLabel()
   const [error, setError] = useState<string | null>(null)
   const [stale, setStale] = useState(false)
   const [checking, setChecking] = useState(false)
+  // النسخة التي أُرسل حذفها ولم يُعرف مصيرها: التحقق يقارن بها هي، لا بما يُعرض لاحقاً
+  const [unverified, setUnverified] = useState<Visit | null>(null)
   const sending = useRef(false)
   const mutation = useMutation({ retry: false, mutationFn: (target: Visit) => deleteVisit(patient.id, target.id, target.revision) })
 
-  function done(message: string) {
-    void refreshAfterVisit(queryClient, patient.id)
-    // الزيارة لم تعد موجودة: لا يُعاد جلب ملخصها
-    if (visit) queryClient.removeQueries({ queryKey: ['patients', patient.id, 'visits', visit.id] })
-    toast.success(message)
+  function done(message: string, id: number) {
+    // الزيارة لم تعد موجودة: تُزال من الذاكرة قبل التحديث، فلا يُعاد جلب ملخصها
+    queryClient.removeQueries({ queryKey: ['patients', patient.id, 'visits', id] })
     void navigate(`/patients/${patient.id}/visits`, { replace: true })
+    void refreshAfterVisit(queryClient, patient.id)
+    toast.success(message)
   }
 
-  /** بعد نتيجة غير مؤكدة: هل ما زالت الزيارة موجودة؟ 404 = حُذفت. موجودة بالبصمة نفسها = لم تُحذف. ببصمة أخرى = تغيّرت */
+  function readDenied() {
+    setUnverified(null)
+    setError(null)
+    setStale(false)
+    onReadDenied()
+  }
+
   async function verify(target: Visit) {
+    if (checking) return
     setChecking(true)
     try {
       const current = await fetchVisit(patient.id, target.id)
-      if (current.revision === target.revision) setError('لم تُحذف الزيارة: تبيّن بعد التحقق أنها ما زالت كما هي. يمكنك إعادة الحذف.')
+      setUnverified(null)
+      if (current.revision === target.revision) setError('لم تُحذف الزيارة: تبيّن بعد التحقق أنها ما زالت كما هي. يمكنك إعادة الحذف إن أردت.')
       else {
         setStale(true)
-        setError('لم تُحذف الزيارة، وتبيّن أنها تغيّرت من مكان آخر. أغلق النافذة وراجع الزيارة قبل حذفها.')
+        setError('لم تُحذف الزيارة، وتبيّن أنها تغيّرت من مكان آخر. أغلق النافذة وراجع آخر نسخة قبل حذفها.')
         void queryClient.invalidateQueries({ queryKey: ['patients', patient.id, 'visits', target.id] })
       }
     } catch (failure) {
       const apiError = toApiError(failure)
-      if (apiError.status === 404) done('تبيّن بعد التحقق أن الزيارة حُذفت.')
-      else setError('تعذّر التأكد من نتيجة الحذف (انقطع الاتصال). لا تُعِد الحذف قبل التحقق: «التحقق من النتيجة» يسأل الخادم فقط.')
+      if (apiError.status === 404) {
+        setUnverified(null)
+        done('تبيّن بعد التحقق أن الزيارة حُذفت.', target.id)
+      } else if (apiError.status === 403) readDenied()
+      else setError(STILL_UNCERTAIN)
     } finally {
       setChecking(false)
     }
   }
 
-  const [unverified, setUnverified] = useState(false)
-
   function confirm() {
-    if (!visit || sending.current || mutation.isPending) return
+    if (!visit || sending.current || mutation.isPending || checking) return
     if (unverified) {
-      void verify(visit).then(() => setUnverified(false))
+      void verify(unverified)
       return
     }
     sending.current = true
     setError(null)
-    mutation.mutate(visit, {
+    const target = visit
+    mutation.mutate(target, {
       onSettled: () => {
         sending.current = false
       },
-      onSuccess: () => done('حُذفت الزيارة الطبية.'),
+      onSuccess: () => done('حُذفت الزيارة الطبية.', target.id),
       onError: (failure) => {
         const apiError = toApiError(failure)
         if (isUncertain(apiError)) {
-          setUnverified(true)
-          setError('لم يصل رد مؤكد من الخادم، وقد تكون الزيارة حُذفت. «التحقق من النتيجة» يسأل الخادم دون إعادة الحذف.')
+          setUnverified(target)
+          setError(UNCERTAIN)
           return
         }
         if (apiError.status === 404) {
-          done('كانت الزيارة محذوفة من قبل.')
+          done('كانت الزيارة محذوفة من قبل.', target.id)
           return
         }
         if (apiError.kind === 'conflict') {
@@ -94,13 +115,17 @@ export function VisitDeleteDialog({ visit, patient, onClose }: Props) {
           setError(
             apiError.reason === 'appointment_reopen_conflict'
               ? 'لم تُحذف الزيارة: الموعد الذي أكملته لا يمكن أن يعود «مجدولاً» لأن للمريض موعد متابعة نشطاً آخر في اليوم نفسه. راجع مواعيد المريض أولاً.'
-              : 'لم تُحذف الزيارة: تغيّرت الزيارة أو مواعيدها من مكان آخر بعد فتح هذه النافذة. أغلقها وراجع آخر نسخة قبل الحذف.',
+              : apiError.reason === 'next_appointment_in_progress'
+                ? 'لم تُحذف الزيارة: المريض حاضر الآن لموعد المتابعة الذي حددته (في الانتظار أو عند الطبيب)، وحذفها يلغي هذا الموعد. أنهِ الموعد من الاستقبال أولاً.'
+                : 'لم تُحذف الزيارة: تغيّرت الزيارة أو مواعيدها من مكان آخر بعد فتح هذه النافذة. أغلقها وراجع آخر نسخة قبل الحذف.',
           )
           return
         }
         if (apiError.kind === 'forbidden') {
+          // رفض الكتابة وحدها لا يخفي ما يحق للمستخدم قراءته. تُعاد قراءة الزيارة: إن رُفضت القراءة أيضاً تُخفى الصفحة
           setStale(true)
           setError('لم تُحذف الزيارة: حسابك لا يملك صلاحية حذف الزيارات.')
+          void queryClient.invalidateQueries({ queryKey: ['patients', patient.id, 'visits', target.id] })
           return
         }
         setError(`لم تُحذف الزيارة. ${apiError.message}`)
@@ -110,13 +135,14 @@ export function VisitDeleteDialog({ visit, patient, onClose }: Props) {
 
   function close() {
     if (mutation.isPending || checking) return
-    setError(null)
+    // ما دامت النتيجة غير مؤكدة تبقى كذلك عند إعادة الفتح: لا DELETE ثانٍ قبل تحقق حاسم
+    if (!unverified) setError(null)
     setStale(false)
-    setUnverified(false)
     onClose()
   }
 
   const next = visit?.next_appointment
+  const attending = next ? ATTENDING.includes(next.status) : false
   const linked = visit?.appointment
   const when = (row: { appointment_date: string; appointment_time?: string | null }) => `${formatDay(row.appointment_date)}${row.appointment_time ? ` · ${formatTime(row.appointment_time)}` : ''}`
 
@@ -127,7 +153,7 @@ export function VisitDeleteDialog({ visit, patient, onClose }: Props) {
       confirmLabel={unverified ? 'التحقق من النتيجة' : 'حذف الزيارة'}
       pending={mutation.isPending || checking}
       error={error}
-      confirmDisabled={stale}
+      confirmDisabled={stale || (unverified === null && attending)}
       onConfirm={confirm}
       onCancel={close}
     >
@@ -149,7 +175,9 @@ export function VisitDeleteDialog({ visit, patient, onClose }: Props) {
             <li>{linked ? `يعود موعد ${when(linked)} الذي أكملته إلى «مجدول».` : 'زيارة مستقلة: لا موعد مكتمل يتغير.'}</li>
             <li>
               {next
-                ? ACTIVE.includes(next.status)
+                ? ATTENDING.includes(next.status)
+                  ? `المريض حاضر الآن لموعد المتابعة ${when(next)} الذي حددته (${label('appointment_status', next.status) ?? next.status}): لا يمكن حذف الزيارة حتى ينتهي هذا الموعد.`
+                  : next.status === 'scheduled'
                   ? `يُلغى موعد المتابعة القادم ${when(next)} الذي حددته.`
                   : `موعد المتابعة ${when(next)} (${label('appointment_status', next.status) ?? next.status}) يبقى كما هو.`
                 : 'لم تحدد موعد متابعة قادماً.'}
