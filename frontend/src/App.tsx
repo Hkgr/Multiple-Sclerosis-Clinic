@@ -27,6 +27,9 @@ const NewVisitPage = lazy(() => import('./features/visits/NewVisitPage'))
 const VisitSummaryPage = lazy(() => import('./features/visits/VisitSummaryPage'))
 const VisitEditPage = lazy(() => import('./features/visits/VisitEditPage'))
 const VisitComparePage = lazy(() => import('./features/visits/VisitComparePage'))
+const TreatmentFormPage = lazy(() => import('./features/treatments/TreatmentFormPage'))
+const TreatmentDetailsPage = lazy(() => import('./features/treatments/TreatmentDetailsPage'))
+const SwitchTreatmentPage = lazy(() => import('./features/treatments/SwitchTreatmentPage'))
 
 function RootLayout() {
   return (
@@ -69,11 +72,15 @@ const router = createBrowserRouter(
           <Route element={<RequirePermission permission={['patients.view', 'clinical.manage']} />}>
             <Route path="/patients/:patientId/visits/new" element={<NewVisitPage />} />
             <Route path="/patients/:patientId/visits/:visitId/edit" element={<VisitEditPage />} />
+            <Route path="/patients/:patientId/treatments/new" element={<TreatmentFormPage />} />
+            <Route path="/patients/:patientId/treatments/:treatmentId/edit" element={<TreatmentFormPage />} />
+            <Route path="/patients/:patientId/treatments/:treatmentId/switch" element={<SwitchTreatmentPage />} />
           </Route>
           {/* «compare» مسار ثابت يتقدّم على :visitId. الزيارتان معرّفان في العنوان (?a=&b=)، بلا بيانات مريض */}
           <Route element={<RequirePermission permission="patients.view" />}>
             <Route path="/patients/:patientId/visits/compare" element={<VisitComparePage />} />
             <Route path="/patients/:patientId/visits/:visitId" element={<VisitSummaryPage />} />
+            <Route path="/patients/:patientId/treatments/:treatmentId" element={<TreatmentDetailsPage />} />
           </Route>
           {/* العرض لمن يرى المرضى، والحجز وتغيير الحالة لمن يملك care.manage (والخادم يتحقق دائماً) */}
           <Route element={<RequirePermission permission="patients.view" />}>

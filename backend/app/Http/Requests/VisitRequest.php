@@ -20,7 +20,8 @@ class VisitRequest extends FormRequest
             'visit_type' => ['required', FormRules::lookup('visit_type')],
             ...FormRules::optional($full, [
                 'doctor_id' => ['integer', FormRules::doctor()],
-                'treatment_id' => ['integer', FormRules::ownedBy($this->route('patient')->id, 'treatments')],
+                // العلاج المحفوظ في الزيارة يبقى مقبولاً ولو حُذف لاحقاً، فلا يتعذر تعديل زيارة قديمة
+                'treatment_id' => ['integer', FormRules::ownedBy($this->route('patient')->id, 'treatments', $this->route('visit')?->treatment_id)],
                 'adherence' => [FormRules::lookup('visit_adherence')],
                 'weight_kg' => ['numeric', 'between:1,400'],
                 'employment_status' => [FormRules::lookup('employment_status')],

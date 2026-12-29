@@ -7,6 +7,7 @@ import { createParsed, patientKeys, type Created, type JsonRequest } from '../pa
 import type { UpdateBody } from '../patients/registration/patientValues'
 import { assessmentSchema } from '../patients/workspace/api'
 import { refreshPatient } from '../patients/workspace/api'
+import { fetchTreatments as fetchFullTreatments, treatmentKeys, type Treatment } from '../treatments/api'
 
 /*
  * الزيارة الطبية (4، docs/api/visits.md): POST واحد يحمل الزيارة وقوائمها وتقييمها العصبي وموعدها القادم،
@@ -33,6 +34,8 @@ export const visitSchema = z.object({
   doctor_id: number,
   doctor_name: text,
   treatment_id: number,
+  /** اسم العلاج وقت الزيارة للعرض، ولو حُذف العلاج لاحقاً */
+  treatment_name: text,
   adherence: text,
   weight_kg: number,
   employment_status: text,
@@ -69,28 +72,19 @@ const visitRowSchema = z.object({
 
 export type VisitRow = z.infer<typeof visitRowSchema>
 
-const treatmentSchema = z.object({
-  id: z.number(),
-  medication_name: z.string(),
-  dose_regimen: text,
-  start_date: text,
-  stop_date: text,
-  is_current: z.union([z.boolean(), z.number()]).transform(Boolean),
-})
-
-export type PatientTreatment = z.infer<typeof treatmentSchema>
+/** العلاج كما في سجل العلاجات (المخطط الكامل نفسه): الزيارة تختار منه ولا تغيّره */
+export type PatientTreatment = Treatment
 
 /** كل مفتاح يبدأ بـ ['patients', id]: إبطال ملف المريض بعد الحفظ يحدّثها معاً */
 export const visitKeys = {
   list: (patientId: number) => [...patientKeys.all, patientId, 'visits', 'list'] as const,
   one: (patientId: number, visitId: number) => [...patientKeys.all, patientId, 'visits', visitId] as const,
-  treatments: (patientId: number) => [...patientKeys.all, patientId, 'treatments'] as const,
+  /** قائمة العلاجات الكاملة نفسها التي يعرضها تبويب العلاجات: مفتاح واحد ومخطط واحد */
+  treatments: treatmentKeys.list,
 }
 
 /** علاجات المريض نفسه (الحالي أولاً)، لاختيار العلاج وقت الزيارة */
-export async function fetchTreatments(patientId: number): Promise<PatientTreatment[]> {
-  return (await getParsed(`/patients/${patientId}/treatments`, z.object({ data: z.array(treatmentSchema) }))).data
-}
+export const fetchTreatments = fetchFullTreatments
 
 /** كل زيارات المريض، الأحدث أولاً (والأحدث رقماً أولاً في اليوم نفسه) */
 export async function fetchVisits(patientId: number): Promise<VisitRow[]> {

@@ -24,6 +24,8 @@ class TreatmentRequest extends FormRequest
         return [
             'medication_id' => ['required', 'integer', Rule::exists('medications', 'id')],
             'is_current' => ['required', 'boolean'],
+            // التعديل الكامل (ومنه الإيقاف) يرسل بصمة النسخة التي فُتح عليها: TreatmentController::lockAsSeen
+            ...($full ? ['revision' => ['required', 'string', 'size:64']] : []),
             ...FormRules::optional($full, [
                 'medication_other' => ['string', 'max:150', Rule::requiredIf($isOther), Rule::prohibitedIf(! $isOther)],
                 'line_number' => ['integer', 'between:1,20'],
@@ -50,10 +52,14 @@ class TreatmentRequest extends FormRequest
 
     private function rituximab(bool $full): array
     {
+        $treatment = $this->route('treatment');
+        // العلاج السابق المحفوظ يبقى مقبولاً ولو حُذف لاحقاً، فلا يتعذر تعديل الملف
+        $kept = $treatment instanceof Treatment ? $treatment->rituximab()->value('previous_treatment_id') : null;
+
         return [
             'rituximab.target_disease' => ['required', FormRules::lookup('rituximab_target')],
             ...FormRules::optional($full, [
-                'rituximab.previous_treatment_id' => ['integer', FormRules::ownedBy($this->route('patient')->id, 'treatments')->whereNot('id', $this->route('treatment')->id ?? 0)],
+                'rituximab.previous_treatment_id' => ['integer', FormRules::ownedBy($this->route('patient')->id, 'treatments', $kept)->whereNot('id', $treatment->id ?? 0)],
                 'rituximab.weight_at_start_kg' => ['numeric', 'between:1,400'],
                 'rituximab.start_reason' => [FormRules::lookup('rituximab_reason')],
                 'rituximab.initial_regimen' => [FormRules::lookup('rituximab_regimen')],

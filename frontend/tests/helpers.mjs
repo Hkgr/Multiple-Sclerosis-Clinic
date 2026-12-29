@@ -188,6 +188,10 @@ const ROUTES = {
   'GET /api/patients/:id/attachments/:file/file': 'downloadAttachment',
   'DELETE /api/patients/:id/attachments/:file': 'deleteAttachment',
   'GET /api/patients/:id/treatments': 'treatments',
+  'POST /api/patients/:id/treatments': 'createTreatment',
+  'GET /api/patients/:id/treatments/:treatment': 'treatment',
+  'PUT /api/patients/:id/treatments/:treatment': 'updateTreatment',
+  'DELETE /api/patients/:id/treatments/:treatment': 'deleteTreatment',
   'GET /api/patients/:id/visits': 'visits',
   'POST /api/patients/:id/visits': 'createVisit',
   'GET /api/patients/:id/visits/:visit': 'visit',
@@ -205,6 +209,7 @@ function routeName(method, pathname) {
     .replace(/^(\/api\/patients\/:id\/assessments\/)\d+$/, '$1:assessment')
     .replace(/^(\/api\/patients\/:id\/diagnostic-tests\/)\d+$/, '$1:test')
     .replace(/^(\/api\/patients\/:id\/visits\/)\d+$/, '$1:visit')
+    .replace(/^(\/api\/patients\/:id\/treatments\/)\d+$/, '$1:treatment')
   return ROUTES[`${method} ${path}`]
 }
 
@@ -282,6 +287,10 @@ export async function pageFor({ api = {}, ...options } = {}) {
     downloadAttachment: () => ({ status: 200, body: '%PDF-1.4 synthetic', headers: { 'content-type': 'application/pdf' } }),
     deleteAttachment: () => ({ status: 204 }),
     treatments: () => ({ status: 200, json: { data: [] } }),
+    createTreatment: () => ({ status: 404, json: {} }),
+    treatment: () => ({ status: 404, json: {} }),
+    updateTreatment: () => ({ status: 404, json: {} }),
+    deleteTreatment: () => ({ status: 404, json: {} }),
     visits: () => ({ status: 200, json: { data: [] } }),
     createVisit: () => ({ status: 404, json: {} }),
     visit: () => ({ status: 404, json: {} }),
@@ -397,4 +406,15 @@ function safeJson(request) {
 /** جلسة مسجّلة مسبقاً بالصلاحيات المطلوبة */
 export function signedIn(permissions = user.permissions, role = user.role) {
   return () => ({ status: 200, json: { data: { ...user, role, permissions } } })
+}
+
+/** علاج اصطناعي كما يعيده TreatmentResource: كل الحقول، والقيم الفارغة null */
+export function treatmentRecord(overrides = {}) {
+  return {
+    id: 5, medication_id: 13, medication_name: 'Ocrelizumab', medication_other: null, is_current: true, line_number: null, dose_regimen: null,
+    start_date: null, drug_source: null, start_reason: null, relapses_1y_before: null, relapses_2y_before: null, edss_at_start: null,
+    gd_lesions_before: null, adherence: null, effectiveness: null, main_side_effect: null, stop_date: null, stop_reason: null, switch_type: null,
+    notes: null, rituximab: null, infusions_count: 0, medication_locked: false, revision: '0'.repeat(64), created_at: null, updated_at: null,
+    ...overrides,
+  }
 }

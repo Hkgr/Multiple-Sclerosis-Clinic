@@ -22,12 +22,13 @@ class VisitResource extends JsonResource
     {
         return DB::transaction(function () use ($request) {
             Patient::whereKey($this->resource->patient_id)->sharedLock()->first();
-            $visit = Visit::with([...Visit::LISTS, 'assessment.assessor:id,name', 'appointment', 'nextAppointment', 'doctor'])->find($this->resource->getKey());
+            $visit = Visit::with([...Visit::LISTS, 'assessment.assessor:id,name', 'appointment', 'nextAppointment', 'doctor', 'treatment.medication'])->find($this->resource->getKey());
             abort_if($visit === null, 404);
 
             return [
                 ...Arr::except($visit->attributesToArray(), ['patient_id', 'created_by', 'deleted_at']),
                 'doctor_name' => $visit->doctor?->name,
+                'treatment_name' => $visit->treatment ? ($visit->treatment->medication_other ?? $visit->treatment->medication->name_en) : null,
                 ...collect(Visit::LISTS)->mapWithKeys(fn ($list) => [
                     $list => $visit->$list->map(fn ($row) => Arr::except($row->attributesToArray(), 'visit_id'))->values(),
                 ]),

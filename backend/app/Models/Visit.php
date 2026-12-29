@@ -24,6 +24,12 @@ class Visit extends Model
         return ['visit_date' => 'date:Y-m-d', 'weight_kg' => 'float'];
     }
 
+    /** العلاج وقت الزيارة، ولو حُذف لاحقاً: اسمه يبقى في سجل الزيارة */
+    public function treatment(): BelongsTo
+    {
+        return $this->belongsTo(Treatment::class)->withTrashed();
+    }
+
     public function doctor(): BelongsTo
     {
         return $this->belongsTo(User::class);

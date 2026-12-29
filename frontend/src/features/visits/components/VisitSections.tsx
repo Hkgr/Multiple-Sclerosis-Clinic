@@ -89,11 +89,15 @@ function QuestionRow({ code, text, answers }: { code: string; text: string; answ
 
 type TreatmentState = { pending: boolean; error: string | null; onRetry: () => void; data: PatientTreatment[] | undefined }
 
-export function TreatmentSection({ lookups, treatments }: SectionProps & { treatments: TreatmentState }) {
+/** saved: العلاج المحفوظ في الزيارة المفتوحة للتعديل. إن حُذف من سجل العلاجات يبقى خياراً باسمه، فلا يُمحى من الزيارة بصمت */
+export function TreatmentSection({ lookups, treatments, saved }: SectionProps & { treatments: TreatmentState; saved?: { id: number; name: string | null } | null }) {
   const options: Option[] = (treatments.data ?? []).map((treatment) => ({
     value: String(treatment.id),
     label: [treatment.medication_name, treatment.dose_regimen, treatment.is_current ? 'العلاج الحالي' : 'علاج سابق'].filter(Boolean).join(' · '),
   }))
+  if (saved && treatments.data && !treatments.data.some((treatment) => treatment.id === saved.id)) {
+    options.push({ value: String(saved.id), label: `${saved.name ?? `علاج رقم ${saved.id}`} · محذوف من سجل العلاجات` })
+  }
   return (
     <div className={grid}>
       <div className="sm:col-span-2">
