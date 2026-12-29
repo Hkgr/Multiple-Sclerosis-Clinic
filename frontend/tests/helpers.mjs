@@ -187,6 +187,9 @@ const ROUTES = {
   'POST /api/patients/:id/attachments': 'uploadAttachment',
   'GET /api/patients/:id/attachments/:file/file': 'downloadAttachment',
   'DELETE /api/patients/:id/attachments/:file': 'deleteAttachment',
+  'GET /api/patients/:id/treatments': 'treatments',
+  'POST /api/patients/:id/visits': 'createVisit',
+  'GET /api/patients/:id/visits/:visit': 'visit',
 }
 
 function routeName(method, pathname) {
@@ -198,6 +201,7 @@ function routeName(method, pathname) {
     .replace(/^(\/api\/patients\/:id\/diagnoses\/)\d+$/, '$1:diagnosis')
     .replace(/^(\/api\/patients\/:id\/assessments\/)\d+$/, '$1:assessment')
     .replace(/^(\/api\/patients\/:id\/diagnostic-tests\/)\d+$/, '$1:test')
+    .replace(/^(\/api\/patients\/:id\/visits\/)\d+$/, '$1:visit')
   return ROUTES[`${method} ${path}`]
 }
 
@@ -274,6 +278,9 @@ export async function pageFor({ api = {}, ...options } = {}) {
     uploadAttachment: (route) => ({ status: 201, json: { data: attachment(31, route.request().postDataBuffer()) } }),
     downloadAttachment: () => ({ status: 200, body: '%PDF-1.4 synthetic', headers: { 'content-type': 'application/pdf' } }),
     deleteAttachment: () => ({ status: 204 }),
+    treatments: () => ({ status: 200, json: { data: [] } }),
+    createVisit: () => ({ status: 404, json: {} }),
+    visit: () => ({ status: 404, json: {} }),
     ...api,
   }
 

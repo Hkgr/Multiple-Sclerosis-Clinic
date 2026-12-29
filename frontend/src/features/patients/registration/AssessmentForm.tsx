@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { CircleAlert, LoaderCircle, RotateCcw, TriangleAlert } from 'lucide-react'
-import { FormProvider, useForm, useWatch, type FieldPath } from 'react-hook-form'
+import { FormProvider, useForm, type FieldPath } from 'react-hook-form'
 import { toast } from 'sonner'
-import { CheckboxField, RadioChips, SelectField, TextField, type Option } from '../../../components/form/fields'
+import { RadioChips, SelectField, TextField, type Option } from '../../../components/form/fields'
 import { focusFirstInvalid } from '../../../components/form/formUtils'
 import { toApiError } from '../../../lib/apiError'
 import { clinicToday } from '../../../lib/format'
@@ -17,22 +17,27 @@ import { refreshPatient, updateAssessment, type AssessmentRecord } from '../work
 import {
   ASSESSMENT_LABELS,
   assessmentFormSchema,
-  EDSS_VALUES,
   emptyAssessmentForm,
-  FS_SCORES,
-  POWER_SCORES,
   STANDALONE_CONTEXTS,
   toAssessmentPayload,
   toAssessmentUpdate,
   valuesFromAssessment,
   type AssessmentFormValues,
 } from './assessmentValues'
+import {
+  assessmentGrid,
+  assessmentSubheading,
+  EdssField,
+  FsScoreFields,
+  PowerFields,
+  T25fwAndScales,
+  VisionFields,
+  WalkingFields,
+} from './AssessmentFields'
 import type { UpdateBody } from './patientValues'
 
-const scoreOptions = (max: number): Option[] => Array.from({ length: max + 1 }, (_, value) => ({ value: String(value), label: String(value) }))
-const edssOptions: Option[] = EDSS_VALUES.map((value) => ({ value, label: value === '0' ? '0' : Number(value).toFixed(1) }))
-const grid = 'grid grid-cols-1 gap-x-5 gap-y-5 sm:grid-cols-2 lg:grid-cols-4'
-const subheading = 'col-span-full mt-2 border-t border-navy-800/[0.06] pt-5 text-sm font-semibold first:mt-0 first:border-0 first:pt-0'
+const grid = assessmentGrid
+const subheading = assessmentSubheading
 
 type Status =
   | { kind: 'idle' }
@@ -108,7 +113,6 @@ export function AssessmentForm({ patient, lookups, mode = 'registration', record
     resolver: zodResolver(assessmentFormSchema),
     shouldFocusError: false,
   })
-  const unable = useWatch({ control: form.control, name: 't25fw_unable' })
   const mutation = useMutation({
     retry: false,
     mutationFn: async (current: Attempt) => {
@@ -250,49 +254,18 @@ export function AssessmentForm({ patient, lookups, mode = 'registration', record
           <TextField name="assessment_date" label="تاريخ التقييم" type="date" required min="1950-01-02" max={clinicToday()} />
           {doctors.length > 0 && <SelectField name="assessed_by" label="الفاحص" options={doctors} />}
 
-          <p className={subheading}>درجات المنظومات الوظيفية (Kurtzke FS)</p>
-          {FS_SCORES.map((score) => (
-            <SelectField key={score.name} name={score.name} label={`${score.label} (0–${score.max})`} options={scoreOptions(score.max)} ltrOptions />
-          ))}
-
-          <RadioChips className="col-span-full" name="edss" legend="EDSS (درجة واحدة، يحددها الفاحص)" options={edssOptions} allowClear ltrLabels />
+          <FsScoreFields />
+          <EdssField />
 
           <p className={subheading}>المشي والقوة العضلية</p>
-          <TextField name="walking_distance_m" label="أقصى مسافة مشي بلا راحة أو مساعدة" ltr inputMode="numeric" unit="م" />
-          <SelectField className="sm:col-span-1 lg:col-span-3" name="walking_aid" label="وسيلة المساعدة" options={options('walking_aid')} />
-          {POWER_SCORES.map((score) => (
-            <SelectField key={score.name} name={score.name} label={`القوة: ${score.label} (من 5)`} options={scoreOptions(5)} ltrOptions />
-          ))}
+          <WalkingFields options={options} />
+          <PowerFields />
 
           <p className={subheading}>البصر</p>
-          <TextField name="visual_acuity_right" label="حدة البصر يمين (عشري)" ltr inputMode="decimal" hint="1.0 تعادل 6/6" />
-          <TextField name="visual_acuity_left" label="حدة البصر يسار (عشري)" ltr inputMode="decimal" />
-          <SelectField name="color_vision_right" label="رؤية الألوان يمين" options={options('color_vision')} />
-          <SelectField name="color_vision_left" label="رؤية الألوان يسار" options={options('color_vision')} />
-          <RadioChips
-            name="rapd"
-            legend="RAPD"
-            options={[
-              { value: 'yes', label: 'نعم' },
-              { value: 'no', label: 'لا' },
-            ]}
-            allowClear
-          />
+          <VisionFields options={options} />
 
           <p className={subheading}>Timed 25-Foot Walk وSDMT وPHQ-9</p>
-          <div className="col-span-full">
-            <CheckboxField name="t25fw_unable" label="غير قادر على إجراء T25FW" hint="يُسجَّل كنتيجة، ولا تُرسل الخطوات والأزمنة معه." />
-          </div>
-          {!unable && (
-            <>
-              <TextField name="t25fw_steps" label="عدد الخطوات" ltr inputMode="numeric" />
-              <TextField name="t25fw_trial1_sec" label="المحاولة 1" ltr inputMode="decimal" unit="ث" />
-              <TextField name="t25fw_trial2_sec" label="المحاولة 2" ltr inputMode="decimal" unit="ث" />
-              <span className="hidden lg:block" aria-hidden="true" />
-            </>
-          )}
-          <TextField name="sdmt_correct" label="SDMT (إجابات صحيحة)" ltr inputMode="numeric" />
-          <SelectField className="lg:col-span-2" name="phq9_severity" label="PHQ-9: شدة الأعراض (إن أُجري)" options={options('phq9_severity')} ltrOptions />
+          <T25fwAndScales options={options} />
           <TextField name="notes" label="ملاحظات" multiline className="col-span-full" />
         </fieldset>
 

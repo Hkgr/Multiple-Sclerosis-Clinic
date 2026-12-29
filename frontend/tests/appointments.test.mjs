@@ -441,7 +441,9 @@ test('reception: counts from the whole day, cards and tabs filter, attendance �
     await rami.getByRole('button', { name: 'تسجيل الحضور' }).click()
     await page.getByText('سُجّل الحضور، والمريض في الانتظار.').waitFor()
     await rami.getByRole('button', { name: 'إدخال إلى الطبيب' }).click()
-    await rami.getByRole('button', { name: 'إعادة إلى الانتظار' }).click()
+    // عند الطبيب: الإجراء الأساسي للطبيب «بدء زيارة» (رابط لا يغيّر الحالة)، والإعادة إلى الانتظار في «المزيد»
+    assert.match(await rami.getByRole('link', { name: 'بدء زيارة' }).getAttribute('href'), /^\/patients\/14\/visits\/new\?appointment=\d+$/)
+    await openMenu(rami, page, 'إعادة إلى الانتظار')
     await rami.getByRole('button', { name: 'إدخال إلى الطبيب' }).waitFor()
     assert.deepEqual(requestsTo(calls, 'appointmentStatus').map((request) => request.json.status), ['waiting', 'with_doctor', 'waiting'])
     await eventually(async () => (await counts())['في الانتظار'] === '2' && (await counts()).مجدول === '1', 'counts follow the change')

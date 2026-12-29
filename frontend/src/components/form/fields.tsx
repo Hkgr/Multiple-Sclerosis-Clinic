@@ -43,7 +43,7 @@ type TextFieldProps = {
   /** LTR للأرقام والهواتف والرموز */
   ltr?: boolean
   inputMode?: 'text' | 'numeric' | 'decimal' | 'tel'
-  type?: 'text' | 'date' | 'month'
+  type?: 'text' | 'date' | 'month' | 'time'
   min?: string
   max?: string
   autoComplete?: string

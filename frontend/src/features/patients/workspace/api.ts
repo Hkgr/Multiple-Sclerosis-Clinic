@@ -114,7 +114,7 @@ export async function fetchPatientAlerts(id: number): Promise<PatientAlert[]> {
 
 /* ───────────── التقييمات العصبية ───────────── */
 
-const assessmentSchema = z.object({
+export const assessmentSchema = z.object({
   id: z.number(),
   assessment_date: z.string(),
   context: z.string(),

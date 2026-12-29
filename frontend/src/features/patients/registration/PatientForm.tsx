@@ -3,10 +3,10 @@ import { flushSync } from 'react-dom'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { CircleAlert, LoaderCircle, RotateCcw, TriangleAlert } from 'lucide-react'
-import { FormProvider, useForm, type FieldErrors } from 'react-hook-form'
+import { FormProvider, useForm } from 'react-hook-form'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
-import { focusFirstInvalid } from '../../../components/form/formUtils'
+import { errorPaths, focusFirstInvalid } from '../../../components/form/formUtils'
 import { GuardDialog } from '../../../components/form/LeaveDialog'
 import { Section } from '../../../components/form/Section'
 import { SectionNav, type NavSection } from '../../../components/form/SectionNav'
@@ -41,18 +41,6 @@ const SECTIONS: SectionConfig[] = [
 ]
 
 const anchor = (id: string) => `section-${id}`
-
-/** كل مسارات الأخطاء في النموذج، بما فيها المتداخلة */
-function errorPaths(errors: FieldErrors, prefix = ''): string[] {
-  const paths: string[] = []
-  for (const [key, value] of Object.entries(errors)) {
-    if (!value || typeof value !== 'object') continue
-    const path = prefix ? `${prefix}.${key}` : key
-    if ('message' in value && typeof value.message === 'string') paths.push(path)
-    else paths.push(...errorPaths(value as FieldErrors, path))
-  }
-  return paths
-}
 
 type Banner =
   | { kind: 'error'; message: string }

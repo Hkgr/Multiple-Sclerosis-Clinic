@@ -1,10 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { CalendarClock, Eye, FolderOpen, LoaderCircle, MoreHorizontal, Pencil } from 'lucide-react'
+import { CalendarClock, Eye, FolderOpen, LoaderCircle, MoreHorizontal, Pencil, Stethoscope } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { usePermissions } from '../../auth/hooks'
 import { useLookupLabel } from '../../lookups/hooks'
-import { canEdit, staleConfirmation, statusActions, type StatusAction } from '../actions'
+import { canEdit, canStartVisit, staleConfirmation, statusActions, visitStart, type StatusAction } from '../actions'
 import type { Appointment } from '../api'
 import { formatDay } from '../dates'
 import type { useStatusChange } from '../hooks'
@@ -34,7 +34,9 @@ export function AppointmentActions({ appointment, today, statusChange, onOpen, s
   const changed = confirming !== null && confirming.snapshot.revision !== appointment.revision
   const pending = statusChange.isPending(appointment.id)
   const actions = manage ? statusActions(appointment, today) : []
-  const primary = actions.find((action) => action.primary)
+  // موعد متابعة اليوم والمريض عند الطبيب: الإجراء الأساسي للطبيب بدء الزيارة. فتحها لا يغيّر حالة الموعد
+  const visit = canStartVisit(appointment, today) && can('clinical.manage')
+  const primary = visit ? undefined : actions.find((action) => action.primary)
   const rest = actions.filter((action) => action !== primary)
   const name = `${appointment.patient.code}، ${formatDay(appointment.appointment_date, { year: false })}`
 
@@ -57,6 +59,16 @@ export function AppointmentActions({ appointment, today, statusChange, onOpen, s
 
   return (
     <div className="flex items-center justify-end gap-1.5" role="group" aria-label={`إجراءات موعد ${name}`}>
+      {visit && (
+        <Link
+          to={`/patients/${appointment.patient.id}/visits/new?appointment=${appointment.id}`}
+          state={{ from: 'reception', appointment: visitStart(appointment) }}
+          className={rowPrimary}
+        >
+          <Stethoscope className="size-3.5" aria-hidden="true" />
+          بدء زيارة
+        </Link>
+      )}
       {primary && (
         <button type="button" className={rowPrimary} disabled={pending} onClick={() => apply(primary)}>
           {pending && <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />}

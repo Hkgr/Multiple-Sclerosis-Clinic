@@ -57,6 +57,21 @@ export function statusActions(appointment: Appointment, today: string): StatusAc
   return []
 }
 
+/** بدء زيارة من الاستقبال: موعد متابعة اليوم والمريض عند الطبيب، لم يكتمل. التسريب لا يُكمَل بزيارة */
+export const canStartVisit = (appointment: Appointment, today: string) =>
+  appointment.appointment_type === 'follow_up' && appointment.status === 'with_doctor' && appointment.appointment_date === today && !isDone(appointment)
+
+/** ما يُمرَّر مع رابط بدء الزيارة: الموعد كما عُرض (ببصمته)، دون بيانات المريض */
+export const visitStart = (appointment: Appointment) => ({
+  id: appointment.id,
+  revision: appointment.revision,
+  appointment_date: appointment.appointment_date,
+  appointment_time: appointment.appointment_time,
+  appointment_type: appointment.appointment_type,
+  visit_type: appointment.visit_type ?? null,
+  status: appointment.status,
+})
+
 /** التعديل وإعادة الجدولة: لكل موعد لم يتم بزيارة أو تسريبة */
 export const canEdit = (appointment: Appointment) => !isDone(appointment)
 

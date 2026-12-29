@@ -15,13 +15,15 @@ type SectionNavProps = {
   sections: NavSection[]
   /** يفتح القسم إن كان مطوياً قبل الانتقال إليه */
   onGo: (id: string) => void
+  /** موضع التثبيت على الشاشات الكبيرة، تحت شريط ثابت في الصفحة إن وُجد */
+  stickyClass?: string
 }
 
 /**
  * قائمة الأقسام: عمود ثابت على الشاشات الكبيرة، وشريط أفقي قابل للتمرير على الجوال.
  * القسم الظاهر حالياً يحمل aria-current.
  */
-export function SectionNav({ sections, onGo }: SectionNavProps) {
+export function SectionNav({ sections, onGo, stickyClass = 'lg:top-6' }: SectionNavProps) {
   const [current, setCurrent] = useState(sections[0]?.id)
   const ids = sections.map((section) => section.id).join(' ')
 
@@ -39,7 +41,7 @@ export function SectionNav({ sections, onGo }: SectionNavProps) {
   }, [ids])
 
   return (
-    <nav aria-label="أقسام النموذج" className="lg:sticky lg:top-6">
+    <nav aria-label="أقسام النموذج" className={`lg:sticky ${stickyClass}`}>
       <ol className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1 lg:mx-0 lg:flex-col lg:gap-0.5 lg:overflow-visible lg:px-0">
         {sections.map((section) => {
           const active = section.id === current
