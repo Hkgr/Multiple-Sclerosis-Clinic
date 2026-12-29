@@ -36,6 +36,8 @@ class LabPanelRequest extends FormRequest
                 'interpretation' => ['string', 'max:5000'],
                 'results' => ['array'],
             ]),
+            // التعديل كامل بالبصمة التي رآها المستخدم (LabPanel::revision)
+            ...($current !== null ? ['revision' => ['required', 'string', 'size:64']] : []),
             'results.*.code' => ['required', 'distinct', Rule::in($this->tests()->keys())],
             'results.*.value' => ['required'],
         ];
@@ -50,7 +52,10 @@ class LabPanelRequest extends FormRequest
 
             $results = collect($this->input('results'));
 
-            if ($results->isEmpty() && ! $this->filled('other_tests') && $this->input('recent_infection') === null) {
+            // سجل جديد يحتاج نتيجة أو تحاليل أخرى أو قيمة للعدوى الحديثة (التفسير وحده لا يكفي).
+            // سجل قائم بقي فيه التفسير وحده (بعد إفراغ CBC من جلسة التسريب مثلاً) يبقى قابلاً للتعديل دون فقدان محتواه
+            $existing = $this->route('lab') instanceof LabPanel && $this->filled('interpretation');
+            if ($results->isEmpty() && ! $this->filled('other_tests') && $this->input('recent_infection') === null && ! $existing) {
                 $validator->errors()->add('results', __('validation.empty_labs'));
             }
 

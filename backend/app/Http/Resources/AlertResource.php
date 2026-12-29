@@ -14,6 +14,8 @@ class AlertResource extends JsonResource
         return [
             ...$this->only(['id', 'level', 'rule', 'details']),
             'message' => $this->message(),
+            // تنبيه حد تحليل يخص تحليلاً محدداً (subject = رقم التحليل:الرمز)، فيُربط به بدقة. غيره بلا تحليل
+            'lab_panel_id' => $this->rule === 'lab_limit' ? (int) strstr((string) $this->subject, ':', true) : null,
             'patient' => $this->patient->only(['id', 'code', 'full_name']),
             'is_read' => (bool) $this->is_read,
             'raised_at' => $this->raised_at,
