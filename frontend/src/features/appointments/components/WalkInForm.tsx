@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, CircleAlert, LoaderCircle } from 'lucide-react'
 import { toApiError } from '../../../lib/apiError'
-import { clinicToday } from '../../../lib/format'
+import { clinicToday, formatTime } from '../../../lib/format'
 import { formatDay } from '../dates'
 import { isUncertain } from '../../patients/api'
 import { lookupOptions, useLookupLabel, useLookups } from '../../lookups/hooks'
@@ -101,6 +101,29 @@ export function WalkInForm({ onDone, onBusyChange }: { onDone: () => void; onBus
     }
   }
 
+  /** الموعد الذي أعاده الخادم ما زال كما حُجز: المريض والتاريخ والنوع ونوع الزيارة والوقت (بعد توحيد القيم الفارغة وصيغة الوقت) */
+  function matchesAttempt(appointment: Appointment, attempt: BookingAttempt) {
+    const { body } = attempt
+    return (
+      appointment.patient.id === attempt.patientId &&
+      appointment.appointment_date === body.appointment_date &&
+      appointment.appointment_type === body.appointment_type &&
+      (appointment.visit_type || null) === (body.visit_type || null) &&
+      formatTime(appointment.appointment_time ?? null) === formatTime(body.appointment_time ?? null)
+    )
+  }
+
+  /** ما صار إليه الموعد، ليراجعه المستخدم قبل أي حضور */
+  function describe(appointment: Appointment) {
+    return [
+      label('appointment_type', appointment.appointment_type),
+      appointment.visit_type ? label('visit_type', appointment.visit_type) : null,
+      formatTime(appointment.appointment_time ?? null) ?? 'بلا وقت',
+    ]
+      .filter(Boolean)
+      .join('، ')
+  }
+
   async function markArrived(appointment: Appointment) {
     if (arriving.current) return
     arriving.current = true
@@ -147,7 +170,15 @@ export function WalkInForm({ onDone, onBusyChange }: { onDone: () => void; onBus
       const { record } = await create.mutateAsync(attempt)
       if (!current(attempt.patientId)) return
       // الموعد محفوظ وهو هذه المحاولة، لكن إعادة المحاولة تعيده بحالته الآن: ربما غيّرته محطة أخرى منذ حُجز
-      const next = stateOf(record)
+      const state = stateOf(record)
+      // ما زال مجدولاً لليوم لكنه لم يعد ما حُجز (نوعه أو نوع زيارته أو وقته): يُعرض للمراجعة ولا حضور تلقائي
+      const next =
+        state.kind === 'arrive' && !matchesAttempt(record, attempt)
+          ? {
+              kind: 'review' as const,
+              message: `تغيّر هذا الموعد من محطة أخرى بعد حجزه، وصار: ${describe(record)}. لم يُسجَّل الحضور؛ راجعه، وسجّل الحضور عليه صراحة من مواعيد اليوم إن كان هو المقصود.`,
+            }
+          : state
       if (next.kind === 'done') {
         setStep({ kind: 'done', appointment: record })
         return

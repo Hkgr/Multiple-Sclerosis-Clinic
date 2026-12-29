@@ -441,7 +441,9 @@ test('reception: counts from the whole day, cards and tabs filter, attendance �
     await rami.getByRole('button', { name: 'تسجيل الحضور' }).click()
     await page.getByText('سُجّل الحضور، والمريض في الانتظار.').waitFor()
     await rami.getByRole('button', { name: 'إدخال إلى الطبيب' }).click()
-    await rami.getByRole('button', { name: 'إعادة إلى الانتظار' }).click()
+    // عند الطبيب: الإجراء الأساسي للطبيب «بدء زيارة» (رابط لا يغيّر الحالة)، والإعادة إلى الانتظار في «المزيد»
+    assert.match(await rami.getByRole('link', { name: 'بدء زيارة' }).getAttribute('href'), /^\/patients\/14\/visits\/new\?appointment=\d+$/)
+    await openMenu(rami, page, 'إعادة إلى الانتظار')
     await rami.getByRole('button', { name: 'إدخال إلى الطبيب' }).waitFor()
     assert.deepEqual(requestsTo(calls, 'appointmentStatus').map((request) => request.json.status), ['waiting', 'with_doctor', 'waiting'])
     await eventually(async () => (await counts())['في الانتظار'] === '2' && (await counts()).مجدول === '1', 'counts follow the change')
@@ -1303,6 +1305,64 @@ test('walk-in replay: an appointment changed by another workstation between the 
       }
       assert.equal(calls.createAppointment, 2, `${name}: one verification`)
       assert.equal(server.state.rows.filter((item) => item.patient.id === 11 && item.appointment_type === 'infusion').length, 2, `${name}: no second booking (one older cancelled row)`)
+    } finally {
+      await context.close()
+    }
+  }
+})
+
+test('walk-in replay: a booking still scheduled for today but changed in type, visit type or time is shown for review, never attended; the same booking (time as HH:MM:SS) is attended once', async () => {
+  const cases = [
+    ['time changed', { appointment_time: '12:30' }, 'متابعة، أولى، 12:30'],
+    ['visit type changed', { visit_type: 'urgent' }, 'متابعة، طارئة، 11:00'],
+    ['visit type removed', { visit_type: null }, 'متابعة، 11:00'],
+    ['time removed', { appointment_time: null }, 'متابعة، أولى، بلا وقت'],
+    ['type changed', { appointment_type: 'infusion', visit_type: null }, 'تسريب، 11:00'],
+    ['unchanged', { appointment_time: '11:00:00' }, 'arrive'],
+  ]
+  for (const [name, change, expected] of cases) {
+    const server = appointmentServer()
+    const { context, page, calls } = await pageFor({
+      reducedMotion: 'reduce',
+      api: {
+        user: signedIn(NURSE),
+        ...server.api,
+        createAppointment: (route, count) => {
+          const result = server.api.createAppointment(route)
+          return count === 1 ? 'abort' : result
+        },
+      },
+    })
+    try {
+      await page.goto(`${base}/reception`)
+      await page.getByRole('button', { name: 'تسجيل حضور دون موعد مسبق' }).click()
+      const form = drawer(page)
+      await form.getByRole('combobox', { name: 'المريض' }).fill('سلمى')
+      await form.getByRole('option', { name: /سلمى اختبار/ }).click()
+      await form.getByRole('radio', { name: 'متابعة' }).check()
+      await form.getByLabel('نوع الزيارة').selectOption('first')
+      await form.getByLabel('وقت الموعد (اختياري)').fill('11:00')
+      await form.getByRole('button', { name: 'حجز لليوم وتسجيل الحضور' }).click()
+      await form.getByText('لم يتأكد الحجز', { exact: false }).waitFor()
+      const booked = server.state.rows.at(-1)
+      assert.deepEqual(
+        [booked.appointment_type, booked.visit_type, booked.appointment_time, booked.status],
+        ['follow_up', 'first', '11:00', 'scheduled'],
+        `${name}: the frozen attempt was saved`,
+      )
+      server.set(booked.id, change)
+      const before = { ...server.state.rows.find((item) => item.id === booked.id) }
+      await form.getByRole('button', { name: 'التحقق من الحجز' }).click()
+      if (expected === 'arrive') {
+        await form.getByRole('button', { name: 'تم', exact: true }).waitFor()
+        assert.equal(calls.appointmentStatus, 1, `${name}: attendance once`)
+        assert.equal(server.state.rows.find((item) => item.id === booked.id).status, 'waiting')
+      } else {
+        await form.getByRole('alert').filter({ hasText: `تغيّر هذا الموعد من محطة أخرى بعد حجزه، وصار: ${expected}.` }).waitFor()
+        assert.equal(calls.appointmentStatus, 0, `${name}: no attendance sent`)
+        assert.deepEqual(server.state.rows.find((item) => item.id === booked.id), before, `${name}: the current booking is kept`)
+      }
+      assert.equal(calls.createAppointment, 2, `${name}: one verification, no second booking`)
     } finally {
       await context.close()
     }

@@ -36,7 +36,10 @@ class AppointmentPlanner
         }
     }
 
-    /** موعد ذلك اليوم من النوع نفسه يصبح "تم". */
+    /**
+     * موعد ذلك اليوم من النوع نفسه يصبح "تم": الموعد النشط أولاً، ولا يغلب موعدٌ سُجّل غيابه موعداً نشطاً.
+     * (الزيارة الجديدة من الواجهة تختار موعدها صراحة؛ هذا لإنشاء زيارة دون اختيار، ولا يُستدعى عند تعديل زيارة.)
+     */
     public function complete(Visit|Infusion $record, string $date): void
     {
         $column = $this->column($record);
@@ -47,7 +50,8 @@ class AppointmentPlanner
 
         $this->release($record);
         Appointment::where(['patient_id' => $record->patient_id, 'appointment_type' => $this->type($record), 'appointment_date' => $date])
-            ->whereNull($column)->where('status', '<>', 'cancelled')->oldest('id')->first()
+            ->whereNull($column)->whereNull($record instanceof Visit ? 'infusion_id' : 'visit_id')->whereIn('status', [...Appointment::ACTIVE, 'missed'])
+            ->orderByRaw("status = 'missed'")->oldest('id')->first()
             ?->update([$column => $record->id, 'status' => 'completed']);
     }
 

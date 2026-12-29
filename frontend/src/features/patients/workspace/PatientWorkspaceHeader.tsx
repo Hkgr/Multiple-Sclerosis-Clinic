@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { ArrowRight, BellRing, CalendarClock, CalendarDays, Gauge, History, Pencil, Pill, Printer, UserRound } from 'lucide-react'
+import { ArrowRight, BellRing, CalendarClock, CalendarDays, Gauge, History, Pencil, Pill, Printer, Stethoscope, UserRound } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { Card, RetryButton, Skeleton } from '../../../components/ui/PageState'
 import { ageFrom, formatCount, formatEdss, formatPartialDate } from '../../../lib/format'
@@ -14,6 +14,9 @@ import { Badge, NotRecorded } from './ui'
 
 const headerAction =
   'inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-navy-800/15 bg-white px-3.5 text-sm font-medium text-navy-800 transition-colors hover:border-navy-800/30 hover:bg-mist-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500'
+
+const headerPrimary =
+  'inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-navy-800 px-3.5 text-sm font-semibold text-white transition-colors hover:bg-navy-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500'
 
 /** الرقم الوطني في الرأس مخفياً دائماً: آخر 3 للرقم الطويل فقط. الإظهار في «البيانات الشخصية» */
 function MaskedNationalId({ value }: { value: string }) {
@@ -123,6 +126,12 @@ export function PatientWorkspaceHeader({ patient }: { patient: PatientRecord }) 
             <ArrowRight className="size-4" aria-hidden="true" />
             العودة إلى المرضى
           </Link>
+          {can('patients.view') && can('clinical.manage') && (
+            <Link to={`/patients/${patient.id}/visits/new`} state={{ from: 'workspace' }} className={headerPrimary}>
+              <Stethoscope className="size-4" aria-hidden="true" />
+              زيارة جديدة
+            </Link>
+          )}
           {can('patients.manage') && (
             <Link to={`/patients/${patient.id}/edit`} className={headerAction}>
               <Pencil className="size-4" aria-hidden="true" />

@@ -23,6 +23,8 @@ const PatientEditPage = lazy(() => import('./features/patients/records/PatientEd
 const PatientCardPage = lazy(() => import('./features/patients/records/PatientCardPage'))
 const AppointmentsPage = lazy(() => import('./features/appointments/AppointmentsPage'))
 const ReceptionPage = lazy(() => import('./features/appointments/ReceptionPage'))
+const NewVisitPage = lazy(() => import('./features/visits/NewVisitPage'))
+const VisitSummaryPage = lazy(() => import('./features/visits/VisitSummaryPage'))
 
 function RootLayout() {
   return (
@@ -60,6 +62,13 @@ const router = createBrowserRouter(
           </Route>
           <Route element={<RequirePermission permission={['patients.view', 'patients.manage']} />}>
             <Route path="/patients/:patientId/edit" element={<PatientEditPage />} />
+          </Route>
+          {/* الزيارة الطبية: الإدخال لمن يرى المرضى ويملك clinical.manage معاً، والملخص لمن يرى المرضى. المسار بالمعرّفات الداخلية فقط */}
+          <Route element={<RequirePermission permission={['patients.view', 'clinical.manage']} />}>
+            <Route path="/patients/:patientId/visits/new" element={<NewVisitPage />} />
+          </Route>
+          <Route element={<RequirePermission permission="patients.view" />}>
+            <Route path="/patients/:patientId/visits/:visitId" element={<VisitSummaryPage />} />
           </Route>
           {/* العرض لمن يرى المرضى، والحجز وتغيير الحالة لمن يملك care.manage (والخادم يتحقق دائماً) */}
           <Route element={<RequirePermission permission="patients.view" />}>

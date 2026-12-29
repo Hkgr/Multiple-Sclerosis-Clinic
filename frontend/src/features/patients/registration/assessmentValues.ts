@@ -110,21 +110,14 @@ export function hasResult(values: AssessmentFormValues) {
   })
 }
 
-export const assessmentFormSchema = z.custom<AssessmentFormValues>().superRefine((values, context) => {
-  const add = (path: string, message: string) => context.addIssue({ code: 'custom', path: [path], message })
+/** حدود القيم كما في FormRules::assessment، للتقييم المستقل وللتقييم داخل الزيارة */
+export function checkAssessmentValues(values: AssessmentFormValues, add: (field: keyof AssessmentFormValues, message: string) => void) {
   const number = (field: keyof AssessmentFormValues, min: number, max: number, integer: boolean) => {
     const text = clean(String(values[field]))
     if (text === '') return
     if (!(integer ? INTEGER : DECIMAL).test(text)) add(field, integer ? 'أدخل رقماً صحيحاً.' : 'أدخل رقماً.')
     else if (Number(text) < min || Number(text) > max) add(field, `القيمة بين ${min} و${max}.`)
   }
-
-  const date = clean(values.assessment_date)
-  if (date === '') add('assessment_date', 'أدخل تاريخ التقييم.')
-  else if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) add('assessment_date', 'أدخل تاريخاً صحيحاً.')
-  else if (date <= '1950-01-01') add('assessment_date', 'التاريخ قديم جداً.')
-  else if (date > clinicToday()) add('assessment_date', 'التاريخ لا يمكن أن يكون في المستقبل.')
-
   number('walking_distance_m', 0, 60000, true)
   number('visual_acuity_right', 0, 2, false)
   number('visual_acuity_left', 0, 2, false)
@@ -135,6 +128,21 @@ export const assessmentFormSchema = z.custom<AssessmentFormValues>().superRefine
     number('t25fw_trial2_sec', 0.1, 999, false)
   }
   if (clean(values.notes).length > 5000) add('notes', 'الحد الأقصى 5000 محرف.')
+}
+
+/** في التقييم داخل الزيارة: هل فيه ما يُرسل (نتيجة، أو ملاحظة)؟ كما في Assessments::isEmpty */
+export const hasAssessmentContent = (values: AssessmentFormValues) => hasResult(values) || clean(values.notes) !== ''
+
+export const assessmentFormSchema = z.custom<AssessmentFormValues>().superRefine((values, context) => {
+  const add = (path: string, message: string) => context.addIssue({ code: 'custom', path: [path], message })
+
+  const date = clean(values.assessment_date)
+  if (date === '') add('assessment_date', 'أدخل تاريخ التقييم.')
+  else if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) add('assessment_date', 'أدخل تاريخاً صحيحاً.')
+  else if (date <= '1950-01-01') add('assessment_date', 'التاريخ قديم جداً.')
+  else if (date > clinicToday()) add('assessment_date', 'التاريخ لا يمكن أن يكون في المستقبل.')
+
+  checkAssessmentValues(values, add)
   if (!hasResult(values)) add('edss', 'أدخل نتيجة واحدة على الأقل: التاريخ والفاحص والملاحظات وحدها لا تكفي.')
 })
 

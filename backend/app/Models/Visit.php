@@ -54,6 +54,12 @@ class Visit extends Model
     }
 
     /** الموعد القادم الذي حددته هذه الزيارة */
+    /** الموعد الذي أكملته هذه الزيارة */
+    public function appointment(): HasOne
+    {
+        return $this->hasOne(Appointment::class, 'visit_id');
+    }
+
     public function nextAppointment(): HasOne
     {
         return $this->hasOne(Appointment::class, 'source_visit_id')->where('status', '<>', 'cancelled')->latest('id');
