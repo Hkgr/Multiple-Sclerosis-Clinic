@@ -16,6 +16,8 @@ class AppointmentResource extends JsonResource
         return [
             ...$this->only(['id', 'appointment_type', 'visit_type', 'appointment_time', 'status', 'visit_id', 'infusion_id', 'notes']),
             'appointment_date' => $this->appointment_date->toDateString(),
+            // يُرسل مع كل تعديل أو تغيير حالة (Appointment::revision)
+            'revision' => $this->resource->revision(),
             'infusion' => $this->infusion, // لمواعيد التسريب، يضيفها AppointmentController
             'patient' => [
                 ...$patient->only(['id', 'code', 'full_name', 'sex', 'birth_year', 'phone']),

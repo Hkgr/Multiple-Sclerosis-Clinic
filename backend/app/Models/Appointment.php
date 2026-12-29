@@ -40,6 +40,31 @@ class Appointment extends Model
             ->exists();
     }
 
+    /** الحقول التي تحدد ما يراه المستخدم ويقرر عليه: كل تعديل أو تغيير حالة أو إكمال يغيّر البصمة */
+    private const REVISION_FIELDS = ['id', 'patient_id', 'appointment_date', 'appointment_time', 'appointment_type', 'visit_type', 'status', 'visit_id', 'infusion_id', 'notes'];
+
+    /**
+     * بصمة الموعد كما هو محفوظ (كما في Diagnosis::revision). التعديل وتغيير الحالة يرسلان البصمة التي رآها المستخدم،
+     * فلا يُكتب فوق تغيير من محطة أخرى لم يره (409 appointment_changed).
+     * تُحسب من القيم كما قُرئت من قاعدة البيانات (getRawOriginal)، لا من تعديل في الذاكرة.
+     */
+    public function revision(): string
+    {
+        $raw = $this->getRawOriginal();
+        $fields = [];
+        foreach (self::REVISION_FIELDS as $field) {
+            $value = $raw[$field] ?? null;
+            $fields[$field] = match (true) {
+                $value === null => null,
+                $field === 'appointment_date' => substr((string) $value, 0, 10),
+                $field === 'appointment_time' => substr((string) $value, 0, 5),
+                default => (string) $value,
+            };
+        }
+
+        return hash('sha256', json_encode($fields, JSON_UNESCAPED_UNICODE));
+    }
+
     public function patient(): BelongsTo
     {
         return $this->belongsTo(Patient::class);

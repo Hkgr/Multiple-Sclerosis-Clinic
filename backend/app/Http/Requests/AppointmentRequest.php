@@ -22,6 +22,8 @@ class AppointmentRequest extends FormRequest
                 'appointment_time' => ['date_format:H:i'],
                 'notes' => ['string', 'max:500'],
             ]),
+            // التعديل يحمل بصمة النسخة التي فُتح عليها النموذج (Appointment::revision)
+            ...($full ? ['revision' => ['required', 'string', 'size:64']] : []),
         ];
     }
 
