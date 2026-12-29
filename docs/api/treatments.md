@@ -176,7 +176,7 @@
 
 ### الرد
 
-الحقول المرسلة نفسها، ومعها: `assessment` (كاملاً أو `null`)، و`next_appointment` و`appointment` (`id`، `appointment_date`، `appointment_time`، `status`)، و`treatment` (`id`، `line_number`، `is_current`، `stop_reason`، `medication_name`، `start_date`، `stop_date`)، و`lab_panel_id` و`lab_results` و`day_labs_ambiguous`، و`revision`.
+الحقول المرسلة نفسها، ومعها: `assessment` (كاملاً أو `null`)، و`next_appointment` و`appointment` (`id`، `appointment_date`، `appointment_time`، `status`)، و`treatment` (`id`، `line_number`، `is_current`، `stop_reason`، `medication_name`، `start_date`، `stop_date`)، و`lab_panel_id` و`lab_results` و`day_labs_ambiguous`، و`linked_labs` (`[{ id, panel_date }]`: كل التحاليل المرتبطة بالجلسة بـ `infusion_id`، بترتيب إنشائها)، و`revision`.
 
 لا حساب طبي في الخادم: لا جرعة مقترحة، ولا موعد محسوب، ولا جاهزية مستنتجة، ولا تفسير للتحاليل. قرار «إيقاف» في الجلسة لا يوقف العلاج نفسه.
 

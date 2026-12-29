@@ -4,9 +4,10 @@
 
 | المسار | الصلاحية | الوظيفة |
 |---|---|---|
-| `GET /labs`، `GET /labs/{id}` | `patients.view` | كل التحاليل مع نتائجها، الأحدث أولاً |
-| `POST /labs`، `PUT /labs/{id}` | `care.manage` | إضافة، تعديل |
-| `DELETE /labs/{id}` | `patients.delete` | حذف |
+| `GET /labs` | `patients.view` | كل التحاليل مع نتائجها، الأحدث أولاً، بلا `revision` |
+| `GET /labs/{id}` | `patients.view` | تحليل واحد مع `revision` |
+| `POST /labs`، `PUT /labs/{id}` | `care.manage` | إضافة، تعديل (`revision` في الجسم) |
+| `DELETE /labs/{id}?revision=…` | `patients.delete` | حذف ناعم |
 | `GET /vaccines` | `patients.view` | لقاحات المريض |
 | `PUT /vaccines` | `care.manage` | حفظ القائمة كاملة |
 | `GET /pregnancies`، `GET /pregnancies/{id}` | `patients.view` | سجلات الحمل، الأحدث أولاً |
@@ -32,13 +33,41 @@
 
 - `context` من `lab_context`. `treatment_id` مع `pre_treatment` فقط، و`infusion_id` مع `infusion` فقط.
 - `recent_infection_details` مع `recent_infection = true` فقط.
-- قائمة التحاليل من `data.lab_tests` في `/lookups`: لكل تحليل `code` و`unit` و`result_type` و`max`.
+- قائمة التحاليل من `data.lab_tests` في `/lookups`: لكل تحليل `code` و`unit` و`result_type` و`max` و`group` (`blood` أو `organs` أو `infection` أو `other`). المجموعة لترتيب الشاشة فقط، وليست تصنيفاً طبياً.
   - `numeric`: `value` رقم من 0 إلى `max`.
   - `qualitative`: `value` من `test_result` (`negative`, `positive`, `not_done`).
 - أرسل التحاليل المملوءة فقط. التحليل غير المرسل = غير مسجّل، وفي `PUT` يُحذف إن كان موجوداً.
 - **فحص الوحدة:** `max` ليس حداً طبياً، بل يكشف خطأ الوحدة (خضاب 120 بدل 12). ومع WBC يُرفض ANC أو ALC أكبر منه (800 بدل 0.8). خطأ القيمة يرجع على `results.{رقم السطر}.value`.
 - إدخال WBC يُغلق تنبيه «بانتظار CBC» إذا كان خلال 30 يوماً قبل التسريب.
 - ملف التقرير يُرفع مع [المرفقات](attachments.md) بنوع `lab`.
+
+### الرد
+
+```json
+{
+  "id": 12, "panel_date": "2026-06-15", "context": "pre_treatment",
+  "treatment_id": 5, "infusion_id": null, "recent_infection": true, "recent_infection_details": "…",
+  "other_tests": null, "interpretation": null,
+  "results": [{ "code": "WBC", "value": 5.4 }, { "code": "HBSAG", "value": "negative" }],
+  "treatment": { "id": 5, "medication_name": "…", "line_number": 1, "start_date": "2026-01-01", "is_current": true, "deleted": false },
+  "infusion": null,
+  "created_at": "…", "updated_at": "…",
+  "revision": "…64 حرفاً…"
+}
+```
+
+- `results` بترتيب `sort_order` في `lab_tests`. `infusion` = `{ id, infusion_date, cycle_number, deleted }`.
+- الرابط إلى علاج أو جلسة محذوفين يبقى ظاهراً بـ `deleted: true` ولا يُستبدل.
+- `GET /labs` يرجع الحقول نفسها دون `revision`، بعدد استعلامات ثابت. للتعديل أو الحذف اطلب `GET /labs/{id}`.
+
+### المراجعة والتعارض
+
+- `revision` = sha256 لصف التحليل (دون الطوابع الزمنية ومُنشئه) ولنتائجه. تُقرأ داخل معاملة بقفل مشترك على المريض، فلا تخلط حالتين.
+- `PUT` يرسلها في الجسم (إلزامية)، و`DELETE` في `?revision=`. يُقفل المريض أولاً ثم التحليل، ثم تُقارن.
+- **409** `{ "message": "…", "reason": "lab_changed" }`: تغيّر التحليل منذ فتحه، ومنه تعديل CBC من نموذج الجلسة المرتبطة. لا يُكتب شيء. أعد القراءة.
+- تعديل `lab_results` من نموذج الجلسة يغيّر `revision` التحليل، وتعديل التحليل يغيّر `revision` الجلسة.
+- **422** `treatment_id` أو `infusion_id` بـ `labs.link_unavailable`: الرابط **الجديد** محذوف أو لمريض آخر، ويُفحص بعد القفل. الرابط القديم غير المتغيّر يبقى حتى لو حُذف هدفه.
+- الحذف ناعم ولا يمسّ الجلسة ولا العلاج ولا الموعد ولا الجرعة. الجلسة تفقد تحليل يومها فقط (`lab_results: []`).
 
 ## اللقاحات (2.2)
 

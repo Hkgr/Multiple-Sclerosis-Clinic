@@ -23,12 +23,13 @@
   "id": 7, "level": "warning", "rule": "relapse_unassessed",
   "message": "انتكاسة بدأت 2026-06-01 ولم تُقيَّم بعد.",
   "details": { "date": "2026-06-01" },
+  "lab_panel_id": null,
   "patient": { "id": 142, "code": "MS-0142", "full_name": "…" },
   "is_read": false, "raised_at": "…", "resolved_at": null, "handled": null
 }
 ```
 
-اعرض `message` كما هو. أما `details` فلمن يريد القيم منفصلة.
+اعرض `message` كما هو. أما `details` فلمن يريد القيم منفصلة. `lab_panel_id` رقم التحليل الذي أطلق تنبيه `lab_limit`، و`null` لغيره.
 
 `GET /alerts/summary` يرجع:
 
