@@ -11,7 +11,9 @@
     "test:ui": "node tests/run-ui.mjs all",
     "test:ui:mock": "node tests/run-ui.mjs mock",
     "test:ui:live": "node tests/run-ui.mjs live",
-    "test:ui:visits": "node tests/run-ui.mjs visits"
+    "test:ui:visits": "node tests/run-ui.mjs visits",
+    "test:ui:visit-history": "node tests/run-ui.mjs visit-history",
+    "test:logic": "node --test tests/visit-logic.test.mjs"
   },
   "dependencies": {
     "@fontsource-variable/readex-pro": "^5.3.1",

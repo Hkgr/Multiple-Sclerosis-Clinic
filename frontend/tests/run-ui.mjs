@@ -5,6 +5,7 @@
 //   live   اختبارات «live …» على Laravel وMariaDB المحليين: واحداً بعد الآخر، لأنها تتشارك الخادم وقاعدة البيانات.
 //   all    mock ثم live. كل اختبار يجري مرة واحدة: الاسم إما يطابق ^live أو لا.
 //   visits ملف الزيارات وحده (الحي منه بشرط متغيراته كالعادة).
+//   visit-history  اختبارات المنطق السريعة (بلا متصفح) ثم ملف سجل الزيارات وتعديلها وحذفها (4C).
 // بلا صيغة متغيرات بيئة خاصة بصدفة معينة: يعمل كما هو على Windows وLinux.
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -20,6 +21,7 @@ const FILES = [
   'tests/patient-workspace.test.mjs',
   'tests/appointments.test.mjs',
   'tests/visits.test.mjs',
+  'tests/visit-history.test.mjs',
 ]
 const LIVE = '^live '
 const LIVE_FLAGS = ['AUTH_LIVE_TEST', 'PATIENT_LIVE_TEST']
@@ -81,10 +83,12 @@ if (mode === 'all') {
   status = mock || live
 } else if (mode === 'visits') {
   status = run('visits', ['--test-concurrency=1', 'tests/visits.test.mjs'])
+} else if (mode === 'visit-history') {
+  status = run('visit logic', ['--test-concurrency=1', 'tests/visit-logic.test.mjs']) || run('visit-history', ['--test-concurrency=1', 'tests/visit-history.test.mjs'])
 } else if (phases[mode]) {
   status = phases[mode]()
 } else {
-  console.error(`Unknown mode "${mode}": use all, mock, live or visits.`)
+  console.error(`Unknown mode "${mode}": use all, mock, live, visits or visit-history.`)
   status = 2
 }
 process.exit(status)
