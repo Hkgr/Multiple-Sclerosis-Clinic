@@ -93,6 +93,10 @@ function infusionServer({ permissions = ADMIN, rows = [saved()], appointments = 
         json: { data: summaryOf({ edss: { current: { assessment_id: 5, date: addDays(today, -180), context: 'infusion', edss: 3 }, previous: null, change: null, history: [] }, labs: [{ code: 'WBC', unit: '×10³/µL', date: addDays(today, -20), value: 4.8, qualitative_result: null }] }) },
       }),
       treatments: () => ({ status: 200, json: { data: treatmentList } }),
+      treatment: (route) => {
+        const found = treatmentList.find((item) => item.id === idOf(route))
+        return found ? { status: 200, json: { data: found } } : { status: 404, json: {} }
+      },
       infusions: () => ({ status: 200, json: { data: listed() } }),
       infusion: (route) => {
         const found = state.rows.get(idOf(route))
@@ -295,11 +299,51 @@ test('reception → full session in one save click: the chosen appointment alone
     // التفاصيل من رد الحفظ، ثم الاستقبال بعد التحديث: لا إجراء تسريب للموعد المكتمل
     await page.getByRole('heading', { name: 'أثناء التسريب' }).waitFor()
     await noPatientDataStored(page)
+    const before = calls.appointments
     await page.goto(`${base}/reception`)
     await page.getByRole('heading', { name: 'استقبال المرضى' }).waitFor()
-    await page.getByText('قائمة اليوم').waitFor()
-    assert.equal(await page.getByRole('link', { name: 'تسجيل تسريبة' }).count(), 0)
+    await eventually(() => calls.appointments > before, 'reception reloads today from the server')
+    await page.waitForLoadState('networkidle')
+    assert.equal(await page.getByRole('link', { name: 'تسجيل تسريبة' }).count(), 0, 'the completed appointment has no infusion action')
     assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('opened from reception: no save before the patient appointments arrive, and a failed load never falls back to a standalone session', async () => {
+  const server = infusionServer({ permissions: NURSE })
+  let failing = true
+  const patientList = (route) => new URL(route.request().url()).searchParams.has('patient_id') && !new URL(route.request().url()).searchParams.has('from')
+  const api = {
+    ...server.api,
+    appointments: async (route, count) => {
+      if (!patientList(route)) return server.api.appointments(route, count)
+      await new Promise((resolve) => setTimeout(resolve, 700))
+      return failing ? { status: 500, json: { message: 'تعذّر.' } } : server.api.appointments(route, count)
+    },
+  }
+  const { context, page, calls } = await pageFor({ reducedMotion: 'reduce', api })
+  try {
+    const opened = server.schedule.state.rows.find((item) => item.id === 3)
+    await page.goto(`${base}/reception`)
+    await page.getByRole('link', { name: 'تسجيل تسريبة' }).click()
+    await page.getByRole('heading', { name: 'تسجيل جلسة تسريب' }).waitFor()
+    assert.equal(await save(page).isDisabled(), true, 'save waits for the patient appointments')
+    await page.getByText('تعذّر تحميل مواعيد المريض، فلا يمكن اختيار موعد تكمله الجلسة.').waitFor({ timeout: 15000 })
+    await label(page, 'رقم الدورة').fill('4')
+    await save(page).click()
+    await page.getByText(/لم تُحمَّل مواعيد المريض، فلا يُعرف الموعد الذي تكمله الجلسة/).first().waitFor()
+    assert.equal(calls.createInfusion, 0, 'nothing is saved without knowing the appointment')
+    failing = false
+    await page.getByRole('button', { name: /إعادة المحاولة/ }).first().click()
+    await group(page, 'الموعد الذي تكمله الجلسة').waitFor()
+    await save(page).click()
+    await page.waitForURL(new RegExp(`/infusions/80$`))
+    const sent = requestsTo(calls, 'createInfusion')
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].json.appointment_id, 3, 'the reception appointment is completed, not a standalone session')
+    assert.equal(opened.status, 'completed')
   } finally {
     await context.close()
   }
@@ -640,9 +684,10 @@ test('delete: the dialog names the session and its effects, a refused delete exp
 test('list: summary with the booked next appointment, local filters without refetch, no results, mobile cards, error and retry; one request each', async () => {
   const second = saved({ id: 71, infusion_date: addDays(today, -30), cycle_number: 4, dose_mg: 500, had_reaction: true, reaction_severity: 'mild', next_dose_decision: null, assessment: null, revision: stamp() })
   const booked = row(61, { patient: PATIENT, date: addDays(today, 40), time: '08:00', type: 'infusion', status: 'scheduled' })
-  const server = infusionServer({ rows: [saved(), second], appointments: [...day(), booked] })
+  // لا موعد تسريب مفتوح اليوم هنا: الموعد القادم المحجوز هو وحده المعروض (موعد اليوم المفتوح، إن وُجد، يُعرض لأنه الأقرب)
+  const server = infusionServer({ rows: [saved(), second], appointments: [...day().filter((item) => item.appointment_type !== 'infusion'), booked] })
   let failNext = true
-  const api = { ...server.api, infusions: (route, count) => (failNext && count === 1 ? { status: 500, json: { message: 'تعذّر.' } } : server.api.infusions(route, count)) }
+  const api = { ...server.api, infusions: (route, count) => (failNext ? { status: 500, json: { message: 'تعذّر.' } } : server.api.infusions(route, count)) }
   const { context, page, calls, errors } = await pageFor({ reducedMotion: 'reduce', api })
   try {
     await page.goto(`${base}/patients/${PATIENT}/infusions`)
@@ -651,6 +696,7 @@ test('list: summary with the booked next appointment, local filters without refe
     await page.getByRole('button', { name: /إعادة المحاولة/ }).first().click()
     const summary = page.getByLabel('ملخص جلسات التسريب')
     await summary.waitFor()
+    const loaded = calls.infusions
     const text = (await summary.innerText()).replace(/\s+/g, ' ')
     assert.match(text, /عدد الجلسات 2/)
     assert.match(text, /آخر دورة 4/)
@@ -658,14 +704,14 @@ test('list: summary with the booked next appointment, local filters without refe
     assert.match(text, /08:00/)
     const table = page.getByRole('table')
     assert.equal(await table.locator('tbody tr').count(), 2)
-    await page.locator('label').filter({ hasText: 'الجرعة' }).locator('select').selectOption('500')
+    await page.locator('label').filter({ hasText: /^الجرعة/ }).locator('select').selectOption('500')
     assert.equal(await table.locator('tbody tr').count(), 1)
     await page.locator('label').filter({ hasText: 'تفاعل' }).locator('select').selectOption('false')
     await page.getByText('لا جلسات تطابق الفلاتر المختارة.').waitFor()
     await page.getByRole('button', { name: 'إزالة الفلاتر' }).click()
     await page.locator('label').filter({ hasText: 'القرار' }).locator('select').selectOption('none')
     assert.equal(await table.locator('tbody tr').count(), 1)
-    assert.equal(calls.infusions, 2, 'filters never refetch')
+    assert.equal(calls.infusions, loaded, 'filters never refetch')
     assert.equal(calls.infusion, 0, 'no request per session')
     await page.setViewportSize({ width: 390, height: 844 })
     await page.getByRole('list', { name: 'سجل جلسات التسريب' }).waitFor()
@@ -683,7 +729,7 @@ test('permissions: a researcher reads only; a nurse records and edits but cannot
     [NURSE, { add: 1, edit: 1, del: 0 }],
   ]) {
     const server = infusionServer({ permissions })
-    const { context, page, errors } = await pageFor({ reducedMotion: 'reduce', api: server.api })
+    const { context, page, calls, errors } = await pageFor({ reducedMotion: 'reduce', api: server.api })
     try {
       await page.goto(`${base}/patients/${PATIENT}/infusions`)
       await page.getByLabel('ملخص جلسات التسريب').waitFor()
@@ -693,8 +739,10 @@ test('permissions: a researcher reads only; a nurse records and edits but cannot
       assert.equal(await page.getByRole('link', { name: 'تعديل الجلسة' }).count(), expected.edit)
       assert.equal(await page.getByRole('button', { name: 'حذف الجلسة' }).count(), expected.del)
       if (permissions === RESEARCHER) {
+        const before = calls.appointments
         await page.goto(`${base}/reception`)
-        await page.getByText('قائمة اليوم').waitFor()
+        await eventually(() => calls.appointments > before, 'reception loads today')
+        await page.waitForLoadState('networkidle')
         assert.equal(await page.getByRole('link', { name: 'تسجيل تسريبة' }).count(), 0)
       }
       assert.deepEqual(errors, [])
@@ -760,10 +808,10 @@ test('live infusion: reception → full session in one click as a nurse, verifie
   page.on('pageerror', (error) => errors.push(error.message))
   try {
     await page.goto(`${base}/login`)
-    await page.getByLabel(/البريد الإلكتروني/).fill(email)
-    await page.getByLabel(/كلمة المرور/).fill(password)
-    await page.getByRole('button', { name: /تسجيل الدخول/ }).click()
-    await page.waitForURL(/\/dashboard$/)
+    await page.getByLabel('البريد الإلكتروني', { exact: true }).fill(email)
+    await page.getByLabel('كلمة المرور', { exact: true }).fill(password)
+    await page.getByRole('button', { name: 'دخول', exact: true }).click()
+    await page.waitForURL(`${base}/dashboard`)
     await page.goto(`${base}/reception`)
     await page.getByRole('link', { name: 'تسجيل تسريبة' }).click()
     await page.waitForURL(new RegExp(`/patients/${patientId}/infusions/new\\?appointment=\\d+$`))
