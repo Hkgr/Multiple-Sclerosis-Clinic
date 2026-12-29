@@ -35,7 +35,7 @@ export function AppointmentActions({ appointment, today, statusChange, onOpen, s
   const pending = statusChange.isPending(appointment.id)
   const actions = manage ? statusActions(appointment, today) : []
   // موعد متابعة اليوم والمريض عند الطبيب: الإجراء الأساسي للطبيب بدء الزيارة. فتحها لا يغيّر حالة الموعد
-  const visit = canStartVisit(appointment, today) && can('clinical.manage')
+  const visit = canStartVisit(appointment, today) && can('patients.view') && can('clinical.manage')
   const primary = visit ? undefined : actions.find((action) => action.primary)
   const rest = actions.filter((action) => action !== primary)
   const name = `${appointment.patient.code}، ${formatDay(appointment.appointment_date, { year: false })}`

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { ArrowRight, TriangleAlert } from 'lucide-react'
+import { ArrowRight, Lock, TriangleAlert } from 'lucide-react'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { z } from 'zod'
 import { Card, InlineError, RetryButton, Skeleton } from '../../components/ui/PageState'
@@ -72,10 +72,14 @@ export default function NewVisitPage() {
   }
 
   const loading = patient.isPending || lookups.isPending || (appointments.isPending && !appointments.isError)
-  // فشل التحميل الأول يحجب النموذج. فشل تحديث في الخلفية بعد أن حُمّلت البيانات لا يحجبه: النموذج يبقى بكل ما أُدخل
-  // (ومحاولة الحفظ المعلّقة)، مع تنبيه وإعادة محاولة. ملف حُذف (404) يبقى نهائياً كما هو
-  const patientGone = patient.isError && toApiError(patient.error).status === 404
-  const stale = [patient.isError && patient.data !== undefined && !patientGone ? 'بيانات المريض' : null, lookups.isError && lookups.data !== undefined ? 'القوائم' : null].filter(
+  // فشل التحميل الأول يحجب النموذج. فشل مؤقت في الخلفية (الشبكة، 500، 503) بعد أن حُمّلت البيانات لا يحجبه: النموذج يبقى
+  // بكل ما أُدخل (ومحاولة الحفظ المعلّقة)، مع تنبيه وإعادة محاولة. أما الرفض فنهائي ولو بقيت نسخة في الذاكرة المؤقتة:
+  // ملف حُذف (404) «غير موجود»، وصلاحية سُحبت (403) تُخفي بيانات المريض والنموذج، فلا حفظ ولا إعادة لمحاولة معلّقة.
+  // 401 تعالجه الذاكرة المؤقتة مركزياً (انتهاء الجلسة)
+  const patientStatus = patient.isError ? toApiError(patient.error).status : null
+  const patientGone = patientStatus === 404
+  const patientForbidden = patientStatus === 403
+  const stale = [patient.isError && patient.data !== undefined && !patientGone && !patientForbidden ? 'بيانات المريض' : null, lookups.isError && lookups.data !== undefined ? 'القوائم' : null].filter(
     (name) => name !== null,
   )
   const retryStale = () => {
@@ -97,6 +101,14 @@ export default function NewVisitPage() {
 
       {patientGone ? (
         <NotFound />
+      ) : patientForbidden ? (
+        <Card role="alert" className="flex flex-col items-center gap-3 px-4 py-12 text-center">
+          <Lock className="size-6 text-navy-800/60" aria-hidden="true" />
+          <h2 className="font-display text-lg font-semibold">لا تملك صلاحية الاطلاع على ملف هذا المريض</h2>
+          <p className="max-w-md text-sm leading-relaxed text-navy-800/70">
+            رفض الخادم عرض الملف، فأُخفي النموذج ولم تُحفظ الزيارة. إن كنت تحتاج إليه في عملك، تواصل مع مدير النظام.
+          </p>
+        </Card>
       ) : patient.isError && !patient.data ? (
         <Card>
           <InlineError message={`تعذّر تحميل ملف المريض. ${patient.error.message}`} onRetry={() => void patient.refetch()} />

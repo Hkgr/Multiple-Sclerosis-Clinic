@@ -301,6 +301,38 @@ test('visit: a failed background refresh keeps the form — values, chosen appoi
   }
 })
 
+test('visit: a 403 on the background patient refresh hides the patient and the form — no save is possible', async () => {
+  const server = visitServer()
+  let forbidden = false
+  const patient = server.api.patient
+  const { context, page, calls, errors } = await pageFor({
+    reducedMotion: 'reduce',
+    api: { user: signedIn(DOCTOR), ...server.api, patient: (route) => (forbidden ? { status: 403, json: { message: 'This action is unauthorized.' } } : patient(route)) },
+  })
+  try {
+    await openFromReception(page)
+    await page.getByLabel('الملاحظات السريرية وخطة المتابعة', { exact: true }).fill('ملاحظة لن تُحفظ')
+    await radioIn(page, 'التعب', '2 متوسط').check()
+
+    // سُحبت الصلاحية: عودة الاتصال تعيد جلب الملف، والخادم يرفض بـ 403 (دون إعادة تلقائية)
+    forbidden = true
+    await context.setOffline(true)
+    await context.setOffline(false)
+    await page.getByRole('heading', { name: 'لا تملك صلاحية الاطلاع على ملف هذا المريض', level: 2 }).waitFor()
+
+    // لا بيانات المريض ولا النموذج، رغم بقاء نسخة الملف في الذاكرة المؤقتة، ولا تنبيه «تحديث مؤقت»
+    assert.equal(await page.getByText(NAME).count(), 0, 'the patient name is gone')
+    assert.equal(await page.getByLabel('الملاحظات السريرية وخطة المتابعة', { exact: true }).count(), 0, 'the form is unmounted')
+    assert.equal(await saveButton(page).count(), 0, 'no save button')
+    assert.equal(await page.getByRole('alert').filter({ hasText: 'تعذّر تحديث' }).count(), 0)
+    assert.equal(calls.createVisit, 0, 'nothing was sent')
+    await assertPrivate(page)
+    assert.deepEqual(errors.filter((message) => !/403/.test(message)), [])
+  } finally {
+    await context.close()
+  }
+})
+
 test('visit: server errors map to nested fields — sections open, values kept, counts per section, first invalid field focused', async () => {
   const server = visitServer()
   const keys = {

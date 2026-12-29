@@ -126,7 +126,7 @@ export function PatientWorkspaceHeader({ patient }: { patient: PatientRecord }) 
             <ArrowRight className="size-4" aria-hidden="true" />
             العودة إلى المرضى
           </Link>
-          {can('clinical.manage') && (
+          {can('patients.view') && can('clinical.manage') && (
             <Link to={`/patients/${patient.id}/visits/new`} state={{ from: 'workspace' }} className={headerPrimary}>
               <Stethoscope className="size-4" aria-hidden="true" />
               زيارة جديدة

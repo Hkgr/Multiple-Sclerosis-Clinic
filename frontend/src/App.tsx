@@ -63,8 +63,8 @@ const router = createBrowserRouter(
           <Route element={<RequirePermission permission={['patients.view', 'patients.manage']} />}>
             <Route path="/patients/:patientId/edit" element={<PatientEditPage />} />
           </Route>
-          {/* الزيارة الطبية: الإدخال لمن يملك clinical.manage، والملخص لمن يرى المرضى. المسار بالمعرّفات الداخلية فقط */}
-          <Route element={<RequirePermission permission="clinical.manage" />}>
+          {/* الزيارة الطبية: الإدخال لمن يرى المرضى ويملك clinical.manage معاً، والملخص لمن يرى المرضى. المسار بالمعرّفات الداخلية فقط */}
+          <Route element={<RequirePermission permission={['patients.view', 'clinical.manage']} />}>
             <Route path="/patients/:patientId/visits/new" element={<NewVisitPage />} />
           </Route>
           <Route element={<RequirePermission permission="patients.view" />}>
