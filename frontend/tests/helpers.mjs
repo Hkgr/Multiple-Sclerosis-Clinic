@@ -197,6 +197,11 @@ const ROUTES = {
   'GET /api/patients/:id/visits/:visit': 'visit',
   'PUT /api/patients/:id/visits/:visit': 'updateVisit',
   'DELETE /api/patients/:id/visits/:visit': 'deleteVisit',
+  'GET /api/patients/:id/infusions': 'infusions',
+  'POST /api/patients/:id/infusions': 'createInfusion',
+  'GET /api/patients/:id/infusions/:infusion': 'infusion',
+  'PUT /api/patients/:id/infusions/:infusion': 'updateInfusion',
+  'DELETE /api/patients/:id/infusions/:infusion': 'deleteInfusion',
 }
 
 function routeName(method, pathname) {
@@ -210,6 +215,7 @@ function routeName(method, pathname) {
     .replace(/^(\/api\/patients\/:id\/diagnostic-tests\/)\d+$/, '$1:test')
     .replace(/^(\/api\/patients\/:id\/visits\/)\d+$/, '$1:visit')
     .replace(/^(\/api\/patients\/:id\/treatments\/)\d+$/, '$1:treatment')
+    .replace(/^(\/api\/patients\/:id\/infusions\/)\d+$/, '$1:infusion')
   return ROUTES[`${method} ${path}`]
 }
 
@@ -296,6 +302,11 @@ export async function pageFor({ api = {}, ...options } = {}) {
     visit: () => ({ status: 404, json: {} }),
     updateVisit: () => ({ status: 404, json: {} }),
     deleteVisit: () => ({ status: 404, json: {} }),
+    infusions: () => ({ status: 200, json: { data: [] } }),
+    createInfusion: () => ({ status: 404, json: {} }),
+    infusion: () => ({ status: 404, json: {} }),
+    updateInfusion: () => ({ status: 404, json: {} }),
+    deleteInfusion: () => ({ status: 404, json: {} }),
     ...api,
   }
 

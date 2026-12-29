@@ -7,6 +7,7 @@
 //   visits ملف الزيارات وحده (الحي منه بشرط متغيراته كالعادة).
 //   visit-history  اختبارات المنطق السريعة (بلا متصفح) ثم ملف سجل الزيارات وتعديلها وحذفها (4C).
 //   treatments     منطق العلاجات (بلا متصفح) ثم ملف العلاجات الدوائية وملف Rituximab (5A).
+//   infusions      منطق جلسات التسريب (بلا متصفح) ثم ملف جلسات تسريب Rituximab (5B).
 // بلا صيغة متغيرات بيئة خاصة بصدفة معينة: يعمل كما هو على Windows وLinux.
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -24,6 +25,7 @@ const FILES = [
   'tests/visits.test.mjs',
   'tests/visit-history.test.mjs',
   'tests/treatments.test.mjs',
+  'tests/infusions.test.mjs',
 ]
 const LIVE = '^live '
 const LIVE_FLAGS = ['AUTH_LIVE_TEST', 'PATIENT_LIVE_TEST']
@@ -89,10 +91,12 @@ if (mode === 'all') {
   status = run('visit logic', ['--test-concurrency=1', 'tests/visit-logic.test.mjs']) || run('visit-history', ['--test-concurrency=1', 'tests/visit-history.test.mjs'])
 } else if (mode === 'treatments') {
   status = run('treatment logic', ['--test-concurrency=1', 'tests/treatment-logic.test.mjs']) || run('treatments', ['--test-concurrency=1', 'tests/treatments.test.mjs'])
+} else if (mode === 'infusions') {
+  status = run('infusion logic', ['--test-concurrency=1', 'tests/infusion-logic.test.mjs']) || run('infusions', ['--test-concurrency=1', 'tests/infusions.test.mjs'])
 } else if (phases[mode]) {
   status = phases[mode]()
 } else {
-  console.error(`Unknown mode "${mode}": use all, mock, live, visits, visit-history or treatments.`)
+  console.error(`Unknown mode "${mode}": use all, mock, live, visits, visit-history, treatments or infusions.`)
   status = 2
 }
 process.exit(status)
