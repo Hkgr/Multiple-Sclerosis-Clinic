@@ -199,7 +199,12 @@ function VisitSummary({ visit, patientId }: { visit: Visit; patientId: number })
   const label = useLookupLabel()
   const lookups = useLookups()
   const { can } = usePermissions()
-  const treatments = useQuery({ queryKey: visitKeys.treatments(patientId), queryFn: () => fetchTreatments(patientId), enabled: can('patients.view') && visit.treatment_id !== null && visit.treatment_id !== undefined })
+  // الاسم يصل مع الزيارة (ولو حُذف العلاج). القائمة تُجلب فقط إن غاب الاسم
+  const treatments = useQuery({
+    queryKey: visitKeys.treatments(patientId),
+    queryFn: () => fetchTreatments(patientId),
+    enabled: can('patients.view') && visit.treatment_id !== null && visit.treatment_id !== undefined && !visit.treatment_name,
+  })
   const treatment = treatments.data?.find((row) => row.id === visit.treatment_id)
   const code = (category: string, value: string | null | undefined) => (value ? label(category, value) : null)
   const assessment = visit.assessment
@@ -238,7 +243,16 @@ function VisitSummary({ visit, patientId }: { visit: Visit; patientId: number })
       </Block>
 
       <Block number="03" title="العلاج والحالة العامة">
-        <Item label="العلاج وقت الزيارة">{visit.treatment_id ? (treatment?.medication_name ?? (treatments.isPending ? '…' : `علاج رقم ${visit.treatment_id}`)) : null}</Item>
+        <Item label="العلاج وقت الزيارة">
+          {visit.treatment_id ? (
+            <>
+              {visit.treatment_name ?? treatment?.medication_name ?? (treatments.isFetching ? '…' : `علاج رقم ${visit.treatment_id}`)}{' '}
+              <Link to={`/patients/${patientId}/treatments`} className="text-sm font-medium text-myelin-600 underline-offset-2 hover:underline">
+                سجل العلاجات
+              </Link>
+            </>
+          ) : null}
+        </Item>
         <Item label="الالتزام بالعلاج">{code('visit_adherence', visit.adherence)}</Item>
         <Item label="الوزن">{number(visit.weight_kg, (value) => `${value} كغ`)}</Item>
         <Item label="العمل">{code('employment_status', visit.employment_status)}</Item>

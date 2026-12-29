@@ -11,6 +11,13 @@ const diagnosticTestRuleSchema = z.object({
   fields: z.array(z.string()),
   no_repeat_when: z.array(z.string()),
 })
+/** أدوية 3.1 كما في الخادم (جدول medications): الاسم والحالة. الدواء يُعرف بمعرّفه، و«Rituximab» و«Other» باسمهما الإنجليزي كما في Medication */
+const medicationSchema = z.object({
+  id: z.number(),
+  name_en: z.string(),
+  name_ar: z.string(),
+  is_active: z.union([z.boolean(), z.number()]).transform(Boolean).default(true),
+})
 /** manage: صلاحية رفع كل نوع مرفق وحذفه، من الخادم (Attachment::MANAGE) */
 const attachmentLimitsSchema = z.object({ max_kb: z.number(), types: z.array(z.string()), manage: z.record(z.string(), z.string()).default({}) })
 
@@ -21,6 +28,7 @@ export const lookupsSchema = z.object({
     hospitals: z.array(hospitalSchema).default([]),
     doctors: z.array(doctorSchema).default([]),
     diagnostic_tests: z.array(diagnosticTestRuleSchema).default([]),
+    medications: z.array(medicationSchema).default([]),
     attachments: attachmentLimitsSchema.default({ max_kb: 0, types: [], manage: {} }),
   }),
 })
@@ -30,6 +38,7 @@ export type LookupOptions = Record<string, LookupOption[]>
 export type Hospital = z.infer<typeof hospitalSchema>
 export type Doctor = z.infer<typeof doctorSchema>
 export type DiagnosticTestRule = z.infer<typeof diagnosticTestRuleSchema>
+export type Medication = z.infer<typeof medicationSchema>
 export type AttachmentLimits = z.infer<typeof attachmentLimitsSchema>
 export type Lookups = z.infer<typeof lookupsSchema>['data']
 

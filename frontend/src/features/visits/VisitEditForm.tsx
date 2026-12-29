@@ -413,6 +413,7 @@ export function VisitEditForm({ patient, lookups: activeLookups, initial, latest
       <TreatmentSection
         lookups={lookups}
         treatments={{ pending: treatments.isPending, error: treatments.isError ? treatments.error.message : null, onRetry: () => void treatments.refetch(), data: treatments.data }}
+        saved={base.visit.treatment_id ? { id: base.visit.treatment_id, name: base.visit.treatment_name ?? null } : null}
       />
     ),
     neuro: <NeuroSection lookups={lookups} lastEdss={lastEdss ?? null} />,
