@@ -449,6 +449,11 @@ test('live local Laravel: a full visit → history → details → edit the note
   const page = await context.newPage()
   const consoleLines = []
   page.on('console', (message) => consoleLines.push(message.text()))
+  // الطلب الكامل الذي أرسلته الواجهة عند التعديل: يُعاد لاحقاً ببصمة قديمة
+  let sentPut = null
+  page.on('request', (request) => {
+    if (request.method() === 'PUT' && /\/api\/patients\/\d+\/visits\/\d+$/.test(new URL(request.url()).pathname)) sentPut = request.postDataJSON()
+  })
   const api = async (method, url, data, extra = {}) => {
     const xsrf = decodeURIComponent((await context.cookies()).find((cookie) => cookie.name === 'XSRF-TOKEN')?.value ?? '')
     const response = await page.request.fetch(`${base}/api${url}`, { method, data, headers: { Accept: 'application/json', Origin: base, Referer: `${base}/`, 'X-XSRF-TOKEN': xsrf, ...extra } })
@@ -499,15 +504,18 @@ test('live local Laravel: a full visit → history → details → edit the note
     assert.equal(after.clinical_notes, 'ملاحظة معدّلة')
     assert.notEqual(after.revision, before.revision)
     const strip = (record) => {
-      const { clinical_notes: _notes, revision: _revision, assessment, ...rest } = record
+      // updated_at يتغير مع أي كتابة: ليس قيمة سريرية
+      const { clinical_notes: _notes, revision: _revision, updated_at: _updated, assessment, ...rest } = record
       const { id: _id, ...fields } = assessment ?? {}
       return { ...rest, assessment: fields }
     }
     assert.deepEqual(strip(after), strip(before), 'only the notes changed')
 
     // نسخة قديمة: مرفوضة دون كتابة
-    const stalePut = await api('PUT', `/patients/${id}/visits/${visitId}`, { ...visitBody, appointment_id: undefined, appointment_revision: undefined, revision: before.revision })
-    assert.equal(stalePut.status, 409)
+    assert.ok(sentPut, 'the edit sent a full PUT')
+    const stalePut = await api('PUT', `/patients/${id}/visits/${visitId}`, { ...sentPut, clinical_notes: 'كتابة قديمة', revision: before.revision })
+    assert.deepEqual([stalePut.status, stalePut.body?.reason], [409, 'visit_changed'])
+    assert.equal((await api('GET', `/patients/${id}/visits/${visitId}`)).body.data.clinical_notes, 'ملاحظة معدّلة', 'the stale write changed nothing')
     const staleDelete = await api('DELETE', `/patients/${id}/visits/${visitId}?revision=${before.revision}`)
     assert.deepEqual([staleDelete.status, staleDelete.body?.reason], [409, 'visit_changed'])
 
