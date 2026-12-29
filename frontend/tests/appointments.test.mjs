@@ -1309,6 +1309,64 @@ test('walk-in replay: an appointment changed by another workstation between the 
   }
 })
 
+test('walk-in replay: a booking still scheduled for today but changed in type, visit type or time is shown for review, never attended; the same booking (time as HH:MM:SS) is attended once', async () => {
+  const cases = [
+    ['time changed', { appointment_time: '12:30' }, 'متابعة، أولى، 12:30'],
+    ['visit type changed', { visit_type: 'urgent' }, 'متابعة، طارئة، 11:00'],
+    ['visit type removed', { visit_type: null }, 'متابعة، 11:00'],
+    ['time removed', { appointment_time: null }, 'متابعة، أولى، بلا وقت'],
+    ['type changed', { appointment_type: 'infusion', visit_type: null }, 'تسريب، 11:00'],
+    ['unchanged', { appointment_time: '11:00:00' }, 'arrive'],
+  ]
+  for (const [name, change, expected] of cases) {
+    const server = appointmentServer()
+    const { context, page, calls } = await pageFor({
+      reducedMotion: 'reduce',
+      api: {
+        user: signedIn(NURSE),
+        ...server.api,
+        createAppointment: (route, count) => {
+          const result = server.api.createAppointment(route)
+          return count === 1 ? 'abort' : result
+        },
+      },
+    })
+    try {
+      await page.goto(`${base}/reception`)
+      await page.getByRole('button', { name: 'تسجيل حضور دون موعد مسبق' }).click()
+      const form = drawer(page)
+      await form.getByRole('combobox', { name: 'المريض' }).fill('سلمى')
+      await form.getByRole('option', { name: /سلمى اختبار/ }).click()
+      await form.getByRole('radio', { name: 'متابعة' }).check()
+      await form.getByLabel('نوع الزيارة').selectOption('first')
+      await form.getByLabel('وقت الموعد (اختياري)').fill('11:00')
+      await form.getByRole('button', { name: 'حجز لليوم وتسجيل الحضور' }).click()
+      await form.getByText('لم يتأكد الحجز', { exact: false }).waitFor()
+      const booked = server.state.rows.at(-1)
+      assert.deepEqual(
+        [booked.appointment_type, booked.visit_type, booked.appointment_time, booked.status],
+        ['follow_up', 'first', '11:00', 'scheduled'],
+        `${name}: the frozen attempt was saved`,
+      )
+      server.set(booked.id, change)
+      const before = { ...server.state.rows.find((item) => item.id === booked.id) }
+      await form.getByRole('button', { name: 'التحقق من الحجز' }).click()
+      if (expected === 'arrive') {
+        await form.getByRole('button', { name: 'تم', exact: true }).waitFor()
+        assert.equal(calls.appointmentStatus, 1, `${name}: attendance once`)
+        assert.equal(server.state.rows.find((item) => item.id === booked.id).status, 'waiting')
+      } else {
+        await form.getByRole('alert').filter({ hasText: `تغيّر هذا الموعد من محطة أخرى بعد حجزه، وصار: ${expected}.` }).waitFor()
+        assert.equal(calls.appointmentStatus, 0, `${name}: no attendance sent`)
+        assert.deepEqual(server.state.rows.find((item) => item.id === booked.id), before, `${name}: the current booking is kept`)
+      }
+      assert.equal(calls.createAppointment, 2, `${name}: one verification, no second booking`)
+    } finally {
+      await context.close()
+    }
+  }
+})
+
 test('status confirmation: the revision is frozen when it opens; a change seen by the 30 s refresh invalidates it, a change not yet seen is refused (409); the newer status is kept', async () => {
   const server = appointmentServer()
   const { context, page, calls } = await pageFor({ reducedMotion: 'reduce', api: { user: signedIn(NURSE), ...server.api } })
