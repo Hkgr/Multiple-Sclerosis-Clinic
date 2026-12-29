@@ -32,6 +32,9 @@ const TreatmentDetailsPage = lazy(() => import('./features/treatments/TreatmentD
 const SwitchTreatmentPage = lazy(() => import('./features/treatments/SwitchTreatmentPage'))
 const InfusionFormPage = lazy(() => import('./features/infusions/InfusionFormPage'))
 const InfusionDetailsPage = lazy(() => import('./features/infusions/InfusionDetailsPage'))
+const LabFormPage = lazy(() => import('./features/labs/LabFormPage'))
+const LabDetailsPage = lazy(() => import('./features/labs/LabDetailsPage'))
+const LabComparePage = lazy(() => import('./features/labs/LabComparePage'))
 
 function RootLayout() {
   return (
@@ -82,6 +85,9 @@ const router = createBrowserRouter(
           <Route element={<RequirePermission permission={['patients.view', 'care.manage']} />}>
             <Route path="/patients/:patientId/infusions/new" element={<InfusionFormPage />} />
             <Route path="/patients/:patientId/infusions/:infusionId/edit" element={<InfusionFormPage />} />
+            {/* التحاليل: الإضافة والتعديل لمن يرى المرضى ويملك care.manage. «new» مسار ثابت يتقدّم على :labId */}
+            <Route path="/patients/:patientId/labs/new" element={<LabFormPage />} />
+            <Route path="/patients/:patientId/labs/:labId/edit" element={<LabFormPage />} />
           </Route>
           {/* «compare» مسار ثابت يتقدّم على :visitId. الزيارتان معرّفان في العنوان (?a=&b=)، بلا بيانات مريض */}
           <Route element={<RequirePermission permission="patients.view" />}>
@@ -89,6 +95,8 @@ const router = createBrowserRouter(
             <Route path="/patients/:patientId/visits/:visitId" element={<VisitSummaryPage />} />
             <Route path="/patients/:patientId/treatments/:treatmentId" element={<TreatmentDetailsPage />} />
             <Route path="/patients/:patientId/infusions/:infusionId" element={<InfusionDetailsPage />} />
+            <Route path="/patients/:patientId/labs/compare" element={<LabComparePage />} />
+            <Route path="/patients/:patientId/labs/:labId" element={<LabDetailsPage />} />
           </Route>
           {/* العرض لمن يرى المرضى، والحجز وتغيير الحالة لمن يملك care.manage (والخادم يتحقق دائماً) */}
           <Route element={<RequirePermission permission="patients.view" />}>

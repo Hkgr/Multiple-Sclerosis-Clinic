@@ -104,6 +104,8 @@ const alertSchema = z.object({
   rule: z.string(),
   message: z.string(),
   raised_at: text,
+  /** لتنبيه حدود التحاليل: التحليل الذي أطلقه (AlertResource) */
+  lab_panel_id: z.number().nullish(),
 })
 export type PatientAlert = z.infer<typeof alertSchema>
 
