@@ -108,8 +108,17 @@
 npm run lint
 npm run build
 npm run dev                                   # في نافذة أخرى
-PLAYWRIGHT_CHANNEL=chrome npm run test:ui     # أو npx playwright install chromium
+npm run test:ui          # كل الاختبارات: المُحاكاة ثم الحية
 ```
+
+| الأمر | ما يشغّله |
+|---|---|
+| `npm run test:ui:mock` | الاختبارات بخادم مُحاكى، ملفان معاً (`UI_TEST_CONCURRENCY` لتغييره، و`1` للتتابع) |
+| `npm run test:ui:live` | الاختبارات الحية `live …` على Laravel المحلي، واحداً بعد الآخر. كل منها يُتخطى (ويظهر «skipped») ما لم يُضبط متغيره (`AUTH_LIVE_TEST=1` أو `PATIENT_LIVE_TEST=1`) |
+| `npm run test:ui:visits` | ملف الزيارات وحده |
+| `npm run test:ui` | `mock` ثم `live`. كل اختبار يجري مرة واحدة، والنتيجة فشل إن فشلت أي مرحلة |
+
+المشغّل `tests/run-ui.mjs` (node:test وPlaywright كما هما، بلا اعتماديات): التقسيم باسم الاختبار، فكل اختبار مشروط بـ `*_LIVE_TEST` يجب أن يبدأ اسمه بـ `live `، والمشغّل يرفض التشغيل إن لم يكن كذلك. يستعمل Chrome المثبت افتراضياً، و`PLAYWRIGHT_CHANNEL=` فارغاً يستعمل Chromium المرفق (`npx playwright install chromium`). كل ملف في عملية مستقلة بمتصفحه، وكل اختبار بسياق ومعالجات شبكة خاصة، واللقطات في `test-results/` بأسماء لا تتكرر بين الملفات.
 
 - **ما تغطيه:** الأبعاد والشعار والخطوط المحلية، والتحقق من الحقول، وزر إظهار كلمة المرور بلوحة المفاتيح، ورسائل كل الأخطاء، وإعادة 419 مرة واحدة، وعقد الطلب. تغطي أيضاً:
   - منع الإرسال المكرر.

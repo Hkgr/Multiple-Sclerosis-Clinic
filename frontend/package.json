@@ -8,7 +8,10 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test:ui": "node --test --test-concurrency=1 tests/auth-ui.test.mjs tests/dashboard-ui.test.mjs tests/patient-registration.test.mjs tests/patients-ui.test.mjs tests/patients-actions.test.mjs tests/patient-workspace.test.mjs tests/appointments.test.mjs tests/visits.test.mjs"
+    "test:ui": "node tests/run-ui.mjs all",
+    "test:ui:mock": "node tests/run-ui.mjs mock",
+    "test:ui:live": "node tests/run-ui.mjs live",
+    "test:ui:visits": "node tests/run-ui.mjs visits"
   },
   "dependencies": {
     "@fontsource-variable/readex-pro": "^5.3.1",
