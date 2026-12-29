@@ -684,6 +684,38 @@ test('edit conflict 409: nothing saved, changes reviewed by logical unit, confli
   }
 })
 
+test('edit: the several-day-panels notice follows the version the form works on, only after the user adopts it', async () => {
+  const server = infusionServer()
+  const { context, page, errors } = await pageFor({ reducedMotion: 'reduce', api: server.api })
+  const notice = page.getByText(/للجلسة أكثر من تحليل مسجّل في يوم التسريب/)
+  const review = page.locator('section[aria-labelledby="conflict-title"]')
+  const conflictThenAdopt = async (changes, notes) => {
+    await label(page, 'ملاحظات الجلسة').fill(notes)
+    server.change(70, changes)
+    await save(page, 'حفظ التعديلات').click()
+    await review.getByText('عُدّلت هذه الجلسة من محطة أخرى بعد أن فتحتها، فلم يُحفظ شيء من تعديلاتك.').waitFor()
+  }
+  try {
+    await page.goto(`${base}/patients/${PATIENT}/infusions/70/edit`)
+    await page.getByRole('heading', { name: 'تعديل جلسة تسريب' }).waitFor()
+    assert.equal(await notice.count(), 0)
+    // من تحليل واحد إلى عدة تحاليل: لا يتغير التنبيه قبل قرار المستخدم
+    await conflictThenAdopt({ day_labs_ambiguous: true, lab_results: [], lab_panel_id: null }, 'أولى')
+    assert.equal(await notice.count(), 0, 'the latest version is not the form base until adopted')
+    await review.getByRole('button', { name: 'اعتماد النسخة الأحدث' }).click()
+    await notice.waitFor()
+    // ومن عدة تحاليل إلى تحليل واحد
+    await conflictThenAdopt({ day_labs_ambiguous: false, lab_results: [{ code: 'WBC', value: 5 }], lab_panel_id: 9 }, 'ثانية')
+    assert.equal(await notice.count(), 1, 'still the adopted version until the user decides')
+    await review.getByRole('button', { name: 'اعتماد النسخة الأحدث' }).click()
+    await eventually(async () => (await notice.count()) === 0, 'the notice follows the adopted single-panel version')
+    assert.equal(await label(page, 'WBC').inputValue(), '5')
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
 test('edit uncertain: verification reads the session (GET) and never resends the PUT', async () => {
   const server = infusionServer()
   server.state.putPlan.push('saved-abort')

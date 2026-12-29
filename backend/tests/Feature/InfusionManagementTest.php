@@ -302,6 +302,26 @@ class InfusionManagementTest extends TestCase
         $this->assertSame('2026-06-15', Infusion::find($mixed['id'])->infusion_date->toDateString());
     }
 
+    public function test_moving_the_session_onto_an_unseen_linked_panel_never_writes_into_it(): void
+    {
+        $infusion = $this->infusion(['infusion_date' => '2026-06-10', 'notes' => 'ملاحظة أصلية']);
+        // تحليل ربطه سجل التحاليل بالجلسة في يوم آخر، فيه HB وحده: لم يُعرض في الجلسة
+        $hb = LabPanel::create(['patient_id' => $this->patient, 'context' => 'infusion', 'infusion_id' => $infusion['id'], 'panel_date' => '2026-06-12']);
+        $hb->results()->create(['test_id' => $this->labTestId('HB'), 'numeric_value' => 12.5]);
+        $opened = $this->getJson($this->url("infusions/$infusion[id]"))->assertJsonPath('data.lab_results', [])->json('data');
+        $panelBefore = DB::table('lab_panels')->where('id', $hb->id)->first();
+        $infusionBefore = DB::table('infusions')->where('id', $infusion['id'])->first();
+
+        $this->putJson($this->url("infusions/$infusion[id]"), ['infusion_date' => '2026-06-12', 'notes' => 'لن تُحفظ', 'lab_results' => [['code' => 'WBC', 'value' => 5]]] + $this->form($opened))
+            ->assertUnprocessable()->assertJsonValidationErrors('lab_results');
+
+        $this->assertSame(['HB' => 12.5], $this->resultsOf($hb->id));
+        $this->assertEquals($panelBefore, DB::table('lab_panels')->where('id', $hb->id)->first(), 'panel date and fields unchanged');
+        $this->assertEquals($infusionBefore, DB::table('infusions')->where('id', $infusion['id'])->first(), 'session date and notes unchanged');
+        $this->assertSame(1, LabPanel::withTrashed()->count(), 'no new panel');
+        $this->assertSame($opened['revision'], $this->getJson($this->url("infusions/$infusion[id]"))->json('data.revision'));
+    }
+
     public function test_delete_removes_only_its_own_assessment_cancels_its_next_reopens_its_appointment_and_keeps_labs_and_the_drug_lock(): void
     {
         $booked = $this->appointment('2026-06-15');

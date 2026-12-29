@@ -251,7 +251,7 @@ class InfusionController extends Controller
      * WBC وALC وANC في تحليل يوم الجلسة (Infusion::dayPanels، كما يعرضه InfusionResource). بقية محتوى التحليل لا يُمس.
      * المقارنة بما رآه المستخدم: القيم الثلاث نفسها = لا كتابة في التحاليل أصلاً (تعديل الملاحظات لا يمس تاريخ تحليل ولا نتائجه).
      * - تغيير تاريخ الجلسة ينقل تحليل يومها معها فقط إن لم يكن فيه غير هذه القيم الثلاث، ولا تحليل مرتبط آخر في التاريخ الجديد؛ وإلا 422.
-     * - أكثر من تحليل ليوم الجلسة، أو تحليل لم يره المستخدم في التاريخ الجديد: لا يُختار أحدها، والتعديل يُرفض 422 دون أي كتابة.
+     * - أكثر من تحليل ليوم الجلسة، أو أي تحليل مرتبط في التاريخ الجديد لم يره المستخدم (ولو خلا من القيم الثلاث): لا يُكتب فيه، والتعديل يُرفض 422 دون أي كتابة.
      * - إفراغ الثلاثة يؤرشف التحليل فقط إن لم يبق فيه أي محتوى طبي آخر. حذف الجلسة لا يحذف تحاليلها.
      * داخل معاملة الحفظ وبعد قفل المريض والتحاليل المرتبطة (lockAsSeen)، فالرفض يلغي الحفظ كله.
      */
@@ -280,10 +280,10 @@ class InfusionController extends Controller
                 if ($wanted === $seen) {
                     return;
                 }
-                if ($target->count() > 1 || ($target->count() === 1 && $managed($target->first()) !== $seen)) {
-                    throw ValidationException::withMessages(['lab_results' => __('infusions.labs_ambiguous')]);
+                // تحليل مرتبط في التاريخ الجديد لم يُعرض للمستخدم: لا تُكتب فيه قيم الجلسة، ولو خلا من WBC وALC وANC
+                if ($target->isNotEmpty()) {
+                    throw ValidationException::withMessages(['lab_results' => __('infusions.labs_unseen', ['date' => $date])]);
                 }
-                $panel = $target->first();
             }
         } elseif ($seenPanels->count() > 1) {
             if ($wanted !== []) {

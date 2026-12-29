@@ -798,7 +798,7 @@ function InfusionEditor({ patient, lookups, treatments, infusions, summary, aler
       assessment: <LastEdssNote summary={summary} />,
       labs: (
         <>
-          {initial.day_labs_ambiguous && (
+          {base.infusion.day_labs_ambiguous && (
             <p role="alert" className="rounded-xl bg-gold-400/15 px-3 py-2.5 text-sm text-[#6b480c] ring-1 ring-gold-500/30">
               للجلسة أكثر من تحليل مسجّل في يوم التسريب، فلا يُعرف أيها تحاليل الجلسة. لا تُعرض القيم هنا ولا تُعدَّل من نموذج الجلسة: راجعها وعدّلها من سجل التحاليل.
             </p>
