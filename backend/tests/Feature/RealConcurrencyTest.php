@@ -9,6 +9,7 @@ use App\Support\Clinic;
 use Database\Seeders\ReferenceDataSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabaseState;
 use Illuminate\Process\Pool;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Process;
@@ -382,6 +383,41 @@ class RealConcurrencyTest extends TestCase
         $this->assertCount(1, $ids);
         $this->assertSame(self::WORKERS - 1, count(array_filter(array_column($results, 'replayed'))));
         $this->assertVisitSavedOnce($patient, $appointment, $ids[0]);
+    }
+
+    public function test_simultaneous_edits_and_deletes_of_one_opened_visit_let_exactly_one_through(): void
+    {
+        [$patient, $appointment, $body] = $this->visitForAppointment();
+        $visit = $this->actingAs($this->doctor)->postJson("/api/patients/$patient/visits", $body)->assertCreated()->json('data');
+        $admin = User::factory()->create(['role_id' => Role::where('code', 'admin')->value('id')])->fresh();
+        $form = Arr::except($visit, ['id', 'doctor_name', 'created_at', 'updated_at', 'appointment']);
+        $form['assessment'] = Arr::except($visit['assessment'], ['id', 'context', 'assessment_date', 'assessed_by', 'assessor', 'source_locked', 'created_at', 'updated_at']);
+        $form['next_appointment'] = Arr::only($visit['next_appointment'], ['appointment_date']);
+
+        // ست محطات فتحت الزيارة نفسها بالبصمة نفسها: نصفها يعدّل الملاحظات، ونصفها يحذفها
+        $results = $this->race(fn (int $worker) => ['user_id' => $admin->id] + ($worker % 2 === 0
+            ? ['method' => 'PUT', 'uri' => "/api/patients/$patient/visits/$visit[id]", 'body' => ['clinical_notes' => "تعديل $worker"] + $form]
+            : ['method' => 'DELETE', 'uri' => "/api/patients/$patient/visits/$visit[id]", 'body' => ['revision' => $visit['revision']]]));
+
+        $won = collect($results)->filter(fn ($result) => in_array($result['status'], [200, 204], true));
+        $this->assertCount(1, $won, 'one write wins: '.json_encode($this->statusCounts($results)));
+        foreach (collect($results)->reject(fn ($result) => in_array($result['status'], [200, 204], true)) as $refused) {
+            // بعد الفائز: الزيارة تغيّرت (409) أو حُذفت (404)، ولا شيء آخر
+            $this->assertContains($refused['status'], [404, 409]);
+        }
+        $row = DB::table('visits')->find($visit['id']);
+        $linked = DB::table('appointments')->find($appointment);
+        if ($won->first()['status'] === 204) {
+            $this->assertNotNull($row->deleted_at);
+            $this->assertNull($row->clinical_notes, 'no edit landed before or after the delete');
+            $this->assertSame([null, 'scheduled'], [$linked->visit_id, $linked->status]);
+            $this->assertSame(0, DB::table('neuro_assessments')->where('visit_id', $visit['id'])->whereNull('deleted_at')->count());
+        } else {
+            $this->assertNull($row->deleted_at);
+            $this->assertMatchesRegularExpression('/^تعديل \\d$/u', $row->clinical_notes);
+            $this->assertSame([$visit['id'], 'completed'], [$linked->visit_id, $linked->status]);
+        }
+        $this->assertSame(1, DB::table('appointments')->where('source_visit_id', $visit['id'])->count(), 'one next appointment, never repeated');
     }
 
     /* ───────────── أدوات ───────────── */

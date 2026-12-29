@@ -15,6 +15,7 @@ use App\Support\Assessments;
 use App\Support\Idempotency;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
@@ -29,7 +30,7 @@ class VisitController extends Controller
         $visits = $patient->visits()->with(['doctor', 'assessment'])->latest('visit_date')->latest('id')->get();
 
         return response()->json(['data' => $visits->map(fn (Visit $visit) => [
-            ...$visit->only(['id', 'visit_type', 'disease_status', 'treatment_decision']),
+            ...$visit->only(['id', 'visit_type', 'doctor_id', 'disease_status', 'treatment_decision']),
             'visit_date' => $visit->visit_date->toDateString(),
             'doctor_name' => $visit->doctor?->name,
             'edss' => $visit->assessment?->edss,
@@ -58,26 +59,67 @@ class VisitController extends Controller
         return $response;
     }
 
+    /** تحديث كامل بالبصمة التي رآها الطبيب (revision): نسخة قديمة تُرفض 409 visit_changed دون أي كتابة */
     public function update(VisitRequest $request, Patient $patient, Visit $visit): VisitResource
     {
-        $visit = DB::transaction(fn () => $this->write($visit, $request->validated()));
+        $data = $request->validated();
+        $visit = DB::transaction(function () use ($visit, $data) {
+            $locked = $this->lockAsSeen($visit, $data['revision']);
+
+            return $this->write($locked, Arr::except($data, 'revision'));
+        });
         $this->alerts->refreshPatient($visit->patient_id);
 
         return new VisitResource($visit->fresh());
     }
 
-    /** يحذف معها تقييمها، ويلغي الموعد القادم الذي حددته، ويعيد موعدها إلى "مجدول". */
-    public function destroy(Patient $patient, Visit $visit): Response
+    /**
+     * بالبصمة التي رآها المستخدم في نافذة التأكيد. يحذف معها تقييمها، ويلغي الموعد القادم الذي حددته إن كان ما زال نشطاً،
+     * ويعيد موعدها إلى "مجدول". كل ذلك في معاملة واحدة، أو لا شيء: موعدها لا يُعاد إن صار للمريض موعد متابعة نشط آخر في يومه.
+     */
+    public function destroy(Request $request, Patient $patient, Visit $visit): Response
     {
-        DB::transaction(function () use ($visit) {
-            $visit->assessment?->delete();
-            $this->appointments->saveNext($visit, null);
-            $this->appointments->release($visit);
-            $visit->delete();
+        $revision = $request->validate(['revision' => ['required', 'string', 'size:64']])['revision'];
+
+        DB::transaction(function () use ($visit, $revision) {
+            $locked = $this->lockAsSeen($visit, $revision);
+            $linked = $locked->appointment()->first();
+            if ($linked && Appointment::clashes($locked->patient_id, 'follow_up', $linked->appointment_date->toDateString(), $linked->id)) {
+                throw new HttpResponseException(response()->json([
+                    'message' => __('visits.reopen_taken', ['date' => $linked->appointment_date->toDateString()]),
+                    'reason' => 'appointment_reopen_conflict',
+                ], 409));
+            }
+
+            $locked->assessment()->first()?->delete();
+            $this->appointments->saveNext($locked, null);
+            $this->appointments->release($locked);
+            $locked->delete();
         });
         $this->alerts->refreshPatient($patient->id);
 
         return response()->noContent();
+    }
+
+    /**
+     * التعديل والحذف: المريض أولاً (كما في الحجز وتغيير الحالة وإنشاء الزيارة)، ثم الزيارة ومواعيدها، ثم تُقارن البصمة
+     * بما هو محفوظ الآن بعد القفل. زيارة حُذفت منذ فُتحت: 404. نسخة غير التي رآها المستخدم: 409 visit_changed.
+     */
+    private function lockAsSeen(Visit $visit, string $revision): Visit
+    {
+        abort_unless(Patient::lockForUpdate()->find($visit->patient_id), 404);
+        $locked = Visit::lockForUpdate()->find($visit->id);
+        abort_unless($locked, 404);
+        Appointment::where('visit_id', $locked->id)->orWhere('source_visit_id', $locked->id)->orderBy('id')->lockForUpdate()->get();
+
+        if (! hash_equals($locked->revision(), $revision)) {
+            throw new HttpResponseException(response()->json([
+                'message' => __('visits.visit_changed'),
+                'reason' => 'visit_changed',
+            ], 409));
+        }
+
+        return $locked;
     }
 
     /**
@@ -104,6 +146,9 @@ class VisitController extends Controller
             $this->keepLink($visit, $date);
         }
         $this->ensureNextIsFree($visit, $data['next_appointment'] ?? null);
+        if (! $creating) {
+            $this->ensureNextIsNotInProgress($visit, $data['next_appointment'] ?? null);
+        }
 
         $visit->fill(Arr::except($data, [...Visit::LISTS, 'assessment', 'next_appointment', 'appointment_id', 'appointment_revision']))->save();
 
@@ -165,6 +210,24 @@ class VisitController extends Controller
                 'message' => __('visits.appointment_linked', ['date' => $current->appointment_date->toDateString()]),
                 'reason' => 'appointment_linked',
             ], 409));
+        }
+    }
+
+    /**
+     * الموعد القادم الذي حضر له المريض الآن (في الانتظار أو عند الطبيب) لا يُنقل ولا يُلغى من تعديل زيارة سابقة:
+     * إرساله كما هو مقبول، وأي تغيير فيه يُرفض (422) ولا يُكتب شيء. المكتمل والفائت لا يتغيران أصلاً (saveNext).
+     */
+    private function ensureNextIsNotInProgress(Visit $visit, ?array $next): void
+    {
+        $current = $visit->nextAppointment()->first();
+        if (! $current || ! in_array($current->status, ['waiting', 'with_doctor'], true)) {
+            return;
+        }
+
+        $same = $next && $next['appointment_date'] === $current->appointment_date->toDateString()
+            && substr((string) ($next['appointment_time'] ?? ''), 0, 5) === substr((string) $current->getRawOriginal('appointment_time'), 0, 5);
+        if (! $same) {
+            throw ValidationException::withMessages(['next_appointment.appointment_date' => __('visits.next_in_progress')]);
         }
     }
 

@@ -25,6 +25,7 @@ class VisitResource extends JsonResource
                 ? Arr::only($this->appointment->attributesToArray(), ['id', 'appointment_date', 'appointment_time', 'appointment_type', 'visit_type', 'status'])
                 : null,
             'next_appointment' => $this->nextAppointment ? Arr::only($this->nextAppointment->attributesToArray(), ['id', 'appointment_date', 'appointment_time', 'status']) : null,
+            'revision' => $this->resource->revision(),
         ];
     }
 }
