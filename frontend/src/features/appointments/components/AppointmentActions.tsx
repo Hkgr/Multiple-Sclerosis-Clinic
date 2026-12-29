@@ -3,7 +3,8 @@ import { CalendarClock, Eye, FolderOpen, LoaderCircle, MoreHorizontal, Pencil } 
 import { Link } from 'react-router-dom'
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { usePermissions } from '../../auth/hooks'
-import { canEdit, statusActions, type StatusAction } from '../actions'
+import { useLookupLabel } from '../../lookups/hooks'
+import { canEdit, staleConfirmation, statusActions, type StatusAction } from '../actions'
 import type { Appointment } from '../api'
 import { formatDay } from '../dates'
 import type { useStatusChange } from '../hooks'
@@ -26,8 +27,11 @@ export function AppointmentActions({ appointment, today, statusChange, onOpen, s
   showPatientLink?: boolean
 }) {
   const { can } = usePermissions()
+  const label = useLookupLabel()
   const manage = can('care.manage')
-  const [confirming, setConfirming] = useState<StatusAction | null>(null)
+  // التأكيد على الموعد كما كان حين فُتح: الإجراء والبصمة مجمّدان، فلا يُطبَّق ما أُكّد على نسخة وصلت بعده
+  const [confirming, setConfirming] = useState<{ action: StatusAction; snapshot: Appointment } | null>(null)
+  const changed = confirming !== null && confirming.snapshot.revision !== appointment.revision
   const pending = statusChange.isPending(appointment.id)
   const actions = manage ? statusActions(appointment, today) : []
   const primary = actions.find((action) => action.primary)
@@ -35,7 +39,7 @@ export function AppointmentActions({ appointment, today, statusChange, onOpen, s
   const name = `${appointment.patient.code}، ${formatDay(appointment.appointment_date, { year: false })}`
 
   function apply(action: StatusAction) {
-    if (action.confirm) setConfirming(action)
+    if (action.confirm) setConfirming({ action, snapshot: appointment })
     else void statusChange.run(appointment, action.status, { done: DONE[action.status] ?? 'حُفظت الحالة.' })
   }
 
@@ -60,21 +64,26 @@ export function AppointmentActions({ appointment, today, statusChange, onOpen, s
         </button>
       )}
       <ActionMenu label={`المزيد: ${name}`} items={items} disabled={pending} />
-      {confirming?.confirm && (
+      {confirming?.action.confirm && (
         <ConfirmDialog
           open
-          title={confirming.confirm.title}
-          confirmLabel={confirming.confirm.confirmLabel}
+          title={confirming.action.confirm.title}
+          confirmLabel={confirming.action.confirm.confirmLabel}
           pending={pending}
+          confirmDisabled={changed}
+          error={changed ? staleConfirmation(appointment.status, label) : null}
           onCancel={() => setConfirming(null)}
           onConfirm={() => {
-            void statusChange.run(appointment, confirming.status, { done: DONE[confirming.status] ?? 'حُفظت الحالة.' }).then(() => setConfirming(null))
+            if (changed) return
+            // البصمة المرسلة هي بصمة ما أُكّد عليه: تغيّرٌ لم تصل به القائمة بعد يرفضه الخادم (409)
+            const { action, snapshot } = confirming
+            void statusChange.run(snapshot, action.status, { done: DONE[action.status] ?? 'حُفظت الحالة.' }).then(() => setConfirming(null))
           }}
         >
           <p>
-            {appointment.patient.full_name} (<bdi>{appointment.patient.code}</bdi>)، {formatDay(appointment.appointment_date)}.
+            {confirming.snapshot.patient.full_name} (<bdi>{confirming.snapshot.patient.code}</bdi>)، {formatDay(confirming.snapshot.appointment_date)}.
           </p>
-          <p>{confirming.confirm.body}</p>
+          <p>{confirming.action.confirm.body}</p>
         </ConfirmDialog>
       )}
     </div>

@@ -11,7 +11,7 @@ import { useFieldError } from '../../../components/form/useFieldError'
 import { toApiError } from '../../../lib/apiError'
 import { clinicToday, formatTime } from '../../../lib/format'
 import { localizeServerMessage } from '../../../lib/serverMessages'
-import { lookupOptions, useLookups } from '../../lookups/hooks'
+import { lookupOptions, useLookupLabel, useLookups } from '../../lookups/hooks'
 import { isUncertain, type Created } from '../../patients/api'
 import { appointmentError, fieldLabel } from '../actions'
 import { activeOn, createAppointment, fetchLatest, isStale, newBookingAttempt, refreshAfterChange, updateAppointment, type Appointment, type AppointmentBody, type BookingAttempt } from '../api'
@@ -100,6 +100,48 @@ const SERVER_FIELDS: Record<string, FieldPath<AppointmentFormValues>> = {
   notes: 'notes',
 }
 
+/*
+ * دمج تعديل رُفض لأن الموعد تغيّر (409): يبدأ من آخر نسخة محفوظة، ويُطبَّق عليها فقط ما غيّره المستخدم
+ * عن النسخة التي فتحها، فتبقى تغييرات المحطة الأخرى في الحقول التي لم يلمسها، ويبقى المسح الصريح مسحاً.
+ * نوع الموعد ونوع الزيارة وحدة واحدة (نوع الزيارة للمتابعة فقط)، فلا يُركَّب نوع من محطة ونوع زيارة من أخرى.
+ * في إعادة الجدولة لا يُعدَّل إلا التاريخ والوقت، فلا تُكتب الملاحظات أو النوع المخفية بقيم قديمة.
+ */
+export type Unit = 'type' | 'date' | 'time' | 'notes'
+type Choice = 'mine' | 'theirs'
+
+const UNITS: { unit: Unit; label: string; keys: (keyof AppointmentBody)[] }[] = [
+  { unit: 'type', label: 'نوع الموعد', keys: ['appointment_type', 'visit_type'] },
+  { unit: 'date', label: 'التاريخ', keys: ['appointment_date'] },
+  { unit: 'time', label: 'الوقت', keys: ['appointment_time'] },
+  { unit: 'notes', label: 'الملاحظات', keys: ['notes'] },
+]
+const unitInfo = (unit: Unit) => UNITS.find((entry) => entry.unit === unit) ?? UNITS[0]
+const sameIn = (a: AppointmentBody, b: AppointmentBody, unit: Unit) => unitInfo(unit).keys.every((key) => a[key] === b[key])
+const changedUnits = (a: AppointmentBody, b: AppointmentBody) => UNITS.filter(({ unit }) => !sameIn(a, b, unit)).map(({ unit }) => unit)
+const bodyOf = (appointment: Appointment) => toBody(valuesOf(appointment))
+
+type MergePlan = { mine: Unit[]; theirs: Unit[]; conflicts: Unit[] }
+
+function planMerge(base: AppointmentBody, mine: AppointmentBody, latest: AppointmentBody, editable: readonly Unit[]): MergePlan {
+  const ours = changedUnits(base, mine).filter((unit) => editable.includes(unit))
+  const theirs = changedUnits(base, latest)
+  // الحقل نفسه غيّرته المحطتان إلى قيمتين مختلفتين: لا يُقرَّر عن المستخدم
+  return { mine: ours, theirs, conflicts: ours.filter((unit) => theirs.includes(unit) && !sameIn(mine, latest, unit)) }
+}
+
+function copyField<K extends keyof AppointmentBody>(to: AppointmentBody, from: AppointmentBody, key: K) {
+  to[key] = from[key]
+}
+
+function mergeOnto(latest: AppointmentBody, mine: AppointmentBody, plan: MergePlan, choices: Partial<Record<Unit, Choice>>): AppointmentBody {
+  const merged = { ...latest }
+  for (const unit of plan.mine) {
+    if (plan.conflicts.includes(unit) && choices[unit] !== 'mine') continue
+    for (const key of unitInfo(unit).keys) copyField(merged, mine, key)
+  }
+  return merged
+}
+
 type Submission = { kind: 'create'; attempt: BookingAttempt } | { kind: 'update'; id: number; body: AppointmentBody; revision: string }
 
 export function AppointmentForm({ mode, lockPatient = false, onSaved, onCancel, onDirtyChange }: {
@@ -115,6 +157,9 @@ export function AppointmentForm({ mode, lockPatient = false, onSaved, onCancel, 
   const formRef = useRef<HTMLFormElement>(null)
   const sending = useRef(false)
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
+  const [choices, setChoices] = useState<Partial<Record<Unit, Choice>>>({})
+  const label = useLookupLabel()
+  const choiceName = useId()
   const [askSwitch, setAskSwitch] = useState(false)
   const form = useForm<AppointmentFormValues>({ defaultValues: defaultsFor(mode), resolver: zodResolver(schema), shouldFocusError: false })
   const { control, formState, handleSubmit, setError, setValue, getValues, clearErrors, reset } = form
@@ -215,6 +260,7 @@ export function AppointmentForm({ mode, lockPatient = false, onSaved, onCancel, 
         setOpened(latest)
         setStatus({ kind: 'locked', message: 'سُجّلت زيارة أو تسريبة لهذا الموعد، فلم يعد قابلاً للتغيير. عُرضت آخر حالة له.' })
       } else {
+        setChoices({})
         setStatus({ kind: 'conflict', latest, loading: false })
       }
     } catch {
@@ -312,6 +358,36 @@ export function AppointmentForm({ mode, lockPatient = false, onSaved, onCancel, 
       clearPatientDetails()
     }
     apply(next)
+  }
+
+  // يتجدد مع كل تغيير في النموذج، فتبقى خطة الدمج على ما في الحقول الآن
+  useWatch({ control })
+  const editable: readonly Unit[] = mode.kind === 'reschedule' ? ['date', 'time'] : ['type', 'date', 'time', 'notes']
+  const review = status.kind === 'conflict' && status.latest && opened ? { latest: status.latest, plan: planMerge(bodyOf(opened), toBody(getValues()), bodyOf(status.latest), editable) } : null
+
+  const shown = (unit: Unit, body: AppointmentBody) => {
+    if (unit === 'type') return [label('appointment_type', body.appointment_type), body.visit_type ? label('visit_type', body.visit_type) : null].filter(Boolean).join('، ')
+    if (unit === 'date') return formatDay(body.appointment_date)
+    if (unit === 'time') return body.appointment_time ?? 'بلا وقت'
+    return body.notes ?? 'لا ملاحظات'
+  }
+  const names = (units: Unit[]) => units.map((unit) => unitInfo(unit).label).join('، ')
+
+  /** تعديلات المستخدم وحدها على آخر نسخة، ثم ينتظر النموذج حفظاً صريحاً */
+  function applyMine(latest: Appointment, plan: MergePlan) {
+    const merged = mergeOnto(bodyOf(latest), toBody(getValues()), plan, choices)
+    reset(valuesOf(latest))
+    const values: Omit<AppointmentFormValues, 'patient'> = {
+      appointment_type: merged.appointment_type,
+      visit_type: merged.visit_type ?? '',
+      appointment_date: merged.appointment_date,
+      appointment_time: merged.appointment_time ?? '',
+      notes: merged.notes ?? '',
+    }
+    for (const [key, value] of Object.entries(values) as [keyof typeof values, string][]) setValue(key, value, { shouldDirty: true })
+    setOpened(latest)
+    setChoices({})
+    setStatus({ kind: 'idle' })
   }
 
   const uncertain = status.kind === 'uncertain'
@@ -443,33 +519,63 @@ export function AppointmentForm({ mode, lockPatient = false, onSaved, onCancel, 
             <p>تغيّر هذا الموعد من محطة أخرى بعد أن فتحت النموذج، فلم يُحفظ ما أرسلته ولم يُكتب فوق التغيير. قيمك باقية في النموذج.</p>
             {status.loading ? (
               <p role="status">جارٍ جلب آخر نسخة محفوظة…</p>
-            ) : status.latest ? (
-              <LatestVersion appointment={status.latest}>
-                <div className="flex flex-wrap gap-2 pt-1">
-                  <button
-                    type="button"
-                    className={secondaryButton}
-                    onClick={() => {
-                      const latest = status.latest
-                      if (!latest) return
-                      setOpened(latest)
-                      reset(valuesOf(latest))
-                      setStatus({ kind: 'idle' })
-                    }}
-                  >
-                    اعتماد آخر نسخة
-                  </button>
-                  <button
-                    type="button"
-                    className={secondaryButton}
-                    onClick={() => {
-                      // قيم المستخدم تبقى، وتُحفظ فوق آخر نسخة فقط حين يضغط الحفظ مجدداً
-                      setOpened(status.latest)
-                      setStatus({ kind: 'idle' })
-                    }}
-                  >
-                    إبقاء قيمي على آخر نسخة
-                  </button>
+            ) : review ? (
+              <LatestVersion appointment={review.latest}>
+                <div className="space-y-2 pt-1">
+                  <p>
+                    {review.plan.mine.length > 0 ? `ما عدّلتَه: ${names(review.plan.mine)}.` : 'لم تعدّل شيئاً في النموذج.'}{' '}
+                    {review.plan.theirs.length > 0 || review.latest.status !== opened?.status
+                      ? `ما تغيّر من المحطة الأخرى: ${[...review.plan.theirs.map((unit) => unitInfo(unit).label), ...(review.latest.status !== opened?.status ? ['الحالة'] : [])].join('، ')}.`
+                      : ''}
+                  </p>
+                  {review.plan.conflicts.length > 0 && (
+                    <div className="space-y-2">
+                      <p className="font-semibold">عُدّل الحقل نفسه في المحطتين. اختر القيمة التي تُحفظ:</p>
+                      {review.plan.conflicts.map((unit) => (
+                        <div key={unit} role="radiogroup" aria-label={unitInfo(unit).label} className="space-y-1.5 rounded-lg bg-white/70 p-2.5 ring-1 ring-gold-500/25">
+                          <p className="text-xs font-semibold">{unitInfo(unit).label}</p>
+                          {(['mine', 'theirs'] as const).map((choice) => (
+                            <label key={choice} className="flex cursor-pointer items-start gap-2">
+                              <input
+                                type="radio"
+                                name={`${choiceName}-${unit}`}
+                                checked={choices[unit] === choice}
+                                onChange={() => setChoices((current) => ({ ...current, [unit]: choice }))}
+                                className="mt-1 size-4 shrink-0 accent-myelin-500"
+                              />
+                              <span>
+                                {choice === 'mine' ? 'تعديلي: ' : 'المحفوظ الآن: '}
+                                <bdi className="whitespace-pre-line">{shown(unit, choice === 'mine' ? toBody(getValues()) : bodyOf(review.latest))}</bdi>
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-xs">تُطبَّق تعديلاتك وحدها على آخر نسخة، وتبقى تغييرات المحطة الأخرى في ما لم تعدّله. لا يُحفظ شيء قبل أن تضغط الحفظ.</p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className={secondaryButton}
+                      onClick={() => {
+                        setOpened(review.latest)
+                        reset(valuesOf(review.latest))
+                        setChoices({})
+                        setStatus({ kind: 'idle' })
+                      }}
+                    >
+                      اعتماد آخر نسخة
+                    </button>
+                    <button
+                      type="button"
+                      className={secondaryButton}
+                      disabled={review.plan.conflicts.some((unit) => !choices[unit])}
+                      onClick={() => applyMine(review.latest, review.plan)}
+                    >
+                      إبقاء تعديلاتي على آخر نسخة
+                    </button>
+                  </div>
                 </div>
               </LatestVersion>
             ) : (

@@ -87,3 +87,8 @@ export function appointmentError(error: unknown): string {
   }
   return apiError.message
 }
+
+/** تأكيد فُتح على نسخة تغيّرت بعده: لا يُنفَّذ، ويُعرض ما صار إليه الموعد */
+export function staleConfirmation(status: string, label: (group: string, code: string) => string | null) {
+  return `تغيّر هذا الموعد من محطة أخرى بعد فتح هذا التأكيد، وحالته الآن «${label('appointment_status', status) ?? status}». لم يُنفَّذ شيء. أغلق التأكيد وراجع الموعد قبل أي إجراء.`
+}

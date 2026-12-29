@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, CircleAlert, LoaderCircle } from 'lucide-react'
 import { toApiError } from '../../../lib/apiError'
 import { clinicToday } from '../../../lib/format'
+import { formatDay } from '../dates'
 import { isUncertain } from '../../patients/api'
 import { lookupOptions, useLookupLabel, useLookups } from '../../lookups/hooks'
 import { appointmentError } from '../actions'
@@ -28,6 +29,7 @@ import { PatientPicker, type PickedPatient } from './PatientPicker'
  * - created: موعد اليوم محفوظ (أُنشئ الآن، أو تأكد أنه هذه المحاولة)، وتسجيل الحضور لم يتم: الإعادة تسجّل الحضور فقط، بمعرّفه.
  * - uncertain: الحجز لم يتأكد. المحاولة مجمّدة، ولا حجز آخر ولا تغيير للمريض حتى يُتحقق منها أو يُتخلى عنها.
  * - taken: للمريض موعد اليوم من النوع نفسه لم تحفظه هذه المحاولة: يُعرض في مواعيد اليوم، ولا يُسجَّل الحضور عليه إلا بطلب صريح.
+ * - review: الموعد الذي أعاده الخادم تغيّر بعد حجزه (حضر، أو أُلغي، أو نُقل، أو اكتمل…): لا يُسجَّل الحضور عليه تلقائياً.
  */
 type Step =
   | { kind: 'idle' }
@@ -35,6 +37,7 @@ type Step =
   | { kind: 'created'; appointment: Appointment; message: string | null }
   | { kind: 'uncertain'; attempt: BookingAttempt; checking: boolean; failed: boolean }
   | { kind: 'taken' }
+  | { kind: 'review'; appointment: Appointment; message: string }
   | { kind: 'done'; appointment: Appointment }
 
 /**
@@ -74,10 +77,29 @@ export function WalkInForm({ onDone, onBusyChange }: { onDone: () => void; onBus
   const create = useMutation({ retry: false, mutationFn: createAppointment })
   const arrive = useMutation({ retry: false, mutationFn: (appointment: Appointment) => changeStatus(appointment.id, 'waiting', appointment.revision) })
   const busy = create.isPending || arrive.isPending
-  const unfinished = busy || step.kind === 'created' || step.kind === 'uncertain' || step.kind === 'taken'
+  const unfinished = busy || step.kind === 'created' || step.kind === 'uncertain' || step.kind === 'taken' || step.kind === 'review'
   useEffect(() => onBusyChange(unfinished || (patient !== null && step.kind !== 'done')), [unfinished, patient, step.kind, onBusyChange])
 
   const current = (patientId: number) => patientRef.current === patientId
+
+  /**
+   * ما يُفعل بموعد أعاده الخادم (حجز جديد، أو إعادة محاولة بمفتاحها، أو آخر نسخة بعد 409): الحضور التلقائي
+   * فقط لموعد ما زال كما قُصد (مجدول لليوم، غير مرتبط بزيارة أو تسريبة). غير ذلك يُعرض ولا يُغيَّر.
+   */
+  function stateOf(appointment: Appointment): { kind: 'arrive' } | { kind: 'done' } | { kind: 'review'; message: string } {
+    if (appointment.visit_id || appointment.infusion_id || appointment.status === 'completed')
+      return { kind: 'review', message: 'اكتمل هذا الموعد بزيارة أو تسريبة مسجّلة، فلا يتغير ولم يُسجَّل عليه حضور.' }
+    if (appointment.appointment_date !== today)
+      return { kind: 'review', message: `نُقل هذا الموعد من محطة أخرى إلى ${formatDay(appointment.appointment_date)}، فلم يُسجَّل الحضور. راجعه قبل أي إجراء.` }
+    if (appointment.status === 'waiting' || appointment.status === 'with_doctor') return { kind: 'done' }
+    if (appointment.status === 'scheduled') return { kind: 'arrive' }
+    if (appointment.status === 'cancelled')
+      return { kind: 'review', message: 'أُلغي هذا الموعد من محطة أخرى بعد حجزه، فلم يُسجَّل الحضور ولم يُعَد تفعيله. راجع مواعيد اليوم أعلاه.' }
+    return {
+      kind: 'review',
+      message: `تغيّرت حالة هذا الموعد من محطة أخرى إلى «${label('appointment_status', appointment.status)}». إن كان المريض حاضراً فسجّل حضوره عليه صراحة من مواعيد اليوم أعلاه.`,
+    }
+  }
 
   async function markArrived(appointment: Appointment) {
     if (arriving.current) return
@@ -102,10 +124,15 @@ export function WalkInForm({ onDone, onBusyChange }: { onDone: () => void; onBus
     try {
       const latest = await fetchLatest(appointment)
       if (!current(appointment.patient.id)) return
-      if (latest && (latest.status === 'waiting' || latest.status === 'with_doctor')) setStep({ kind: 'done', appointment: latest })
-      else if (latest && (latest.status === 'scheduled' || latest.status === 'missed') && !latest.visit_id && !latest.infusion_id)
-        setStep({ kind: 'created', appointment: latest, message: `تغيّر هذا الموعد من محطة أخرى (${label('appointment_status', latest.status)}). راجعه، ثم أعد تسجيل الحضور إن كان المريض حاضراً.` })
-      else setStep({ kind: 'error', message: 'تغيّر هذا الموعد من محطة أخرى فلم يُسجَّل الحضور. راجع مواعيد اليوم أدناه.' })
+      if (!latest) {
+        setStep({ kind: 'error', message: 'لم يعد هذا الموعد موجوداً، فلم يُسجَّل الحضور. راجع مواعيد اليوم.' })
+        return
+      }
+      const next = stateOf(latest)
+      if (next.kind === 'done') setStep({ kind: 'done', appointment: latest })
+      else if (next.kind === 'review') setStep({ kind: 'review', appointment: latest, message: next.message })
+      // ما زال مجدولاً لكن بنسخة أخرى: لا إعادة تلقائية، بل زر صريح على آخر نسخة
+      else setStep({ kind: 'created', appointment: latest, message: 'تغيّر هذا الموعد من محطة أخرى قبل تسجيل الحضور، وما زال مجدولاً لليوم. راجعه، ثم أعد تسجيل الحضور إن كان المريض حاضراً.' })
     } catch {
       if (current(appointment.patient.id)) setStep({ kind: 'created', appointment, message: 'تغيّر هذا الموعد من محطة أخرى، وتعذّر جلب آخر حالة له. أعد المحاولة بعد مراجعته.' })
     }
@@ -119,7 +146,18 @@ export function WalkInForm({ onDone, onBusyChange }: { onDone: () => void; onBus
     try {
       const { record } = await create.mutateAsync(attempt)
       if (!current(attempt.patientId)) return
-      // الموعد محفوظ من هذه اللحظة وهو هذه المحاولة: أي فشل بعدها يعيد تسجيل الحضور فقط
+      // الموعد محفوظ وهو هذه المحاولة، لكن إعادة المحاولة تعيده بحالته الآن: ربما غيّرته محطة أخرى منذ حُجز
+      const next = stateOf(record)
+      if (next.kind === 'done') {
+        setStep({ kind: 'done', appointment: record })
+        return
+      }
+      if (next.kind === 'review') {
+        setStep({ kind: 'review', appointment: record, message: next.message })
+        void existing.refetch()
+        return
+      }
+      // أي فشل بعد هذه اللحظة يعيد تسجيل الحضور فقط
       setStep({ kind: 'created', appointment: record, message: null })
       sending.current = false
       await markArrived(record)
@@ -285,6 +323,12 @@ export function WalkInForm({ onDone, onBusyChange }: { onDone: () => void; onBus
             </button>
           </div>
         </div>
+      )}
+      {step.kind === 'review' && (
+        <p role="alert" className="flex items-start gap-2 rounded-xl bg-gold-400/15 p-3 text-sm text-[#6b480c] ring-1 ring-gold-500/30">
+          <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          {step.message}
+        </p>
       )}
       {step.kind === 'taken' && (
         <p role="alert" className="flex items-start gap-2 rounded-xl bg-crimson-500/[0.07] p-3 text-sm text-crimson-600 ring-1 ring-crimson-500/25">

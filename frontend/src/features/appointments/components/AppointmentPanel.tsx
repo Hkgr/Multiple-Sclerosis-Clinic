@@ -6,7 +6,7 @@ import { clinicToday } from '../../../lib/format'
 import { useWorkGuard } from '../../../lib/useWorkGuard'
 import { usePermissions } from '../../auth/hooks'
 import { useLookupLabel } from '../../lookups/hooks'
-import { canEdit, statusActions, type StatusAction } from '../actions'
+import { canEdit, staleConfirmation, statusActions, type StatusAction } from '../actions'
 import type { Appointment } from '../api'
 import { formatDay } from '../dates'
 import { useStatusChange } from '../hooks'
@@ -113,15 +113,17 @@ function Details({ appointment, onEdit, onSaved }: { appointment: Appointment; o
   const diagnosis = useDiagnosisLabel()
   const { can } = usePermissions()
   const statusChange = useStatusChange()
-  const [confirming, setConfirming] = useState<StatusAction | null>(null)
+  // التأكيد مجمّد على نسخة فتحه: تحديث في الخلفية لا يبدّل البصمة التي يُرسلها
+  const [confirming, setConfirming] = useState<{ action: StatusAction; snapshot: Appointment } | null>(null)
+  const changed = confirming !== null && confirming.snapshot.revision !== appointment.revision
   const manage = can('care.manage')
   const today = clinicToday()
   const actions = manage ? statusActions(appointment, today) : []
   const pending = statusChange.isPending(appointment.id)
   const done = appointment.visit_id ? 'تمّ بزيارة مسجّلة.' : appointment.infusion_id ? 'تمّ بتسريبة مسجّلة.' : appointment.status === 'completed' ? 'مكتمل.' : null
 
-  async function apply(action: StatusAction) {
-    const saved = await statusChange.run(appointment, action.status, { done: DONE[action.status] ?? 'حُفظت الحالة.' })
+  async function apply(action: StatusAction, target: Appointment = appointment) {
+    const saved = await statusChange.run(target, action.status, { done: DONE[action.status] ?? 'حُفظت الحالة.' })
     setConfirming(null)
     if (saved) onSaved(saved)
   }
@@ -164,17 +166,25 @@ function Details({ appointment, onEdit, onSaved }: { appointment: Appointment; o
         </p>
       )}
 
-      {confirming?.confirm ? (
+      {confirming?.action.confirm ? (
         <div role="alert" className="space-y-3 rounded-xl bg-crimson-500/[0.06] p-3 text-sm ring-1 ring-crimson-500/20">
-          <p className="font-semibold">{confirming.confirm.title}</p>
-          <p className="text-navy-800/75">{confirming.confirm.body}</p>
+          <p className="font-semibold">{confirming.action.confirm.title}</p>
+          <p className="text-navy-800/75">{confirming.action.confirm.body}</p>
+          {changed && <p className="font-medium text-crimson-600">{staleConfirmation(appointment.status, label)}</p>}
           <div className="flex flex-wrap gap-2">
             <button type="button" autoFocus className={primaryButton} disabled={pending} onClick={() => setConfirming(null)}>
               تراجع
             </button>
-            <button type="button" className={`${secondaryButton} text-crimson-600`} disabled={pending} onClick={() => void apply(confirming)}>
+            <button
+              type="button"
+              className={`${secondaryButton} text-crimson-600`}
+              disabled={pending || changed}
+              onClick={() => {
+                if (!changed) void apply(confirming.action, confirming.snapshot)
+              }}
+            >
               {pending && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
-              {confirming.confirm.confirmLabel}
+              {confirming.action.confirm.confirmLabel}
             </button>
           </div>
         </div>
@@ -186,7 +196,7 @@ function Details({ appointment, onEdit, onSaved }: { appointment: Appointment; o
               type="button"
               disabled={pending}
               className={action.primary ? primaryButton : `${secondaryButton} ${action.danger ? 'text-crimson-600' : ''}`}
-              onClick={() => (action.confirm ? setConfirming(action) : void apply(action))}
+              onClick={() => (action.confirm ? setConfirming({ action, snapshot: appointment }) : void apply(action))}
             >
               {pending && action.primary && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
               {action.label}
