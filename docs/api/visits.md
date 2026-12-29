@@ -6,7 +6,7 @@
 |---|---|---|
 | `GET /patients/{id}/visits` | `patients.view` | قائمة مختصرة، الأحدث أولاً |
 | `GET /patients/{id}/visits/{id}` | `patients.view` | الزيارة كاملة |
-| `POST /patients/{id}/visits` | `clinical.manage` | زيارة جديدة |
+| `POST /patients/{id}/visits` | `clinical.manage` | زيارة جديدة. يقبل `Idempotency-Key` ([أدناه](#الموعد-الذي-تكمله-الزيارة)) |
 | `PUT /patients/{id}/visits/{id}` | `clinical.manage` | تعديل |
 | `DELETE /patients/{id}/visits/{id}` | `patients.delete` | حذف |
 | `GET /patients/{id}/assessments` | `patients.view` | كل التقييمات من كل المصادر: لمخطط EDSS. كل تقييم يحمل `assessor` (`{id, name}` أو `null`) و`source_locked` (`true` للمرتبط بزيارة أو تسريبة أو انتكاسة) |
@@ -30,7 +30,8 @@
   "orders": [{ "order_type": "mri", "details": null }],
   "referrals": [{ "specialty": "urology", "details": null }],
   "assessment": { "edss": 2.5, "fs_visual": 1 },
-  "next_appointment": { "appointment_date": "2026-09-15", "appointment_time": "09:30" }
+  "next_appointment": { "appointment_date": "2026-09-15", "appointment_time": "09:30" },
+  "appointment_id": 9, "appointment_revision": "3f9c…(64 حرفاً)"
 }
 ```
 
@@ -47,9 +48,37 @@
 - `assessment` كله فارغ أو `null` = لا تقييم. تاريخه وطبيبه من الزيارة، ويُعدَّل منها فقط.
 - `edss`: صفر، أو من 1 إلى 10 بخطوة 0.5.
 - `t25fw_unable: true` لا يُقبل مع نتائج المشي.
-- **الموعد القادم:** يُنشأ أو يُنقل مع حفظ الزيارة، و`null` يلغيه. إذا كان الموعد قد تم أو فات، لا يتغير.
+- **الموعد القادم:** يُنشأ أو يُنقل مع حفظ الزيارة، و`null` يلغيه. إذا كان الموعد قد تم أو فات، لا يتغير. إن كان للمريض موعد متابعة نشط آخر في ذلك اليوم: 422 على `next_appointment.appointment_date` («للمريض موعد متابعة محجوز في هذا التاريخ…») ولا يُحفظ شيء من الزيارة.
 - زيارتان من النوع نفسه في اليوم نفسه مرفوضتان، حماية من ضغطة حفظ مكررة.
 - حذف الزيارة يحذف تقييمها، ويلغي الموعد القادم الذي حددته، ويعيد موعدها إلى «مجدول».
+- الزيارة تُرجع `appointment`: الموعد الذي أكملته (`{id, appointment_date, appointment_time, appointment_type, visit_type, status}`) أو `null`.
+- الحفظ (إنشاء وتعديل) يقفل صف المريض أولاً، ثم يعيد فحص الزيارة المكررة والموعد المرتبط والموعد القادم داخل القفل، فالطلبات المتزامنة لمريض واحد تتتابع.
+
+### الموعد الذي تكمله الزيارة
+
+عند الإنشاء فقط (`PUT` يرفض `appointment_id` و`appointment_revision`: 422):
+
+| ما يُرسل | ما يحدث |
+|---|---|
+| `appointment_id` + `appointment_revision` | يكتمل هذا الموعد وحده. يجب أن يكون موعد متابعة (`follow_up`) لهذا المريض، و`appointment_revision` إلزامية معه (64 حرفاً، كما في `GET /appointments`) |
+| `"appointment_id": null` | زيارة مستقلة: لا يكتمل أي موعد |
+| بلا `appointment_id` | السلوك القديم: يكتمل موعد متابعة المريض في تاريخ الزيارة إن وُجد، النشط قبل الفائت ثم الأقدم |
+
+بعد قفل المريض ثم الموعد:
+
+| الرد | متى |
+|---|---|
+| 409 `reason: appointment_done` | للموعد زيارة أو تسريبة، أو اكتمل |
+| 409 `reason: appointment_changed` | البصمة لا تطابق: تغيّر الموعد بعد أن فُتح للزيارة |
+| 409 `reason: appointment_unavailable` | الموعد ملغى أو «لم يحضر» والبصمة مطابقة (أُرسل كما رآه المستخدم وهو كذلك) |
+
+الفحص بهذا الترتيب: موعد أُلغي بعد أن فُتح للزيارة يرجع `appointment_changed`.
+| 422 على `visit_date` | تاريخ الزيارة غير تاريخ الموعد («تاريخ الزيارة لا يطابق تاريخ الموعد المرتبط بها.») |
+| 422 على `appointment_id` | موعد مريض آخر، أو موعد تسريب، أو غير موجود |
+
+في كل رفض لا يُحفظ شيء: لا زيارة ولا تقييم ولا موعد قادم.
+
+`Idempotency-Key` كما في [patients.md](patients.md#idempotency-key-إعادة-الطلب-بعد-انقطاع-الاتصال) (النطاق `visits`، لكل مستخدم): المحاولة نفسها بعد انقطاع الاتصال ترجع 201 بالزيارة التي حُفظت و`Idempotent-Replayed: true`، ولا تُنشأ زيارة ثانية ولا تقييم ثانٍ ولا موعد قادم ثانٍ. المفتاح مع جسم آخر: 422 على `idempotency_key`. ومفتاح جديد لزيارة حُفظت: 422 على `visit_date` (زيارة من النوع نفسه في اليوم نفسه).
 
 ## المواعيد وجدول «زيارات اليوم»
 
@@ -72,7 +101,7 @@
 
 الحالات: `scheduled` ← `waiting` ← `with_doctor` ← `completed`، أو `missed` أو `cancelled`.
 
-- `completed` تُضبط تلقائياً عند حفظ زيارة للمريض في يوم الموعد (أو تسريبة لموعد التسريب)، ويظهر رقمها في `visit_id` (أو `infusion_id`). بعدها لا يتغير الموعد (409 `appointment_done`). `PUT /appointments/{id}/status` يرفض `status=completed` (422 على `status`: «يكتمل الموعد بتسجيل زيارة أو تسريبة له، لا بتغيير حالته يدوياً.»).
+- `completed` تُضبط تلقائياً عند حفظ زيارة لهذا الموعد (`appointment_id`، أو بلا `appointment_id` زيارة للمريض في يوم الموعد: [أعلاه](#الموعد-الذي-تكمله-الزيارة)) أو تسريبة لموعد التسريب، ويظهر رقمها في `visit_id` (أو `infusion_id`). بعدها لا يتغير الموعد (409 `appointment_done`). `PUT /appointments/{id}/status` يرفض `status=completed` (422 على `status`: «يكتمل الموعد بتسجيل زيارة أو تسريبة له، لا بتغيير حالته يدوياً.»).
 - مريض حضر بلا موعد: احجز له موعداً لليوم ليظهر في الجدول.
 - مواعيد التسريب: انظر [treatments.md](treatments.md).
 - نقل الموعد إلى يوم آخر يعيده إلى `scheduled`.
