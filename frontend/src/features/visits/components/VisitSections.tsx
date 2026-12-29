@@ -318,7 +318,16 @@ function Details({ codes, name, label }: { codes: string[]; name: string; label:
 
 /* ───────────── 08 الملاحظات وموعد المتابعة ───────────── */
 
-export function NotesSection({ upcoming, minNext }: { upcoming: ReactNode; minNext: string | undefined }) {
+/**
+ * next: بديل حقلي الموعد القادم حين لا يُعدَّل من هنا (عند تعديل زيارة موعدها القادم حاضر له المريض أو منتهٍ).
+ * nextHint: شرح ما يفعله الحفظ بالموعد القادم.
+ */
+export function NotesSection({ upcoming, minNext, next, nextHint = 'يُحجز مع حفظ الزيارة فقط، ولا يُغيَّر أي موعد محجوز للمريض.' }: {
+  upcoming: ReactNode
+  minNext: string | undefined
+  next?: ReactNode
+  nextHint?: string
+}) {
   const notes = (useWatch({ name: 'clinical_notes' }) as string | undefined) ?? ''
   return (
     <div className="space-y-5">
@@ -329,11 +338,13 @@ export function NotesSection({ upcoming, minNext }: { upcoming: ReactNode; minNe
       <fieldset className="space-y-3">
         <legend className="text-sm font-semibold text-navy-800">موعد المتابعة القادم (اختياري)</legend>
         {upcoming}
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <TextField name="next_date" label="تاريخ الموعد القادم" type="date" min={minNext} />
-          <TextField name="next_time" label="الوقت (اختياري)" type="time" />
-        </div>
-        <p className="text-xs text-navy-800/55">يُحجز مع حفظ الزيارة فقط، ولا يُغيَّر أي موعد محجوز للمريض.</p>
+        {next ?? (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <TextField name="next_date" label="تاريخ الموعد القادم" type="date" min={minNext} />
+            <TextField name="next_time" label="الوقت (اختياري)" type="time" />
+          </div>
+        )}
+        <p className="text-xs text-navy-800/55">{nextHint}</p>
       </fieldset>
     </div>
   )

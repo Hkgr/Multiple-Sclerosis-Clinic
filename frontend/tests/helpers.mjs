@@ -188,8 +188,11 @@ const ROUTES = {
   'GET /api/patients/:id/attachments/:file/file': 'downloadAttachment',
   'DELETE /api/patients/:id/attachments/:file': 'deleteAttachment',
   'GET /api/patients/:id/treatments': 'treatments',
+  'GET /api/patients/:id/visits': 'visits',
   'POST /api/patients/:id/visits': 'createVisit',
   'GET /api/patients/:id/visits/:visit': 'visit',
+  'PUT /api/patients/:id/visits/:visit': 'updateVisit',
+  'DELETE /api/patients/:id/visits/:visit': 'deleteVisit',
 }
 
 function routeName(method, pathname) {
@@ -279,8 +282,11 @@ export async function pageFor({ api = {}, ...options } = {}) {
     downloadAttachment: () => ({ status: 200, body: '%PDF-1.4 synthetic', headers: { 'content-type': 'application/pdf' } }),
     deleteAttachment: () => ({ status: 204 }),
     treatments: () => ({ status: 200, json: { data: [] } }),
+    visits: () => ({ status: 200, json: { data: [] } }),
     createVisit: () => ({ status: 404, json: {} }),
     visit: () => ({ status: 404, json: {} }),
+    updateVisit: () => ({ status: 404, json: {} }),
+    deleteVisit: () => ({ status: 404, json: {} }),
     ...api,
   }
 

@@ -25,6 +25,8 @@ const AppointmentsPage = lazy(() => import('./features/appointments/Appointments
 const ReceptionPage = lazy(() => import('./features/appointments/ReceptionPage'))
 const NewVisitPage = lazy(() => import('./features/visits/NewVisitPage'))
 const VisitSummaryPage = lazy(() => import('./features/visits/VisitSummaryPage'))
+const VisitEditPage = lazy(() => import('./features/visits/VisitEditPage'))
+const VisitComparePage = lazy(() => import('./features/visits/VisitComparePage'))
 
 function RootLayout() {
   return (
@@ -66,8 +68,11 @@ const router = createBrowserRouter(
           {/* الزيارة الطبية: الإدخال لمن يرى المرضى ويملك clinical.manage معاً، والملخص لمن يرى المرضى. المسار بالمعرّفات الداخلية فقط */}
           <Route element={<RequirePermission permission={['patients.view', 'clinical.manage']} />}>
             <Route path="/patients/:patientId/visits/new" element={<NewVisitPage />} />
+            <Route path="/patients/:patientId/visits/:visitId/edit" element={<VisitEditPage />} />
           </Route>
+          {/* «compare» مسار ثابت يتقدّم على :visitId. الزيارتان معرّفان في العنوان (?a=&b=)، بلا بيانات مريض */}
           <Route element={<RequirePermission permission="patients.view" />}>
+            <Route path="/patients/:patientId/visits/compare" element={<VisitComparePage />} />
             <Route path="/patients/:patientId/visits/:visitId" element={<VisitSummaryPage />} />
           </Route>
           {/* العرض لمن يرى المرضى، والحجز وتغيير الحالة لمن يملك care.manage (والخادم يتحقق دائماً) */}

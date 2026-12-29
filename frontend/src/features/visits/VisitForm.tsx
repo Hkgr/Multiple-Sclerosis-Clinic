@@ -1,15 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { flushSync } from 'react-dom'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { CircleAlert, LoaderCircle, RotateCcw, TriangleAlert } from 'lucide-react'
-import { FormProvider, useForm, useWatch } from 'react-hook-form'
-import { Link, useNavigate } from 'react-router-dom'
+import { useForm, useWatch } from 'react-hook-form'
+import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
-import { errorPaths, focusFirstInvalid } from '../../components/form/formUtils'
-import { GuardDialog } from '../../components/form/LeaveDialog'
-import { Section } from '../../components/form/Section'
-import { SectionNav, type NavSection } from '../../components/form/SectionNav'
 import { toApiError } from '../../lib/apiError'
 import { formatTime } from '../../lib/format'
 import { localizeServerMessage } from '../../lib/serverMessages'
@@ -23,33 +18,20 @@ import type { PatientRecord } from '../patients/records/api'
 import type { EdssPoint } from '../patients/workspace/api'
 import { createVisit, refreshAfterVisit, type PatientTreatment, type VisitAttempt } from './api'
 import { VisitDetailsSection } from './components/VisitDetailsSection'
+import { useVisitSections } from './components/useVisitSections'
+import { VisitFormFrame } from './components/VisitFormFrame'
 import { DecisionSection, NeuroSection, NotesSection, OrdersSection, SinceLastSection, SymptomsSection, TreatmentSection } from './components/VisitSections'
 import {
   emptyVisitForm,
   formPathForServerKey,
   INDEPENDENT,
   labelForPath,
-  SECTION_IDS,
-  sectionOf,
   toVisitPayload,
   visitFormSchema,
   type SectionId,
   type VisitFormValues,
   type VisitRules,
 } from './visitValues'
-
-const SECTIONS: { id: SectionId; number: string; title: string; description: string }[] = [
-  { id: 'visit', number: '01', title: 'بيانات الزيارة', description: 'الموعد الذي تكمله الزيارة، والمستشفى والتاريخ والنوع والطبيب.' },
-  { id: 'since', number: '02', title: 'الحالة منذ الزيارة السابقة', description: 'نعم / لا / غير معروف، وملاحظة لكل سؤال.' },
-  { id: 'treatment', number: '03', title: 'العلاج والحالة العامة', description: 'العلاج وقت الزيارة والالتزام والوزن والعمل والتدخين.' },
-  { id: 'neuro', number: '04', title: 'التقييم العصبي وEDSS', description: 'FS وEDSS والمشي وT25FW وSDMT وPHQ-9.' },
-  { id: 'symptoms', number: '05', title: 'تقييم الأعراض والوظائف', description: 'درجة كل عرض من 0 إلى 3.' },
-  { id: 'decision', number: '06', title: 'حالة المرض والقرار العلاجي', description: 'يُسجَّل القرار فقط، دون تغيير سجل العلاج.' },
-  { id: 'orders', number: '07', title: 'الفحوص والإحالات المطلوبة', description: 'اختيار متعدد، وتفاصيل اختيارية لكل طلب.' },
-  { id: 'notes', number: '08', title: 'الملاحظات وموعد المتابعة', description: 'الملاحظات السريرية، وموعد متابعة قادم اختياري.' },
-]
-
-const anchor = (id: string) => `visit-${id}`
 
 type Banner =
   | { kind: 'error'; title: string; message?: string }
@@ -81,13 +63,11 @@ export function VisitForm({ patient, lookups, today, appointments, treatments, l
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const label = useLookupLabel()
-  const formRef = useRef<HTMLFormElement>(null)
   const submitting = useRef(false)
   const attempt = useRef<VisitAttempt | null>(null)
   const [banner, setBanner] = useState<Banner | null>(null)
   const [generalErrors, setGeneralErrors] = useState<string[]>([])
   const [saved, setSaved] = useState<{ id: number; replayed: boolean } | null>(null)
-  const [open, setOpen] = useState<Record<SectionId, boolean>>(() => Object.fromEntries(SECTION_IDS.map((id) => [id, true])) as Record<SectionId, boolean>)
   const codes = useMemo(
     () => ({
       questions: lookupOptions(lookups, 'visit_question').map((option) => option.code),
@@ -120,7 +100,8 @@ export function VisitForm({ patient, lookups, today, appointments, treatments, l
     reValidateMode: 'onChange',
     shouldFocusError: false,
   })
-  const { formState, handleSubmit, setError, setFocus } = form
+  const { formState, setError } = form
+  const { formRef, sections } = useVisitSections(form)
   const visitDate = useWatch({ control: form.control, name: 'visit_date' })
   const choiceValue = useWatch({ control: form.control, name: 'appointment' })
 
@@ -150,20 +131,6 @@ export function VisitForm({ patient, lookups, today, appointments, treatments, l
     if (saved) void navigate(`/patients/${patient.id}/visits/${saved.id}`, { replace: true, state: { saved: true, replayed: saved.replayed, from } })
   }, [saved, navigate, patient.id, from])
 
-  const paths = errorPaths(formState.errors)
-  const sectionErrors = paths.reduce<Record<SectionId, number>>(
-    (counts, path) => ({ ...counts, [sectionOf(path)]: counts[sectionOf(path)] + 1 }),
-    Object.fromEntries(SECTION_IDS.map((id) => [id, 0])) as Record<SectionId, number>,
-  )
-  const totalErrors = paths.length + generalErrors.length
-  const nav: NavSection[] = SECTIONS.map((section) => ({
-    id: anchor(section.id),
-    number: section.number,
-    title: section.title,
-    errors: sectionErrors[section.id],
-    required: section.id === 'visit',
-  }))
-
   function choose(value: string) {
     const row = candidates?.find((candidate) => String(candidate.id) === value) ?? null
     setLinked(row)
@@ -174,42 +141,6 @@ export function VisitForm({ patient, lookups, today, appointments, treatments, l
     if (!latest) return
     setLinked(latest)
     form.clearErrors('appointment')
-  }
-
-  function goTo(id: string) {
-    const section = SECTIONS.find((item) => anchor(item.id) === id)
-    if (section) flushSync(() => setOpen((current) => ({ ...current, [section.id]: true })))
-    document.getElementById(id)?.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
-    document.getElementById(`${id}-heading`)?.focus({ preventScroll: true })
-  }
-
-  function revealErrors(errorList: string[]) {
-    flushSync(() =>
-      setOpen((current) => {
-        const next = { ...current }
-        for (const path of errorList) next[sectionOf(path)] = true
-        return next
-      }),
-    )
-    focusFirstInvalid(formRef.current)
-  }
-
-  function focusField(path: string) {
-    const section = sectionOf(path)
-    flushSync(() => setOpen((current) => ({ ...current, [section]: true })))
-    const root = document.getElementById(anchor(section))
-    try {
-      setFocus(path as keyof VisitFormValues)
-    } catch {
-      // الحقول المركّبة لا مرجع واحداً لها
-    }
-    let target = document.activeElement instanceof HTMLElement && root?.contains(document.activeElement) ? document.activeElement : null
-    if (!target) {
-      target =
-        root?.querySelector<HTMLElement>('input[aria-invalid="true"]:not([type="radio"]), select[aria-invalid="true"], textarea[aria-invalid="true"], [aria-invalid="true"] input') ?? null
-      target?.focus({ preventScroll: true })
-    }
-    target?.scrollIntoView({ block: 'center' })
   }
 
   /** رفض نهائي يخص الموعد المرتبط: بيانات الطبيب تبقى، وتُجلب آخر حالة للموعد ليقرر */
@@ -223,7 +154,7 @@ export function VisitForm({ patient, lookups, today, appointments, treatments, l
           : 'أُلغي الموعد المرتبط أو سُجّل غياب المريض عنه من محطة أخرى. راجعه، أو احفظها «زيارة مستقلة».'
     setError('appointment', { type: 'server', message })
     setBanner({ kind: 'error', title: 'لم تُحفظ الزيارة، وبياناتك كما هي في النموذج.', message })
-    revealErrors(['appointment'])
+    sections.reveal(['appointment'])
   }
 
   function send(current: VisitAttempt, retry: boolean) {
@@ -261,7 +192,7 @@ export function VisitForm({ patient, lookups, today, appointments, treatments, l
           }
           setGeneralErrors(general)
           setBanner({ kind: 'error', title: 'لم تُحفظ الزيارة. راجع الحقول المعلّمة، وبقية البيانات كما هي في النموذج.' })
-          revealErrors(errorList)
+          sections.reveal(errorList)
           return
         }
         if (apiError.kind === 'unauthenticated') {
@@ -300,7 +231,7 @@ export function VisitForm({ patient, lookups, today, appointments, treatments, l
     const chosen = values.appointment !== '' && values.appointment !== INDEPENDENT
     if (chosen && (changed || !linked || String(linked.id) !== values.appointment)) {
       setError('appointment', { type: 'manual', message: 'تغيّر الموعد المختار: اعتمده كما هو الآن، أو اختر «زيارة مستقلة»، ثم احفظ.' })
-      revealErrors(['appointment'])
+      sections.reveal(['appointment'])
       return
     }
     const link = chosen && linked ? { id: linked.id, revision: linked.revision } : null
@@ -378,139 +309,72 @@ export function VisitForm({ patient, lookups, today, appointments, treatments, l
     notes: <NotesSection upcoming={upcomingList} minNext={nextDay(visitDate)} />,
   }
 
+  const locked = busy || uncertain || saved !== null
   return (
-    <FormProvider {...form}>
-      <div className="lg:grid lg:grid-cols-[14rem_minmax(0,1fr)] lg:gap-6">
-        <aside className="mb-4 lg:mb-0">
-          <SectionNav sections={nav} onGo={goTo} stickyClass="lg:top-14" />
-        </aside>
-
-        <form
-          ref={formRef}
-          noValidate
-          aria-labelledby="new-visit-heading"
-          onSubmit={(event) => void handleSubmit(submit, (errors) => revealErrors(errorPaths(errors)))(event)}
-          className="min-w-0 space-y-3"
-        >
-          {banner?.kind === 'error' && (
-            <div role="alert" className="flex items-start gap-3 rounded-2xl bg-crimson-500/[0.07] p-4 text-sm text-crimson-600 ring-1 ring-crimson-500/25">
-              <CircleAlert className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
-              <div className="space-y-1">
-                <p className="font-semibold">{banner.title}</p>
-                {banner.message && <p>{banner.message}</p>}
-                {generalErrors.map((message) => (
-                  <p key={message}>{message}</p>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {banner?.kind === 'uncertain' && (
-            <div role="alert" className="space-y-3 rounded-2xl bg-gold-400/15 p-4 text-sm text-[#6b480c] ring-1 ring-gold-500/40">
-              <div className="flex items-start gap-3">
-                <TriangleAlert className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
-                <div className="space-y-1 leading-relaxed">
-                  <p className="font-semibold">حفظ الزيارة غير مؤكد.</p>
-                  <p>
-                    انقطع الاتصال أو تعذّرت قراءة رد الخادم بعد الإرسال، وقد تكون الزيارة قد حُفظت واكتمل موعدها. النموذج مقفل حتى يتأكد الحفظ.
-                    «التحقق وإكمال الحفظ» يرسل الزيارة نفسها: إن كانت قد حُفظت يعيدها الخادم ولا يكررها.
-                  </p>
-                  {banner.again && <p className="font-medium">ما زال الاتصال متعذراً. أعد المحاولة بعد قليل.</p>}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={confirmAttempt}
-                disabled={banner.checking}
-                className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-navy-800 px-4 font-semibold text-white hover:bg-navy-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500 disabled:cursor-wait disabled:opacity-70"
-              >
-                {banner.checking ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <RotateCcw className="size-4" aria-hidden="true" />}
-                {banner.checking ? 'جارٍ التحقق…' : 'التحقق وإكمال الحفظ'}
-              </button>
-            </div>
-          )}
-
-          {totalErrors > 1 && (
-            <nav aria-label="ملخص الأخطاء" className="rounded-2xl bg-white p-4 text-sm ring-1 ring-crimson-500/25">
-              <p className="mb-2 font-semibold text-crimson-600">{totalErrors} حقول تحتاج مراجعة:</p>
-              <ul className="flex flex-wrap gap-2">
-                {paths.map((path) => (
-                  <li key={path}>
-                    <button
-                      type="button"
-                      onClick={() => focusField(path)}
-                      className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-crimson-500/[0.06] px-2.5 text-crimson-600 hover:bg-crimson-500/10 focus-visible:outline-2 focus-visible:outline-crimson-500"
-                    >
-                      <span className="text-xs tabular-nums opacity-70">{SECTIONS.find((section) => section.id === sectionOf(path))?.number}</span>
-                      {labelForPath(path, label)}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </nav>
-          )}
-
-          {/* أثناء الحفظ أو عدم التأكد: القيم مقفلة حتى لا يختلف المحفوظ عما يظهر */}
-          <fieldset disabled={busy || uncertain || saved !== null} className="min-w-0 space-y-3">
-            <legend className="sr-only">بيانات الزيارة</legend>
-            {SECTIONS.map(({ id, number, title, description }) => (
-              <Section
-                key={id}
-                id={anchor(id)}
-                number={number}
-                title={title}
-                description={description}
-                kind={id === 'visit' ? 'required' : 'optional'}
-                open={open[id]}
-                onToggle={id === 'visit' ? undefined : () => setOpen((current) => ({ ...current, [id]: !current[id] }))}
-                errorCount={sectionErrors[id]}
-              >
-                {bodies[id]}
-              </Section>
-            ))}
-          </fieldset>
-
-          <div className="sticky bottom-0 z-10 -mx-4 border-t border-navy-800/[0.08] bg-mist-50/90 px-4 py-3 backdrop-blur-md sm:-mx-6 sm:px-6 lg:mx-0 lg:rounded-t-xl lg:px-4">
-            <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
-              <p className="me-auto text-xs text-navy-800/60">
-                {totalErrors > 0 ? (
-                  <span className="text-sm font-medium text-crimson-600" aria-live="polite">
-                    {totalErrors === 1 ? 'حقل واحد يحتاج مراجعة' : `${totalErrors} حقول تحتاج مراجعة`}
-                  </span>
-                ) : (
-                  'الحفظ ينشئ زيارة طبية، ويكمل الموعد المختار في القسم 01.'
-                )}
-              </p>
-              <Link
-                to={backTo.href}
-                className="inline-flex min-h-11 items-center rounded-xl px-4 text-sm font-medium text-navy-800/80 hover:bg-navy-800/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500"
-              >
-                إلغاء
-              </Link>
-              <button
-                type="submit"
-                disabled={busy || uncertain || saved !== null}
-                className="inline-flex min-h-11 min-w-36 items-center justify-center gap-2 rounded-xl bg-navy-800 px-5 text-sm font-semibold text-white transition-colors hover:bg-navy-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {mutation.isPending && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
-                {mutation.isPending ? 'جارٍ الحفظ…' : 'حفظ الزيارة'}
-              </button>
-            </div>
-          </div>
-        </form>
+    <VisitFormFrame
+      form={form}
+      sections={sections}
+      formRef={formRef}
+      headingId="new-visit-heading"
+      bodies={bodies}
+      banner={
+        <>
+    {banner?.kind === 'error' && (
+      <div role="alert" className="flex items-start gap-3 rounded-2xl bg-crimson-500/[0.07] p-4 text-sm text-crimson-600 ring-1 ring-crimson-500/25">
+        <CircleAlert className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
+        <div className="space-y-1">
+          <p className="font-semibold">{banner.title}</p>
+          {banner.message && <p>{banner.message}</p>}
+          {generalErrors.map((message) => (
+            <p key={message}>{message}</p>
+          ))}
+        </div>
       </div>
-      <GuardDialog
-        open={dialog.open}
-        work={dialog.work}
-        onStay={dialog.stay}
-        onLeave={dialog.leave}
-        messages={{
+    )}
+
+    {banner?.kind === 'uncertain' && (
+      <div role="alert" className="space-y-3 rounded-2xl bg-gold-400/15 p-4 text-sm text-[#6b480c] ring-1 ring-gold-500/40">
+        <div className="flex items-start gap-3">
+          <TriangleAlert className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
+          <div className="space-y-1 leading-relaxed">
+            <p className="font-semibold">حفظ الزيارة غير مؤكد.</p>
+            <p>
+              انقطع الاتصال أو تعذّرت قراءة رد الخادم بعد الإرسال، وقد تكون الزيارة قد حُفظت واكتمل موعدها. النموذج مقفل حتى يتأكد الحفظ.
+              «التحقق وإكمال الحفظ» يرسل الزيارة نفسها: إن كانت قد حُفظت يعيدها الخادم ولا يكررها.
+            </p>
+            {banner.again && <p className="font-medium">ما زال الاتصال متعذراً. أعد المحاولة بعد قليل.</p>}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={confirmAttempt}
+          disabled={banner.checking}
+          className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-navy-800 px-4 font-semibold text-white hover:bg-navy-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500 disabled:cursor-wait disabled:opacity-70"
+        >
+          {banner.checking ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <RotateCcw className="size-4" aria-hidden="true" />}
+          {banner.checking ? 'جارٍ التحقق…' : 'التحقق وإكمال الحفظ'}
+        </button>
+      </div>
+    )}
+        </>
+      }
+      generalErrors={generalErrors}
+      locked={locked}
+      submit={{ label: 'حفظ الزيارة', pendingLabel: 'جارٍ الحفظ…', pending: mutation.isPending, disabled: locked, hint: 'الحفظ ينشئ زيارة طبية، ويكمل الموعد المختار في القسم 01.' }}
+      cancel={{ href: backTo.href, label: 'إلغاء' }}
+      onValid={submit}
+      guard={{
+        open: dialog.open,
+        work: dialog.work,
+        stay: dialog.stay,
+        leave: dialog.leave,
+        messages: {
           dirty: 'بيانات الزيارة التي أدخلتها لم تُحفظ بعد، وستُفقد عند المغادرة. لا تُحفظ الزيارة مسودةً.',
           uncertain: 'قد تكون الزيارة حُفظت واكتمل موعدها. إن غادرت الآن فلن يمكن التأكد من هذه الصفحة، وقد تتكرر إن أُدخلت يدوياً. «التحقق وإكمال الحفظ» يحسم الأمر دون تكرار.',
           pending: 'الزيارة قيد الإرسال الآن. انتظر حتى يصل رد الخادم، فالمغادرة في هذه اللحظة تترك الحفظ غير مؤكد.',
-        }}
-      />
-    </FormProvider>
+        },
+      }}
+    />
   )
 }
 

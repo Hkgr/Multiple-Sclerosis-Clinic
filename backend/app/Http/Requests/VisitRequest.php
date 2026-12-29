@@ -51,6 +51,8 @@ class VisitRequest extends FormRequest
             'appointment_id' => [$full ? 'prohibited' : 'nullable', 'integer', Rule::exists('appointments', 'id')
                 ->where('patient_id', $this->route('patient')->id)->where('appointment_type', 'follow_up')],
             'appointment_revision' => [$full ? 'prohibited' : 'required_with:appointment_id', 'nullable', 'string', 'size:64'],
+            // التعديل الكامل بالبصمة التي رآها الطبيب حين فتح الزيارة (Visit::revision)
+            ...($full ? ['revision' => ['required', 'string', 'size:64']] : []),
             ...FormRules::nextAppointment(),
         ];
     }

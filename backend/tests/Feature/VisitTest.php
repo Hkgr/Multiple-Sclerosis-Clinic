@@ -107,7 +107,9 @@ class VisitTest extends TestCase
         $this->assertEquals([3, '2026-06-14', $visit['assessment']['id']], [$updated['assessment']['edss'], $updated['assessment']['assessment_date'], $updated['assessment']['id']]);
         $this->assertSame([$visit['next_appointment']['id'], '2026-10-01'], [$updated['next_appointment']['id'], $updated['next_appointment']['appointment_date']]);
 
-        $cleared = $this->putJson($url, ['assessment' => null, 'next_appointment' => null] + $form)->assertOk()->json('data');
+        // كل تعديل يغيّر البصمة: التعديل التالي ببصمة آخر نسخة
+        $this->assertNotSame($form['revision'], $updated['revision']);
+        $cleared = $this->putJson($url, ['assessment' => null, 'next_appointment' => null, 'revision' => $updated['revision']] + $form)->assertOk()->json('data');
         $this->assertNull($cleared['assessment']);
         $this->assertNull($cleared['next_appointment']);
         $this->assertSame('cancelled', Appointment::sole()->status);
@@ -139,7 +141,7 @@ class VisitTest extends TestCase
         $this->assertSame(0, Alert::open()->count());
         $this->putJson("/api/appointments/$appointment/status", ['status' => 'missed', 'revision' => $this->revisionOf($appointment)])->assertConflict();
 
-        $url = "/api/patients/$this->patient/visits/$visit[id]";
+        $url = "/api/patients/$this->patient/visits/$visit[id]?revision=".$this->getJson("/api/patients/$this->patient/visits/$visit[id]")->json('data.revision');
         $this->deleteJson($url)->assertForbidden();
         $this->actingAsRole('admin');
         $this->deleteJson($url)->assertNoContent();

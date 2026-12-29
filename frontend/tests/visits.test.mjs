@@ -47,7 +47,8 @@ function visitServer() {
     const linked = rows().find((item) => item.visit_id === visit.id)
     const next = rows().find((item) => item.source_visit_id === visit.id)
     const pick = (item) => item && { id: item.id, appointment_date: item.appointment_date, appointment_time: item.appointment_time, appointment_type: item.appointment_type, visit_type: item.visit_type, status: item.status }
-    return { ...visit.data, id: visit.id, doctor_name: 'مستخدم الاختبار', appointment: pick(linked) ?? null, next_appointment: pick(next) ?? null }
+    // VisitResource يعيد بصمة الزيارة (4C). يكفي هنا ثباتها لكل زيارة
+    return { ...visit.data, id: visit.id, doctor_name: 'مستخدم الاختبار', appointment: pick(linked) ?? null, next_appointment: pick(next) ?? null, revision: String(visit.id).padStart(64, '0') }
   }
 
   const createVisit = (route) => {
@@ -292,9 +293,10 @@ test('visit: a failed background refresh keeps the form — values, chosen appoi
     assert.deepEqual(request.json.assessment, { edss: 4 })
 
     // المحفوظ كما يعيده الخادم
+    // العنوان يظهر قبل وصول الزيارة: يُنتظر عرضها قبل العدّ
+    await page.getByText('ملاحظة قبل انقطاع التحديث').waitFor()
     const neuro = page.getByRole('region', { name: 'التقييم العصبي وEDSS' })
     assert.equal(await neuro.getByRole('definition').filter({ hasText: /^4(\.0)?$/ }).count(), 1)
-    await page.getByText('ملاحظة قبل انقطاع التحديث').waitFor()
     assert.deepEqual(errors.filter((message) => !/503/.test(message)), [])
   } finally {
     await context.close()
