@@ -7,8 +7,12 @@ import {
   emptyAssessmentForm,
   hasAssessmentContent,
   toAssessmentPayload,
+  toAssessmentUpdate,
+  valuesFromAssessment,
   type AssessmentFormValues,
 } from '../patients/registration/assessmentValues'
+import type { UpdateBody } from '../patients/registration/patientValues'
+import type { Visit } from './api'
 
 /*
  * نموذج الزيارة (VisitRequest): الإلزامي المستشفى والتاريخ والنوع فقط. كل ما لم يُدخل لا يُرسل:
@@ -92,6 +96,8 @@ export type VisitRules = {
   /** null: لم تُحمَّل مواعيد ذلك اليوم بعد (أو تعذّر تحميلها) */
   candidates: number[] | null
   takenDates: ReadonlySet<string>
+  /** false عند تعديل زيارة: الربط بموعد يُقرَّر عند الإنشاء وحده، فلا اختيار موعد في النموذج */
+  linking?: boolean
 }
 
 export function visitFormSchema(rules: VisitRules) {
@@ -109,7 +115,7 @@ export function visitFormSchema(rules: VisitRules) {
     else if (date <= '1950-01-01') add('visit_date', 'التاريخ قديم جداً.')
     if (!values.visit_type) add('visit_type', 'اختر نوع الزيارة.')
 
-    if (values.appointment !== INDEPENDENT) {
+    if (rules.linking !== false && values.appointment !== INDEPENDENT) {
       if (rules.candidates === null) add('appointment', 'لم تُحمَّل مواعيد هذا اليوم بعد. أعد تحميلها، أو احفظها «زيارة مستقلة».')
       else if (values.appointment === '' && rules.candidates.length > 0) add('appointment', 'اختر الموعد الذي تكمله هذه الزيارة، أو «زيارة مستقلة».')
       else if (values.appointment !== '' && !rules.candidates.includes(Number(values.appointment)))
@@ -254,13 +260,14 @@ const SCALAR: Record<string, string> = {
  * مفتاح خطأ الخادم (answers.2.answer، symptoms.3.score، orders.0.details، assessment.edss…) إلى حقل النموذج،
  * بترتيب العناصر كما أُرسلت. null: لا حقل له في النموذج، فيظهر في ملخص الأخطاء.
  */
-export function formPathForServerKey(key: string, body: JsonRequest): string | null {
+export function formPathForServerKey(key: string, body: Readonly<Record<string, unknown>>): string | null {
   if (key in SCALAR) return SCALAR[key]
   const [list, index, field] = key.split('.')
   if (list === 'assessment' && index && index in ASSESSMENT_LABELS && !['context', 'assessment_date', 'assessed_by'].includes(index)) return `assessment.${index}`
-  const items = body[list]
-  const item = Array.isArray(items) && index !== undefined ? items[Number(index)] : undefined
-  if (!item || typeof item !== 'object' || Array.isArray(item)) return list in SCALAR ? SCALAR[list] : null
+  const items: unknown = body[list]
+  const found: unknown = Array.isArray(items) && index !== undefined ? (items as unknown[])[Number(index)] : undefined
+  if (!found || typeof found !== 'object' || Array.isArray(found)) return list in SCALAR ? SCALAR[list] : null
+  const item = found as Record<string, unknown>
   const code = (name: string) => (typeof item[name] === 'string' ? (item[name] as string) : null)
   if (list === 'answers' && code('question')) return field === 'notes' ? `answers.${code('question')}.notes` : `answers.${code('question')}.answer`
   if (list === 'symptoms' && code('symptom')) return `symptoms.${code('symptom')}`
@@ -314,4 +321,203 @@ export function labelForPath(path: string, label: (category: string, code: strin
   if (head === 'order_details') return `تفاصيل: ${name('order_type')}`
   if (head === 'referral_details') return `تفاصيل: ${name('referral_specialty')}`
   return 'حقل في النموذج'
+}
+
+/* ───────────── تعديل زيارة محفوظة (PUT) ───────────── */
+
+/**
+ * الموعد القادم الذي حددته الزيارة، كما يعامله التعديل:
+ * - editable: لا موعد قادم، أو موعد «مجدول» لم يحن: يُحدَّد أو يُنقل أو يُلغى (بتأكيد).
+ * - attending: المريض حاضر له الآن (في الانتظار أو عند الطبيب): يُعرض ويُرسل كما هو، فلا يُنقل ولا يُلغى.
+ * - historical: تم أو فات: سجل تاريخي يُعرض للقراءة، ولا يُرسل طلباً (null لا يغيّر موعداً غير نشط).
+ */
+export type NextMode = 'editable' | 'attending' | 'historical'
+
+export function nextModeOf(next: Visit['next_appointment']): NextMode {
+  if (!next || next.status === 'scheduled') return 'editable'
+  return next.status === 'waiting' || next.status === 'with_doctor' ? 'attending' : 'historical'
+}
+
+const hhmm = (time: string | null | undefined) => (time ? time.slice(0, 5) : '')
+
+/** الرموز المحفوظة أولاً بترتيب القوائم الحالية، ثم أي رمز محفوظ لم يعد في القوائم: لا يضيع عند التعديل */
+const withSaved = (codes: string[], saved: string[]) => [...codes, ...saved.filter((code) => !codes.includes(code))]
+
+/** الزيارة كما أعادها الخادم إلى قيم النموذج: كل قيمة كما حُفظت، والصفر «0»، والغائب فارغ */
+export function visitToForm(visit: Visit, codes: Codes): VisitFormValues {
+  const text = (value: string | number | null | undefined) => (value === null || value === undefined ? '' : String(value))
+  const all = {
+    questions: withSaved(codes.questions, visit.answers.map((row) => row.question)),
+    symptoms: withSaved(codes.symptoms, visit.symptoms.map((row) => row.symptom)),
+    orders: withSaved(codes.orders, visit.orders.map((row) => row.order_type)),
+    referrals: withSaved(codes.referrals, visit.referrals.map((row) => row.specialty)),
+  }
+  const values = emptyVisitForm(all, { today: visit.visit_date, hospitalId: visit.hospital_id })
+  values.appointment = INDEPENDENT
+  values.visit_type = visit.visit_type
+  values.doctor_id = text(visit.doctor_id)
+  values.treatment_id = text(visit.treatment_id)
+  values.adherence = text(visit.adherence)
+  values.weight_kg = text(visit.weight_kg)
+  values.employment_status = text(visit.employment_status)
+  values.smoking_status = text(visit.smoking_status)
+  values.most_bothersome_symptom = text(visit.most_bothersome_symptom)
+  values.disease_status = text(visit.disease_status)
+  values.treatment_decision = text(visit.treatment_decision)
+  values.treatment_decision_other = text(visit.treatment_decision_other)
+  values.clinical_notes = text(visit.clinical_notes)
+  for (const row of visit.answers) values.answers[row.question] = { answer: row.answer, notes: text(row.notes) }
+  for (const row of visit.symptoms) values.symptoms[row.symptom] = String(row.score)
+  values.orders = visit.orders.map((row) => row.order_type)
+  for (const row of visit.orders) values.order_details[row.order_type] = text(row.details)
+  values.referrals = visit.referrals.map((row) => row.specialty)
+  for (const row of visit.referrals) values.referral_details[row.specialty] = text(row.details)
+  if (visit.assessment) values.assessment = { ...valuesFromAssessment({ ...visit.assessment, context: 'visit' }), context: 'visit', assessment_date: '', assessed_by: '' }
+  if (visit.next_appointment) {
+    values.next_date = visit.next_appointment.appointment_date
+    values.next_time = hhmm(visit.next_appointment.appointment_time)
+  }
+  return values
+}
+
+/**
+ * التعديل الكامل كما يطلبه VisitRequest عند PUT: كل حقل حاضر، وnull للفارغ، والقوائم كاملة ([] للفارغة)،
+ * والتقييم بكل حقوله أو null. بلا appointment_id ولا appointment_revision، وبلا حقول العرض.
+ * الموعد القادم حسب حاله: التاريخي لا يُرسل، والذي يحضره المريض يُرسل كما هو (next).
+ */
+export function toVisitUpdatePayload(
+  values: VisitFormValues,
+  order: Codes,
+  revision: string,
+  next: { mode: NextMode; current: Visit['next_appointment'] },
+): UpdateBody {
+  const value = (text: string) => (clean(text) === '' ? null : clean(text))
+  const id = (text: string) => (text === '' ? null : Number(text))
+  const keys = (codes: string[], saved: string[]) => withSaved(codes, saved)
+
+  const answers = keys(order.questions, Object.keys(values.answers)).flatMap((question) => {
+    const entry = values.answers[question]
+    if (!entry || entry.answer === '') return []
+    return [{ question, answer: entry.answer, notes: value(entry.notes) }]
+  })
+  const symptoms = keys(order.symptoms, Object.keys(values.symptoms)).flatMap((symptom) =>
+    values.symptoms[symptom] ? [{ symptom, score: Number(values.symptoms[symptom]) }] : [],
+  )
+  const orders = keys(order.orders, values.orders)
+    .filter((code) => values.orders.includes(code))
+    .map((code) => ({ order_type: code, details: value(values.order_details[code] ?? '') }))
+  const referrals = keys(order.referrals, values.referrals)
+    .filter((code) => values.referrals.includes(code))
+    .map((code) => ({ specialty: code, details: value(values.referral_details[code] ?? '') }))
+
+  let assessment: UpdateBody | null = null
+  if (hasAssessmentContent(values.assessment)) {
+    // المصدر والتاريخ والفاحص يأخذها الخادم من الزيارة
+    const fields: UpdateBody = { ...toAssessmentUpdate(values.assessment) }
+    delete fields.context
+    delete fields.assessment_date
+    delete fields.assessed_by
+    assessment = fields
+  }
+
+  let nextAppointment: UpdateBody | null = null
+  if (next.mode === 'attending' && next.current) {
+    nextAppointment = { appointment_date: next.current.appointment_date, appointment_time: hhmm(next.current.appointment_time) || null }
+  } else if (next.mode === 'editable' && clean(values.next_date) !== '') {
+    nextAppointment = { appointment_date: clean(values.next_date), appointment_time: value(values.next_time) }
+  }
+
+  const notes = values.clinical_notes.trim()
+  return {
+    hospital_id: Number(values.hospital_id),
+    visit_date: clean(values.visit_date),
+    visit_type: values.visit_type,
+    doctor_id: id(values.doctor_id),
+    treatment_id: id(values.treatment_id),
+    adherence: value(values.adherence),
+    weight_kg: clean(values.weight_kg) === '' ? null : Number(clean(values.weight_kg)),
+    employment_status: value(values.employment_status),
+    smoking_status: value(values.smoking_status),
+    most_bothersome_symptom: value(values.most_bothersome_symptom),
+    disease_status: value(values.disease_status),
+    treatment_decision: value(values.treatment_decision),
+    treatment_decision_other: values.treatment_decision === 'other' ? value(values.treatment_decision_other) : null,
+    clinical_notes: notes === '' ? null : notes,
+    answers,
+    symptoms,
+    orders,
+    referrals,
+    assessment,
+    next_appointment: nextAppointment,
+    revision,
+  }
+}
+
+/* ───────────── وحدات الدمج عند التعارض (visitMerge.ts) ───────────── */
+
+const SCALAR_UNITS = [
+  'hospital_id',
+  'visit_date',
+  'visit_type',
+  'doctor_id',
+  'treatment_id',
+  'adherence',
+  'weight_kg',
+  'employment_status',
+  'smoking_status',
+  'most_bothersome_symptom',
+  'disease_status',
+  'clinical_notes',
+] as const
+
+/**
+ * النموذج وحدات بمفاتيح منطقية: الحقل المفرد وحده، والمترابط معاً (القرار وتوضيحه، الإجابة وملاحظتها،
+ * الطلب وتفاصيله، الموعد القادم بتاريخه ووقته)، والتقييم العصبي كله وحدة واحدة (لا يُدمج حقلاً حقلاً).
+ */
+export function visitUnits(values: VisitFormValues): Record<string, unknown> {
+  const units: Record<string, unknown> = {}
+  for (const field of SCALAR_UNITS) units[field] = clean(String(values[field]))
+  units.treatment_decision = { decision: values.treatment_decision, other: values.treatment_decision === 'other' ? clean(values.treatment_decision_other) : '' }
+  for (const [question, entry] of Object.entries(values.answers)) units[`answers.${question}`] = entry.answer === '' ? null : { answer: entry.answer, notes: clean(entry.notes) }
+  for (const [symptom, score] of Object.entries(values.symptoms)) units[`symptoms.${symptom}`] = score === '' ? null : score
+  for (const code of new Set([...values.orders, ...Object.keys(values.order_details)]))
+    units[`orders.${code}`] = values.orders.includes(code) ? { details: clean(values.order_details[code] ?? '') } : null
+  for (const code of new Set([...values.referrals, ...Object.keys(values.referral_details)]))
+    units[`referrals.${code}`] = values.referrals.includes(code) ? { details: clean(values.referral_details[code] ?? '') } : null
+  units.assessment = hasAssessmentContent(values.assessment) ? toAssessmentUpdate(values.assessment) : null
+  units.next = clean(values.next_date) === '' ? null : { date: clean(values.next_date), time: clean(values.next_time) }
+  return units
+}
+
+/** قيم النموذج من وحدات مدمجة: كل وحدة من مصدرها (mine أو theirs) كما هي */
+export function formFromUnits(units: Record<string, unknown>, sources: { mine: VisitFormValues; theirs: VisitFormValues }, pick: (key: string) => 'mine' | 'theirs'): VisitFormValues {
+  const out: VisitFormValues = structuredClone(sources.theirs)
+  const from = (key: string) => (pick(key) === 'mine' ? sources.mine : sources.theirs)
+  for (const field of SCALAR_UNITS) out[field] = from(field)[field]
+  out.treatment_decision = from('treatment_decision').treatment_decision
+  out.treatment_decision_other = from('treatment_decision').treatment_decision_other
+  const codes = (prefix: string) => Object.keys(units).filter((key) => key.startsWith(`${prefix}.`)).map((key) => key.slice(prefix.length + 1))
+  for (const question of codes('answers')) out.answers[question] = { ...(from(`answers.${question}`).answers[question] ?? { answer: '', notes: '' }) }
+  for (const symptom of codes('symptoms')) out.symptoms[symptom] = from(`symptoms.${symptom}`).symptoms[symptom] ?? ''
+  out.orders = codes('orders').filter((code) => from(`orders.${code}`).orders.includes(code))
+  for (const code of codes('orders')) out.order_details[code] = from(`orders.${code}`).order_details[code] ?? ''
+  out.referrals = codes('referrals').filter((code) => from(`referrals.${code}`).referrals.includes(code))
+  for (const code of codes('referrals')) out.referral_details[code] = from(`referrals.${code}`).referral_details[code] ?? ''
+  out.assessment = structuredClone(from('assessment').assessment)
+  out.next_date = from('next').next_date
+  out.next_time = from('next').next_time
+  return out
+}
+
+/** اسم الوحدة في مراجعة التعارض */
+export function labelForUnit(key: string, label: (category: string, code: string) => string | null): string {
+  if (key === 'treatment_decision') return 'القرار العلاجي وتوضيحه'
+  if (key === 'assessment') return 'التقييم العصبي وEDSS (كاملاً)'
+  if (key === 'next') return 'موعد المتابعة القادم'
+  const [head, code] = key.split('.')
+  if (head === 'answers') return `${label('visit_question', code) ?? code} (مع الملاحظة)`
+  if (head === 'symptoms') return `العرض: ${label('symptom', code) ?? code}`
+  if (head === 'orders') return `الفحص المطلوب: ${label('order_type', code) ?? code}`
+  if (head === 'referrals') return `الإحالة: ${label('referral_specialty', code) ?? code}`
+  return labelForPath(key, label)
 }

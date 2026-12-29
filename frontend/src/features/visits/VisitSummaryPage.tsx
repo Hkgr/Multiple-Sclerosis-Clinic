@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowRight, CircleCheck, ClipboardList } from 'lucide-react'
+import { ArrowRight, ChevronLeft, ChevronRight, CircleCheck, ClipboardList, GitCompareArrows, Lock, Pencil, Trash2 } from 'lucide-react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { Card, InlineError, Skeleton } from '../../components/ui/PageState'
 import { toApiError } from '../../lib/apiError'
@@ -13,7 +13,9 @@ import { ASSESSMENT_LABELS, FS_SCORES, POWER_SCORES } from '../patients/registra
 import { backLink, hospitalName, parseId } from '../patients/records/display'
 import { usePatient } from '../patients/records/hooks'
 import { NotRecorded } from '../patients/workspace/ui'
-import { fetchTreatments, fetchVisit, visitKeys, type Visit } from './api'
+import { fetchTreatments, fetchVisit, fetchVisits, visitKeys, type Visit } from './api'
+import { VisitDeleteDialog } from './components/VisitDeleteDialog'
+import { neighbours } from './visitHistory'
 
 const action =
   'inline-flex min-h-11 items-center gap-2 rounded-xl border border-navy-800/15 bg-white px-4 text-sm font-medium text-navy-800 transition-colors hover:border-navy-800/30 hover:bg-mist-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500'
@@ -30,8 +32,10 @@ export default function VisitSummaryPage() {
   const patientId = parseId(params.patientId)
   const visitId = parseId(params.visitId)
   const location = useLocation()
-  const state = (location.state ?? {}) as { saved?: unknown; replayed?: unknown }
+  const state = (location.state ?? {}) as { saved?: unknown; replayed?: unknown; edited?: unknown }
   const justSaved = state.saved === true
+  const { can } = usePermissions()
+  const [deleting, setDeleting] = useState<Visit | null>(null)
   const patient = usePatient(patientId)
   const visit = useQuery({
     queryKey: visitKeys.one(patientId ?? 0, visitId ?? 0),
@@ -41,19 +45,28 @@ export default function VisitSummaryPage() {
     retry: false,
   })
 
-  const notFound = patientId === null || visitId === null || (visit.isError && toApiError(visit.error).status === 404)
+  // السجل (بلا تفاصيل) للزيارة السابقة والتالية: طلب واحد مشترك مع تبويب الزيارات
+  const list = useQuery({ queryKey: visitKeys.list(patientId ?? 0), queryFn: () => fetchVisits(patientId ?? 0), enabled: patientId !== null && visit.isSuccess })
+  const around = visitId !== null && list.data ? neighbours(list.data, visitId) : { previous: null, next: null }
+  const status = visit.isError ? toApiError(visit.error).status : null
+  const notFound = patientId === null || visitId === null || status === 404
+  // رفض الخادم (403) نهائي: تُخفى الزيارة ولا يُعاد الطلب
+  const forbidden = status === 403 || (patient.isError && toApiError(patient.error).status === 403)
+  const shown = forbidden ? null : (visit.data ?? null)
+  const editable = can('patients.view') && can('clinical.manage')
+  const deletable = can('patients.view') && can('patients.delete')
 
   return (
     <div className="mx-auto max-w-5xl space-y-4">
       <header>
         {patientId !== null && (
-          <Link to={`/patients/${patientId}`} className={backLink}>
+          <Link to={`/patients/${patientId}/visits`} className={backLink}>
             <ArrowRight className="size-4" aria-hidden="true" />
-            العودة إلى ملف المريض
+            العودة إلى الزيارات الطبية
           </Link>
         )}
         <h1 className="mt-1 font-display text-2xl font-semibold sm:text-[1.7rem]">ملخص الزيارة الطبية</h1>
-        {patient.data && (
+        {patient.data && !forbidden && (
           <p className="mt-1 text-sm text-navy-800/70">
             {patient.data.full_name} · <bdi className="font-semibold tabular-nums">{patient.data.code}</bdi>
           </p>
@@ -64,12 +77,22 @@ export default function VisitSummaryPage() {
         <div role="status" className="flex items-start gap-3 rounded-2xl bg-myelin-500/[0.07] p-4 text-sm text-navy-800 ring-1 ring-myelin-500/25">
           <CircleCheck className="mt-0.5 size-5 shrink-0 text-myelin-600" aria-hidden="true" />
           <p className="font-semibold">
-            {state.replayed === true ? 'تبيّن أن الزيارة حُفظت في المحاولة السابقة، فلم تُحفظ مرة ثانية.' : 'حُفظت الزيارة الطبية.'}
+            {state.edited === true
+              ? 'حُفظت تعديلات الزيارة الطبية.'
+              : state.replayed === true
+                ? 'تبيّن أن الزيارة حُفظت في المحاولة السابقة، فلم تُحفظ مرة ثانية.'
+                : 'حُفظت الزيارة الطبية.'}
           </p>
         </div>
       )}
 
-      {notFound ? (
+      {forbidden ? (
+        <Card role="alert" className="flex flex-col items-center gap-3 px-4 py-12 text-center">
+          <Lock className="size-6 text-navy-800/60" aria-hidden="true" />
+          <p className="font-semibold">لا تملك صلاحية الاطلاع على هذه الزيارة.</p>
+          <p className="text-sm text-navy-800/65">رفض الخادم عرضها، فلم تُعرض بياناتها.</p>
+        </Card>
+      ) : notFound ? (
         <Card className="px-6 py-12 text-center">
           <p className="font-semibold">لم يُعثر على هذه الزيارة.</p>
           <p className="mt-1 text-sm text-navy-800/65">ربما حُذفت، أو أن الرابط غير صحيح.</p>
@@ -91,10 +114,56 @@ export default function VisitSummaryPage() {
           <Skeleton className="h-48 w-full rounded-2xl" />
         </div>
       ) : (
-        <VisitSummary visit={visit.data} patientId={patientId ?? 0} />
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            {editable && (
+              <Link to={`/patients/${patientId}/visits/${visit.data.id}/edit`} className={action}>
+                <Pencil className="size-4" aria-hidden="true" />
+                تعديل الزيارة
+              </Link>
+            )}
+            {around.previous && (
+              <Link to={`/patients/${patientId}/visits/compare?a=${around.previous.id}&b=${visit.data.id}`} className={action}>
+                <GitCompareArrows className="size-4" aria-hidden="true" />
+                مقارنة بالزيارة السابقة
+              </Link>
+            )}
+            {deletable && patient.data && (
+              <button type="button" onClick={() => setDeleting(visit.data)} className={`${action} text-crimson-600 hover:border-crimson-500/40 hover:bg-crimson-500/[0.06]`}>
+                <Trash2 className="size-4" aria-hidden="true" />
+                حذف الزيارة
+              </button>
+            )}
+          </div>
+          <VisitSummary visit={visit.data} patientId={patientId ?? 0} />
+        </>
+      )}
+
+      {shown && (around.previous || around.next) && (
+        <nav aria-label="الزيارات المجاورة" className="flex flex-wrap justify-between gap-2">
+          {around.previous ? (
+            <Link to={`/patients/${patientId}/visits/${around.previous.id}`} className={action}>
+              <ChevronRight className="size-4" aria-hidden="true" />
+              الزيارة السابقة ({formatDay(around.previous.visit_date)})
+            </Link>
+          ) : (
+            <span />
+          )}
+          {around.next && (
+            <Link to={`/patients/${patientId}/visits/${around.next.id}`} className={action}>
+              الزيارة التالية ({formatDay(around.next.visit_date)})
+              <ChevronLeft className="size-4" aria-hidden="true" />
+            </Link>
+          )}
+        </nav>
       )}
 
       <nav aria-label="بعد الزيارة" className="flex flex-wrap gap-2 pt-2">
+        {patientId !== null && (
+          <Link to={`/patients/${patientId}/visits`} className={action}>
+            العودة إلى الزيارات الطبية
+          </Link>
+        )}
         {patientId !== null && (
           <Link to={`/patients/${patientId}`} className={action}>
             العودة إلى ملف المريض
@@ -104,6 +173,9 @@ export default function VisitSummaryPage() {
           العودة إلى الاستقبال
         </Link>
       </nav>
+      {patient.data && (
+        <VisitDeleteDialog visit={deleting} patient={{ id: patient.data.id, full_name: patient.data.full_name, code: patient.data.code }} onClose={() => setDeleting(null)} />
+      )}
     </div>
   )
 }
@@ -125,7 +197,7 @@ function VisitSummary({ visit, patientId }: { visit: Visit; patientId: number })
         <Item label="نوع الزيارة">{code('visit_type', visit.visit_type)}</Item>
         <Item label="المستشفى">{hospitalName(lookups.data, visit.hospital_id)}</Item>
         <Item label="الطبيب">{visit.doctor_name}</Item>
-        <Item label="الموعد" wide>
+        <Item label="الموعد الذي أكملته الزيارة" wide>
           {visit.appointment ? (
             <>
               اكتمل موعد {formatDay(visit.appointment.appointment_date)}
@@ -241,7 +313,7 @@ function VisitSummary({ visit, patientId }: { visit: Visit; patientId: number })
         <Item label="الملاحظات السريرية" wide>
           {visit.clinical_notes ? <span className="whitespace-pre-line">{visit.clinical_notes}</span> : null}
         </Item>
-        <Item label="موعد المتابعة القادم" wide>
+        <Item label="موعد المتابعة الذي حددته الزيارة (حالته الآن)" wide>
           {visit.next_appointment
             ? `${formatDay(visit.next_appointment.appointment_date)}${visit.next_appointment.appointment_time ? ` · ${formatTime(visit.next_appointment.appointment_time)}` : ''} (${code('appointment_status', visit.next_appointment.status)})`
             : null}
