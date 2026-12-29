@@ -17,7 +17,8 @@ test('doctor: permission-aware sidebar, KPI tiles, today table and alerts from t
 
     assert.deepEqual(await navLabels(page), [
       'لوحة التحكم',
-      'المواعيد والزيارات',
+      'استقبال المرضى',
+      'المواعيد',
       'تنبيهات السلامة',
       'المرضى',
       'العلاج والتسريبات',
@@ -187,7 +188,7 @@ test('mobile: sidebar becomes a modal drawer; no horizontal overflow at any size
         assert.equal(await menu.evaluate((el) => document.activeElement === el), true, 'focus returns to the menu button')
 
         await menu.click()
-        await drawer.getByRole('link', { name: 'المرضى' }).click()
+        await drawer.getByRole('link', { name: 'المرضى', exact: true }).click()
         await page.waitForURL(`${base}/patients`)
         await drawer.waitFor({ state: 'hidden' })
         await page.getByRole('heading', { name: 'المرضى', level: 1 }).waitFor()

@@ -1,5 +1,5 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from 'react'
-import { Activity, FlaskConical, IdCard, LayoutDashboard, Paperclip, Stethoscope, type LucideIcon } from 'lucide-react'
+import { Activity, CalendarClock, FlaskConical, IdCard, LayoutDashboard, Paperclip, Stethoscope, type LucideIcon } from 'lucide-react'
 
 /**
  * تبويبات ملف المريض: مصدر واحد للمسارات (App.tsx) ولشريط التنقل.
@@ -23,6 +23,7 @@ export const WORKSPACE_TABS: WorkspaceTab[] = [
   { path: 'diagnostic-tests', label: 'الفحوص التشخيصية', icon: FlaskConical, Component: lazy(() => import('./tabs/DiagnosticTestsTab')) },
   { path: 'assessments', label: 'التقييم العصبي وEDSS', icon: Activity, Component: lazy(() => import('./tabs/AssessmentsTab')) },
   { path: 'attachments', label: 'المرفقات', icon: Paperclip, Component: lazy(() => import('./tabs/AttachmentsTab')) },
+  { path: 'appointments', label: 'المواعيد', icon: CalendarClock, Component: lazy(() => import('./tabs/AppointmentsTab')) },
 ]
 
 export const tabHref = (patientId: number, tab: Pick<WorkspaceTab, 'path'>) => (tab.path ? `/patients/${patientId}/${tab.path}` : `/patients/${patientId}`)

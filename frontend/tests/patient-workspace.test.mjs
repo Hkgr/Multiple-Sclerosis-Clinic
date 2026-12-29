@@ -94,11 +94,11 @@ test('tabs: one route each, direct URLs, back and forward, lazy data per tab, ge
     assert.equal(calls.assessments + calls.diagnosticTests + calls.attachments, 0, 'other tabs load only when opened')
     assert.equal(requestsTo(calls, 'alerts')[0].url.search, '?patient_id=142&status=open&per_page=100')
 
-    const names = ['نظرة عامة', 'البيانات الشخصية', 'التاريخ المرضي والتشخيص', 'الفحوص التشخيصية', 'التقييم العصبي وEDSS', 'المرفقات']
+    const names = ['نظرة عامة', 'البيانات الشخصية', 'التاريخ المرضي والتشخيص', 'الفحوص التشخيصية', 'التقييم العصبي وEDSS', 'المرفقات', 'المواعيد']
     assert.deepEqual((await tabsNav(page).getByRole('link').allInnerTexts()).map((text) => text.trim()), names)
     await currentTab(page, 'نظرة عامة').waitFor()
 
-    const paths = ['', '/personal', '/clinical-history', '/diagnostic-tests', '/assessments', '/attachments']
+    const paths = ['', '/personal', '/clinical-history', '/diagnostic-tests', '/assessments', '/attachments', '/appointments']
     for (const [index, name] of names.entries()) {
       await tab(page, name).click()
       await page.waitForURL(`${base}/patients/142${paths[index]}`)
@@ -107,10 +107,13 @@ test('tabs: one route each, direct URLs, back and forward, lazy data per tab, ge
       await heading(page).waitFor()
       assert.equal(page.url().includes('00012345678'), false)
     }
-    await page.getByRole('region', { name: 'مرفقات المريض' }).waitFor()
+    await page.getByRole('heading', { name: 'المواعيد', level: 2 }).waitFor()
     assert.equal(calls.attachments >= 1 && calls.assessments >= 1 && calls.diagnosticTests >= 1, true)
 
     // الرجوع والتقدم في المتصفح
+    await page.goBack()
+    await page.waitForURL(`${base}/patients/142/attachments`)
+    await page.getByRole('region', { name: 'مرفقات المريض' }).waitFor()
     await page.goBack()
     await page.waitForURL(`${base}/patients/142/assessments`)
     await panel(page, 'مسار EDSS').waitFor()

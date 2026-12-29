@@ -12,9 +12,9 @@
 | `GET /patients/{id}/assessments` | `patients.view` | كل التقييمات من كل المصادر: لمخطط EDSS. كل تقييم يحمل `assessor` (`{id, name}` أو `null`) و`source_locked` (`true` للمرتبط بزيارة أو تسريبة أو انتكاسة) |
 | `POST`, `PUT`, `DELETE /patients/{id}/assessments` | مثل الزيارات | تقييم مستقل. `PUT` يحتاج كل الحقول (`null` للفارغ)، والتقييم المرتبط يرجع 409 على `PUT` و`DELETE`: `context` = `baseline` أو `other`. يحتاج نتيجة واحدة على الأقل (التاريخ والفاحص والملاحظات وحدها لا تكفي). `POST` يقبل `Idempotency-Key` ([patients.md](patients.md#idempotency-key-إعادة-الطلب-بعد-انقطاع-الاتصال)) |
 | `GET /appointments` | `patients.view` | مواعيد اليوم، أو فترة، أو مريض |
-| `POST /appointments` | `care.manage` | حجز موعد |
-| `PUT /appointments/{id}` | `care.manage` | تعديل أو نقل |
-| `PUT /appointments/{id}/status` | `care.manage` | `{ "status": "waiting" }` |
+| `POST /appointments` | `care.manage` | حجز موعد. يقبل `Idempotency-Key` ([أدناه](#idempotency-key-للحجز)) |
+| `PUT /appointments/{id}` | `care.manage` | تعديل أو نقل، مع `revision` ([أدناه](#بصمة-النسخة-revision-التعديل-وتغيير-الحالة)) |
+| `PUT /appointments/{id}/status` | `care.manage` | `{ "status": "waiting", "revision": "…" }`. لا `completed` |
 
 ## الزيارة
 
@@ -59,6 +59,7 @@
 {
   "id": 9, "appointment_date": "2026-06-15", "appointment_time": "09:30",
   "appointment_type": "follow_up", "visit_type": "urgent", "status": "waiting", "visit_id": null, "infusion_id": null, "infusion": null, "notes": null,
+  "revision": "3f9c…(64 حرفاً)",
   "patient": {
     "id": 142, "code": "MS-0142", "full_name": "…", "sex": "female", "birth_year": 1992, "phone": "…",
     "diagnosis": { "diagnosis": "ms", "diagnosis_other": null, "phenotype": "rrms" },
@@ -71,8 +72,27 @@
 
 الحالات: `scheduled` ← `waiting` ← `with_doctor` ← `completed`، أو `missed` أو `cancelled`.
 
-- `completed` تُضبط تلقائياً عند حفظ زيارة للمريض في يوم الموعد، ويظهر رقمها في `visit_id`. بعدها لا يتغير الموعد.
+- `completed` تُضبط تلقائياً عند حفظ زيارة للمريض في يوم الموعد (أو تسريبة لموعد التسريب)، ويظهر رقمها في `visit_id` (أو `infusion_id`). بعدها لا يتغير الموعد (409 `appointment_done`). `PUT /appointments/{id}/status` يرفض `status=completed` (422 على `status`: «يكتمل الموعد بتسجيل زيارة أو تسريبة له، لا بتغيير حالته يدوياً.»).
 - مريض حضر بلا موعد: احجز له موعداً لليوم ليظهر في الجدول.
 - مواعيد التسريب: انظر [treatments.md](treatments.md).
 - نقل الموعد إلى يوم آخر يعيده إلى `scheduled`.
 - لا حذف للمواعيد، بل `cancelled`.
+- موعدان **نشطان** (`scheduled` أو `waiting` أو `with_doctor`) من النوع نفسه للمريض في اليوم نفسه مرفوضان (422): عند الحجز وعند النقل على `appointment_date`، وعند إعادة موعد ملغى أو فائت إلى حالة نشطة على `status`. موعد ملغى أو فائت يبقى في يومه يمكن تعديل ملاحظته.
+- لموعد يوم قادم: `scheduled` أو `cancelled` فقط (422 على `status` لغيرهما).
+- الحجز والتعديل وتغيير الحالة تقفل صف المريض ثم صف الموعد: الطلبات المتزامنة لمريض واحد تتتابع، فلا يمر حجزان متكرران معاً، ولا يُكتب تغيير حالة فوق إكمال زيارة أو تسريبة حُفظت للتو.
+
+### بصمة النسخة `revision` (التعديل وتغيير الحالة)
+
+كل موعد يُرجع `revision`: بصمة (sha256) لحالته المحفوظة: المريض والتاريخ والوقت والنوع ونوع الزيارة والحالة و`visit_id` و`infusion_id` والملاحظات (`Appointment::revision()`). `PUT /appointments/{id}` و`PUT /appointments/{id}/status` يطلبانها (422 إن غابت) ببصمة النسخة التي رآها المستخدم حين بدأ. بعد قفل الصفين تُقارن ببصمة الصف المقفل:
+
+| الرد | متى | ما يحدث |
+|---|---|---|
+| 409 `reason: appointment_done` | للموعد زيارة أو تسريبة | لا شيء يُكتب. الموعد اكتمل ولا يتغير بعدها |
+| 409 `reason: appointment_changed` | البصمة لا تطابق: غيّره أحد بعد أن رآه المستخدم (تعديل أو نقل أو تغيير حالة) | لا شيء يُكتب. اجلب آخر نسخة (`GET /appointments?patient_id=`) واعرضها، ولا تُعِد الإرسال إلا بقرار المستخدم وببصمتها |
+
+كتابة لا تغيّر شيئاً (الحالة نفسها) تُبقي البصمة كما هي.
+
+### `Idempotency-Key` للحجز
+
+`POST /appointments` يقبل `Idempotency-Key` كما في [patients.md](patients.md#idempotency-key-إعادة-الطلب-بعد-انقطاع-الاتصال) (النطاق `appointments`، لكل مستخدم): المحاولة نفسها (المفتاح والجسم نفساهما) بعد انقطاع الاتصال ترجع 201 بالموعد الذي حُفظ وبالترويسة `Idempotent-Replayed: true`، ولا يُنشأ موعد ثانٍ. المفتاح مع جسم آخر: 422 على `idempotency_key`. إن لم تكن المحاولة قد وصلت تُحفظ الآن مرة واحدة. و422 على `appointment_date` بعد إعادة المحاولة يعني أن للمريض موعداً آخر من النوع نفسه في ذلك اليوم **لم تحفظه هذه المحاولة** (حجز من محطة أخرى أو بمفتاح آخر)، فلا يُنسب إليها.
+- لا يخزّن الخادم وقت الوصول ولا ترتيباً في الانتظار: `updated_at` وقت آخر تعديل لأي حقل، لا وقت الحضور. الجدول مرتب بالتاريخ ثم الوقت (بلا وقت في آخر اليوم) ثم رقم الموعد.

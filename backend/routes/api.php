@@ -90,7 +90,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
 
     Route::controller(AppointmentController::class)->prefix('appointments')->group(function () use ($can) {
         Route::get('/', 'index')->middleware($can(Permission::ViewPatients));
-        Route::post('/', 'store')->middleware($can(Permission::ManageCare));
+        Route::post('/', 'store')->middleware([$can(Permission::ManageCare), 'idempotent:appointments']);
         Route::put('/{appointment}', 'update')->middleware($can(Permission::ManageCare));
         Route::put('/{appointment}/status', 'updateStatus')->middleware($can(Permission::ManageCare));
     });

@@ -2,6 +2,7 @@ import {
   Brain,
   CalendarClock,
   ChartColumn,
+  ClipboardList,
   FlaskConical,
   LayoutDashboard,
   ScrollText,
@@ -34,13 +35,8 @@ export const NAV_GROUPS: NavGroup[] = [
     label: 'العمل اليومي',
     items: [
       { to: '/dashboard', label: 'لوحة التحكم', icon: LayoutDashboard },
-      {
-        to: '/appointments',
-        label: 'المواعيد والزيارات',
-        icon: CalendarClock,
-        permission: 'patients.view',
-        description: 'جدول المواعيد وغرفة الانتظار، وتسجيل الزيارات والتقييم العصبي.',
-      },
+      { to: '/reception', label: 'استقبال المرضى', icon: ClipboardList, permission: 'patients.view' },
+      { to: '/appointments', label: 'المواعيد', icon: CalendarClock, permission: 'patients.view' },
       {
         to: '/alerts',
         label: 'تنبيهات السلامة',

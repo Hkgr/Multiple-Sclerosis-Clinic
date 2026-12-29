@@ -174,7 +174,7 @@ class TreatmentTest extends TestCase
 
         $this->assertDatabaseHas('appointments', ['id' => $booked, 'status' => 'completed', 'infusion_id' => $infusion['id'], 'visit_id' => null]);
         $this->assertDatabaseHas('appointments', ['id' => $followUp, 'status' => 'scheduled']);
-        $this->putJson("/api/appointments/$booked/status", ['status' => 'missed'])->assertConflict();
+        $this->putJson("/api/appointments/$booked/status", ['status' => 'missed', 'revision' => $this->revisionOf($booked)])->assertConflict();
         $this->putJson($this->url("assessments/{$infusion['assessment']['id']}"), ['context' => 'other'] + $infusion['assessment'])->assertConflict();
 
         $this->actingAsRole('admin');
@@ -207,7 +207,7 @@ class TreatmentTest extends TestCase
         $this->putJson($this->url("treatments/$treatment[id]"), ['is_current' => false, 'stop_date' => '2026-06-10'] + $this->form($treatment))->assertOk();
         $this->assertSame(['infusion_stopped', 'critical', (string) $appointment], array_values(Alert::open()->sole()->only(['rule', 'level', 'subject'])));
 
-        $this->putJson("/api/appointments/$appointment/status", ['status' => 'cancelled'])->assertOk();
+        $this->putJson("/api/appointments/$appointment/status", ['status' => 'cancelled', 'revision' => $this->revisionOf($appointment)])->assertOk();
         $this->assertSame(0, Alert::open()->count());
     }
 
@@ -273,5 +273,11 @@ class TreatmentTest extends TestCase
     private function form(array $record): array
     {
         return Arr::except($record, ['id', 'medication_name', 'infusions_count', 'created_at', 'updated_at']);
+    }
+
+    /** بصمة الموعد كما هو محفوظ الآن، كما يرسلها النموذج المفتوح عليه */
+    private function revisionOf(int $appointment): string
+    {
+        return Appointment::findOrFail($appointment)->revision();
     }
 }

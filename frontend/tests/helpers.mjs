@@ -147,6 +147,7 @@ function appointment(id, time, type, visitType, status, code, name, diagnosis, e
     status,
     visit_id: status === 'completed' ? 100 + id : null,
     notes: null,
+    revision: `fixture-revision-${id}`,
     patient: { id, code, full_name: name, sex: 'female', birth_year: 1990, phone: null, diagnosis, edss, edss_change: change, treatment },
   }
 }
@@ -158,6 +159,9 @@ const ROUTES = {
   'POST /api/logout': 'logout',
   'GET /api/lookups': 'lookups',
   'GET /api/appointments': 'appointments',
+  'POST /api/appointments': 'createAppointment',
+  'PUT /api/appointments/:appointment': 'updateAppointment',
+  'PUT /api/appointments/:appointment/status': 'appointmentStatus',
   'GET /api/alerts/summary': 'alertsSummary',
   'GET /api/alerts': 'alerts',
   'GET /api/patients': 'patients',
@@ -187,6 +191,7 @@ const ROUTES = {
 
 function routeName(method, pathname) {
   const path = pathname
+    .replace(/^\/api\/appointments\/\d+/, '/api/appointments/:appointment')
     .replace(/^\/api\/patients\/\d+$/, '/api/patients/:id')
     .replace(/^\/api\/patients\/\d+\//, '/api/patients/:id/')
     .replace(/^(\/api\/patients\/:id\/attachments\/)\d+/, '$1:file')
@@ -229,6 +234,9 @@ export async function pageFor({ api = {}, ...options } = {}) {
     logout: () => ({ status: 204 }),
     lookups: () => ({ status: 200, json: fixtures.lookups }),
     appointments: () => ({ status: 200, json: fixtures.appointments }),
+    createAppointment: () => ({ status: 404, json: {} }),
+    updateAppointment: () => ({ status: 404, json: {} }),
+    appointmentStatus: () => ({ status: 404, json: {} }),
     alertsSummary: () => ({ status: 200, json: fixtures.alertsSummary }),
     alerts: () => ({ status: 200, json: { data: [], meta: { total: 0 } } }),
     summary: () => ({ status: 200, json: { data: summaryOf() } }),

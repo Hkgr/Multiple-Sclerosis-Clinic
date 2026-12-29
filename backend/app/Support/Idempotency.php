@@ -2,12 +2,14 @@
 
 namespace App\Support;
 
+use App\Http\Resources\AppointmentResource;
 use App\Http\Resources\AssessmentResource;
 use App\Http\Resources\AttachmentResource;
 use App\Http\Resources\DiagnosticTestResource;
 use App\Http\Resources\LabPanelResource;
 use App\Http\Resources\PatientResource;
 use App\Http\Resources\PregnancyResource;
+use App\Models\Appointment;
 use App\Models\Attachment;
 use App\Models\Diagnosis;
 use App\Models\DiagnosticTest;
@@ -27,7 +29,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
- * طلبات الإنشاء التي قد تُعاد بعد انقطاع الاتصال: المريض والتقييم الأساسي والمرفق والتحاليل والحمل والتشخيص الجديد والفحص التشخيصي.
+ * طلبات الإنشاء التي قد تُعاد بعد انقطاع الاتصال: المريض والتقييم الأساسي والمرفق والتحاليل والحمل والتشخيص الجديد والفحص التشخيصي والموعد.
  *
  * المتصفح يرسل Idempotency-Key ثابتاً للمحاولة نفسها. إن وصل الطلب الأول وحُفظ، فإعادته
  * بالمفتاح نفسه تعيد السجل نفسه (Idempotent-Replayed: true) ولا تُنشئ نسخة ثانية.
@@ -48,6 +50,7 @@ class Idempotency
         'pregnancies' => [Pregnancy::class, PregnancyResource::class],
         'diagnoses' => [Diagnosis::class, PatientResource::class],
         'diagnostic-tests' => [DiagnosticTest::class, DiagnosticTestResource::class],
+        'appointments' => [Appointment::class, AppointmentResource::class],
     ];
 
     /** أنواع يُعاد فيها السجل المالك لا السجل المُنشأ: التشخيص الجديد يُعيد ملف المريض كاملاً */
@@ -181,6 +184,12 @@ class Idempotency
 
         if (isset(self::PRESENT[$type])) {
             $record = $record->{self::PRESENT[$type]};
+        }
+
+        // الموعد يُعرض بملخص مريضه (EDSS والعلاج والتسريب)، ومريض حُذف بعد الحجز لا يُعاد موعده كأنه محفوظ للتو
+        if ($record instanceof Appointment && ($record = AppointmentSummary::one($record)) === null) {
+            return response()->json(['message' => __('validation.idempotency_deleted'), 'reason' => 'deleted'], 409)
+                ->header(self::REPLAYED_HEADER, 'true');
         }
 
         $response = (new $resource($record))->response()->setStatusCode(201);

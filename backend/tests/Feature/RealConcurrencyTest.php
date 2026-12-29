@@ -2,8 +2,10 @@
 
 namespace Tests\Feature;
 
+use App\Models\Appointment;
 use App\Models\Role;
 use App\Models\User;
+use App\Support\Clinic;
 use Database\Seeders\ReferenceDataSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabaseState;
 use Illuminate\Process\Pool;
@@ -253,6 +255,104 @@ class RealConcurrencyTest extends TestCase
         // (نتيجة العامل N في الموضع N-1)
         $winner = $corrections->filter(fn ($result) => $result['status'] === 200)->keys()->first();
         $this->assertSame($winner === null ? 'أصل اصطناعي' : 'تصحيح '.($winner + 1), DB::table('diagnoses')->where('id', $opened['id'])->value('notes'));
+    }
+
+    public function test_simultaneous_bookings_of_one_patient_day_and_type_keep_exactly_one_active_appointment(): void
+    {
+        $patient = $this->registerPatient([]);
+        $day = Clinic::today()->addDays(3)->toDateString();
+        $results = $this->race(fn (int $worker) => [
+            'uri' => '/api/appointments',
+            'body' => ['patient_id' => $patient, 'appointment_type' => 'follow_up', 'appointment_date' => $day, 'notes' => "حجز متزامن $worker"],
+        ]);
+
+        $this->assertSame([201 => 1, 422 => self::WORKERS - 1], $this->statusCounts($results), 'one booking wins, the others are refused as duplicates');
+        foreach (collect($results)->where('status', 422) as $refused) {
+            $this->assertArrayHasKey('appointment_date', $refused['body']['errors']);
+        }
+        $this->assertSame(1, DB::table('appointments')->where('patient_id', $patient)->count());
+    }
+
+    public function test_simultaneous_reactivation_of_cancelled_appointments_of_one_day_keeps_one_active(): void
+    {
+        $patient = $this->registerPatient([]);
+        $today = Clinic::today()->toDateString();
+        $ids = array_map(fn () => DB::table('appointments')->insertGetId([
+            'patient_id' => $patient, 'appointment_type' => 'follow_up', 'appointment_date' => $today, 'status' => 'cancelled',
+            'created_at' => now(), 'updated_at' => now(),
+        ]), range(1, self::WORKERS));
+
+        $results = $this->race(fn (int $worker) => ['method' => 'PUT', 'uri' => '/api/appointments/'.$ids[$worker - 1].'/status', 'body' => ['status' => 'waiting', 'revision' => Appointment::find($ids[$worker - 1])->revision()]]);
+
+        $this->assertSame([200 => 1, 422 => self::WORKERS - 1], $this->statusCounts($results), 'one attendance is registered, the others would duplicate it');
+        $this->assertSame(1, DB::table('appointments')->where('patient_id', $patient)->whereIn('status', Appointment::ACTIVE)->count());
+    }
+
+    public function test_status_changes_racing_a_visit_never_reopen_the_completed_appointment(): void
+    {
+        $patient = $this->registerPatient([]);
+        $today = Clinic::today()->toDateString();
+        $appointment = DB::table('appointments')->insertGetId([
+            'patient_id' => $patient, 'appointment_type' => 'follow_up', 'appointment_date' => $today, 'status' => 'waiting',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        // العامل الأول يحفظ زيارة اليوم (فيكتمل الموعد)، والبقية يغيّرون حالة الموعد نفسه في اللحظة نفسها،
+        // كلهم من النسخة نفسها التي رأوها قبل السباق
+        $revision = Appointment::find($appointment)->revision();
+        $results = $this->race(fn (int $worker) => $worker === 1
+            ? ['uri' => "/api/patients/$patient/visits", 'body' => ['hospital_id' => DB::table('hospitals')->value('id'), 'visit_date' => $today, 'visit_type' => 'follow_up']]
+            : ['method' => 'PUT', 'uri' => "/api/appointments/$appointment/status", 'body' => ['status' => $worker % 2 === 0 ? 'with_doctor' : 'waiting', 'revision' => $revision]]);
+
+        $this->assertSame(201, $results[0]['status']);
+        $statuses = array_slice($results, 1);
+        $this->assertEmpty(array_diff(array_column($statuses, 'status'), [200, 409]));
+        // «في الانتظار» لا يغيّر شيئاً (الموعد في الانتظار أصلاً) فتبقى البصمة. التغيير الفعلي (إلى الطبيب) يمر مرة واحدة على الأكثر
+        $changed = array_filter($statuses, fn ($result, $index) => $result['status'] === 200 && ($index + 2) % 2 === 0, ARRAY_FILTER_USE_BOTH);
+        $this->assertLessThanOrEqual(1, count($changed), 'at most one real change from the same revision');
+        $row = DB::table('appointments')->find($appointment);
+        $this->assertSame($results[0]['body']['data']['id'], $row->visit_id);
+        $this->assertSame('completed', $row->status, 'a status change that lost the race did not overwrite the completion');
+    }
+
+    public function test_simultaneous_writes_from_one_stale_revision_let_exactly_one_through(): void
+    {
+        $patient = $this->registerPatient([]);
+        $day = Clinic::today()->addDays(5)->toDateString();
+        $opened = $this->actingAs($this->doctor)->postJson('/api/appointments', ['patient_id' => $patient, 'appointment_type' => 'follow_up', 'appointment_date' => $day])
+            ->assertCreated()->json('data');
+
+        // ست محطات فتحت الموعد نفسه: نصفها يعدّل الملاحظة، ونصفها يلغيه
+        $results = $this->race(fn (int $worker) => $worker % 2 === 0
+            ? ['method' => 'PUT', 'uri' => "/api/appointments/$opened[id]", 'body' => [
+                'appointment_type' => 'follow_up', 'appointment_date' => $day, 'appointment_time' => null, 'visit_type' => null,
+                'notes' => "تعديل $worker", 'revision' => $opened['revision'],
+            ]]
+            : ['method' => 'PUT', 'uri' => "/api/appointments/$opened[id]/status", 'body' => ['status' => 'cancelled', 'revision' => $opened['revision']]]);
+
+        $this->assertSame([200 => 1, 409 => self::WORKERS - 1], $this->statusCounts($results), 'one write wins, the others see a changed appointment');
+        foreach (collect($results)->where('status', 409) as $refused) {
+            $this->assertSame('appointment_changed', $refused['body']['reason']);
+        }
+        $winner = collect($results)->search(fn ($result) => $result['status'] === 200) + 1;
+        $row = DB::table('appointments')->find($opened['id']);
+        $this->assertSame($winner % 2 === 0 ? ["تعديل $winner", 'scheduled'] : [null, 'cancelled'], [$row->notes, $row->status], 'the saved state is exactly the winner\'s');
+    }
+
+    public function test_one_booking_attempt_sent_several_times_at_once_creates_one_appointment(): void
+    {
+        $patient = $this->registerPatient([]);
+        $day = Clinic::today()->addDays(4)->toDateString();
+        $key = 'appointment-attempt-'.Str::random(12);
+        $results = $this->race(fn () => [
+            'uri' => '/api/appointments', 'key' => $key,
+            'body' => ['patient_id' => $patient, 'appointment_type' => 'infusion', 'appointment_date' => $day, 'notes' => 'محاولة واحدة'],
+        ]);
+
+        $this->assertSame([201 => self::WORKERS], $this->statusCounts($results), 'every copy of the attempt gets the saved appointment');
+        $this->assertCount(1, array_unique(array_map(fn ($result) => $result['body']['data']['id'], $results)));
+        $this->assertSame(self::WORKERS - 1, count(array_filter(array_column($results, 'replayed'))));
+        $this->assertSame(1, DB::table('appointments')->where('patient_id', $patient)->count());
     }
 
     /* ───────────── أدوات ───────────── */

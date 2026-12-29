@@ -10,6 +10,8 @@ type ConfirmDialogProps = {
   pending?: boolean
   /** رسالة الخطأ بعد فشل الطلب، والنافذة تبقى مفتوحة لإعادة المحاولة */
   error?: string | null
+  /** التأكيد لم يعد صالحاً (تغيّر ما يُؤكَّد عليه): الإلغاء وحده متاح */
+  confirmDisabled?: boolean
   onConfirm: () => void
   onCancel: () => void
 }
@@ -18,7 +20,7 @@ type ConfirmDialogProps = {
  * تأكيد إجراء لا يُتراجع عنه بسهولة (حذف). الإلغاء هو الخيار الأول والمركّز عليه،
  * والتأكيد بلون الخطر. Escape يلغي، إلا أثناء الطلب.
  */
-export function ConfirmDialog({ open, title, children, confirmLabel, pending = false, error, onConfirm, onCancel }: ConfirmDialogProps) {
+export function ConfirmDialog({ open, title, children, confirmLabel, pending = false, error, confirmDisabled = false, onConfirm, onCancel }: ConfirmDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null)
 
   useEffect(() => {
@@ -62,7 +64,7 @@ export function ConfirmDialog({ open, title, children, confirmLabel, pending = f
         </button>
         <button
           type="button"
-          disabled={pending}
+          disabled={pending || confirmDisabled}
           onClick={onConfirm}
           className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-crimson-500/30 px-4 text-sm font-semibold text-crimson-600 hover:bg-crimson-500/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-crimson-500 disabled:cursor-wait disabled:opacity-70"
         >

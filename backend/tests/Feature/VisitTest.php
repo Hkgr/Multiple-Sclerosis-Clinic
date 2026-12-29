@@ -137,7 +137,7 @@ class VisitTest extends TestCase
         $visit = $this->visit(['visit_date' => '2026-06-14', 'assessment' => ['edss' => 1], 'next_appointment' => ['appointment_date' => '2026-07-01']]);
         $this->assertDatabaseHas('appointments', ['id' => $appointment, 'status' => 'completed', 'visit_id' => $visit['id']]);
         $this->assertSame(0, Alert::open()->count());
-        $this->putJson("/api/appointments/$appointment/status", ['status' => 'missed'])->assertConflict();
+        $this->putJson("/api/appointments/$appointment/status", ['status' => 'missed', 'revision' => $this->revisionOf($appointment)])->assertConflict();
 
         $url = "/api/patients/$this->patient/visits/$visit[id]";
         $this->deleteJson($url)->assertForbidden();
@@ -193,17 +193,48 @@ class VisitTest extends TestCase
     public function test_waiting_room_statuses_and_rescheduling(): void
     {
         $today = $this->appointment();
-        $this->putJson("/api/appointments/$today/status", ['status' => 'waiting'])->assertJsonPath('data.status', 'waiting');
-        $this->putJson("/api/appointments/$today/status", ['status' => 'with_doctor'])->assertJsonPath('data.status', 'with_doctor');
+        $this->putJson("/api/appointments/$today/status", ['status' => 'waiting', 'revision' => $this->revisionOf($today)])->assertJsonPath('data.status', 'waiting');
+        $this->putJson("/api/appointments/$today/status", ['status' => 'with_doctor', 'revision' => $this->revisionOf($today)])->assertJsonPath('data.status', 'with_doctor');
 
         $future = $this->appointment(['appointment_date' => '2026-06-16']);
-        $this->putJson("/api/appointments/$future/status", ['status' => 'waiting'])->assertJsonValidationErrors('status');
-        $this->putJson("/api/appointments/$future/status", ['status' => 'cancelled'])->assertOk();
+        $this->putJson("/api/appointments/$future/status", ['status' => 'waiting', 'revision' => $this->revisionOf($future)])->assertJsonValidationErrors('status');
+        $this->putJson("/api/appointments/$future/status", ['status' => 'cancelled', 'revision' => $this->revisionOf($future)])->assertOk();
 
-        $move = fn (string $date) => $this->putJson("/api/appointments/$future", ['appointment_type' => 'follow_up', 'appointment_date' => $date, 'appointment_time' => '08:00', 'visit_type' => null, 'notes' => null]);
+        $move = fn (string $date) => $this->putJson("/api/appointments/$future", ['appointment_type' => 'follow_up', 'appointment_date' => $date, 'appointment_time' => '08:00', 'visit_type' => null, 'notes' => null, 'revision' => $this->revisionOf($future)]);
         $move('2026-06-15')->assertJsonValidationErrors('appointment_date');
         $move('2026-06-20')->assertOk()->assertJsonPath('data.status', 'scheduled')->assertJsonPath('data.appointment_time', '08:00');
         $this->postJson('/api/appointments', ['patient_id' => $this->patient, 'appointment_type' => 'follow_up', 'appointment_date' => '2026-06-20'])->assertJsonValidationErrors('appointment_date');
+    }
+
+    public function test_a_cancelled_appointment_returns_only_if_its_day_has_no_other_active_one(): void
+    {
+        $first = $this->appointment();
+        $this->putJson("/api/appointments/$first/status", ['status' => 'cancelled', 'revision' => $this->revisionOf($first)])->assertOk();
+        $second = $this->appointment(['appointment_time' => '11:00']);
+
+        $this->putJson("/api/appointments/$first/status", ['status' => 'waiting', 'revision' => $this->revisionOf($first)])->assertJsonValidationErrors(['status' => 'للمريض موعد من النوع نفسه في هذا اليوم.']);
+        $this->putJson("/api/appointments/$first/status", ['status' => 'missed', 'revision' => $this->revisionOf($first)])->assertOk();
+        // يبقى غير نشط في يومه: تعديل ملاحظته مسموح
+        $this->putJson("/api/appointments/$first", ['appointment_type' => 'follow_up', 'appointment_date' => '2026-06-15', 'appointment_time' => null, 'visit_type' => null, 'notes' => 'ملاحظة اصطناعية', 'revision' => $this->revisionOf($first)])
+            ->assertOk()->assertJsonPath('data.status', 'missed');
+        $this->putJson("/api/appointments/$second/status", ['status' => 'waiting', 'revision' => $this->revisionOf($second)])->assertOk();
+        $this->putJson("/api/appointments/$second/status", ['status' => 'with_doctor', 'revision' => $this->revisionOf($second)])->assertOk();
+        $this->putJson("/api/appointments/$second/status", ['status' => 'waiting', 'revision' => $this->revisionOf($second)])->assertOk(); // إعادة إلى الانتظار
+
+        $this->putJson("/api/appointments/$second/status", ['status' => 'cancelled', 'revision' => $this->revisionOf($second)])->assertOk();
+        $this->putJson("/api/appointments/$first/status", ['status' => 'waiting', 'revision' => $this->revisionOf($first)])->assertOk();
+        $this->assertSame(1, Appointment::whereIn('status', Appointment::ACTIVE)->count());
+    }
+
+    public function test_appointments_of_a_deleted_patient_cannot_be_booked_or_changed(): void
+    {
+        $appointment = $this->appointment();
+        DB::table('patients')->where('id', $this->patient)->update(['deleted_at' => now()]);
+
+        $this->putJson("/api/appointments/$appointment/status", ['status' => 'waiting', 'revision' => $this->revisionOf($appointment)])->assertNotFound();
+        $this->postJson('/api/appointments', ['patient_id' => $this->patient, 'appointment_type' => 'infusion', 'appointment_date' => '2026-06-16'])
+            ->assertJsonValidationErrors('patient_id');
+        $this->getJson('/api/appointments')->assertJsonCount(0, 'data');
     }
 
     public function test_clinic_day_follows_damascus_time(): void
@@ -306,5 +337,11 @@ class VisitTest extends TestCase
     private function formFrom(array $visit): array
     {
         return Arr::except($visit, ['id', 'doctor_name', 'created_at', 'updated_at']);
+    }
+
+    /** بصمة الموعد كما هو محفوظ الآن، كما يرسلها النموذج المفتوح عليه */
+    private function revisionOf(int $appointment): string
+    {
+        return Appointment::findOrFail($appointment)->revision();
     }
 }
