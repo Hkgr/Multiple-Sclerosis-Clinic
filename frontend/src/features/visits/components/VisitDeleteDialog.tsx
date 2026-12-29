@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useReducer, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -22,6 +22,13 @@ type Props = {
 }
 
 const UNCERTAIN = 'لم يصل رد مؤكد من الخادم، وقد تكون الزيارة حُذفت. «التحقق من النتيجة» يسأل الخادم دون إعادة الحذف.'
+/**
+ * محاولات الحذف التي لم يُعرف مصيرها، لكل مريض وزيارة: في ذاكرة الصفحة فقط (لا تخزين دائم)، فتبقى بعد إغلاق النافذة
+ * أو الانتقال إلى زيارة أخرى والعودة، ولا تظهر إلا للزيارة نفسها. تُسجَّل قبل الإرسال، وتُمحى بنتيجة حاسمة فقط.
+ */
+const attempts = new Map<string, Visit>()
+const attemptKey = (patientId: number, visitId: number) => `${patientId}:${visitId}`
+
 const STILL_UNCERTAIN = 'تعذّر التأكد من نتيجة الحذف (انقطع الاتصال أو تعذّر رد الخادم). النتيجة ما زالت غير مؤكدة: «التحقق من النتيجة» يسأل الخادم فقط ولا يعيد الحذف.'
 
 /**
@@ -40,9 +47,17 @@ export function VisitDeleteDialog({ visit, patient, onClose, onReadDenied }: Pro
   const [error, setError] = useState<string | null>(null)
   const [stale, setStale] = useState(false)
   const [checking, setChecking] = useState(false)
-  // النسخة التي أُرسل حذفها ولم يُعرف مصيرها: التحقق يقارن بها هي، لا بما يُعرض لاحقاً
-  const [unverified, setUnverified] = useState<Visit | null>(null)
+  const [, rerender] = useReducer((count: number) => count + 1, 0)
+  // النسخة التي أُرسل حذفها لهذه الزيارة ولم يُعرف مصيرها: التحقق يقارن بها هي، لا بما يُعرض لاحقاً
+  const unverified = visit ? (attempts.get(attemptKey(patient.id, visit.id)) ?? null) : null
   const sending = useRef(false)
+
+  function settle(target: Visit, uncertain: boolean) {
+    const key = attemptKey(patient.id, target.id)
+    if (uncertain) attempts.set(key, target)
+    else attempts.delete(key)
+    rerender()
+  }
   const mutation = useMutation({ retry: false, mutationFn: (target: Visit) => deleteVisit(patient.id, target.id, target.revision) })
 
   function done(message: string, id: number) {
@@ -53,8 +68,8 @@ export function VisitDeleteDialog({ visit, patient, onClose, onReadDenied }: Pro
     toast.success(message)
   }
 
-  function readDenied() {
-    setUnverified(null)
+  function readDenied(target: Visit) {
+    settle(target, false)
     setError(null)
     setStale(false)
     onReadDenied()
@@ -65,7 +80,7 @@ export function VisitDeleteDialog({ visit, patient, onClose, onReadDenied }: Pro
     setChecking(true)
     try {
       const current = await fetchVisit(patient.id, target.id)
-      setUnverified(null)
+      settle(target, false)
       if (current.revision === target.revision) setError('لم تُحذف الزيارة: تبيّن بعد التحقق أنها ما زالت كما هي. يمكنك إعادة الحذف إن أردت.')
       else {
         setStale(true)
@@ -75,9 +90,9 @@ export function VisitDeleteDialog({ visit, patient, onClose, onReadDenied }: Pro
     } catch (failure) {
       const apiError = toApiError(failure)
       if (apiError.status === 404) {
-        setUnverified(null)
+        settle(target, false)
         done('تبيّن بعد التحقق أن الزيارة حُذفت.', target.id)
-      } else if (apiError.status === 403) readDenied()
+      } else if (apiError.status === 403) readDenied(target)
       else setError(STILL_UNCERTAIN)
     } finally {
       setChecking(false)
@@ -93,18 +108,23 @@ export function VisitDeleteDialog({ visit, patient, onClose, onReadDenied }: Pro
     sending.current = true
     setError(null)
     const target = visit
+    // تُسجَّل قبل الإرسال: لو أُغلقت الصفحة قبل الرد تبقى غير مؤكدة، فلا يُرسل حذف ثانٍ قبل التحقق
+    settle(target, true)
     mutation.mutate(target, {
       onSettled: () => {
         sending.current = false
       },
-      onSuccess: () => done('حُذفت الزيارة الطبية.', target.id),
+      onSuccess: () => {
+        settle(target, false)
+        done('حُذفت الزيارة الطبية.', target.id)
+      },
       onError: (failure) => {
         const apiError = toApiError(failure)
         if (isUncertain(apiError)) {
-          setUnverified(target)
           setError(UNCERTAIN)
           return
         }
+        settle(target, false)
         if (apiError.status === 404) {
           done('كانت الزيارة محذوفة من قبل.', target.id)
           return
@@ -152,7 +172,7 @@ export function VisitDeleteDialog({ visit, patient, onClose, onReadDenied }: Pro
       title="حذف الزيارة الطبية؟"
       confirmLabel={unverified ? 'التحقق من النتيجة' : 'حذف الزيارة'}
       pending={mutation.isPending || checking}
-      error={error}
+      error={error ?? (unverified ? UNCERTAIN : null)}
       confirmDisabled={stale || (unverified === null && attending)}
       onConfirm={confirm}
       onCancel={close}

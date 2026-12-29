@@ -76,7 +76,7 @@ const idOf = (route) => Number(new URL(route.request().url()).pathname.split('/'
 /** خادم الزيارات: القائمة الأحدث أولاً، والتفصيل، والتعديل الكامل والحذف ببصمة النسخة */
 function historyServer(permissions = ADMIN) {
   // visitReads: ردود مخطَّطة لقراءات الزيارة التالية بالترتيب (رقم حالة أو 'abort')، ثم الرد العادي.
-  // deleteMode: 403 يرفض الحذف، و'abort' يحذف ثم يقطع الاتصال قبل الرد (نتيجة غير مؤكدة)
+  // deleteMode: 403 يرفض الحذف، و'abort' يحذف ثم يقطع الاتصال قبل الرد (نتيجة غير مؤكدة)، و'lost' يقطعه دون أن يحذف
   const state = { visits: new Map(visits().map((item) => [item.id, item])), visitStatus: null, listStatus: null, putStatus: null, visitReads: [], deleteMode: null }
   const appointments = appointmentServer([
     row(60, { patient: PATIENT, date: addDays(today, -1), time: '10:00', visit: 'follow_up', status: 'completed', visit_id: 12 }),
@@ -120,6 +120,7 @@ function historyServer(permissions = ADMIN) {
       },
       deleteVisit: (route) => {
         if (state.deleteMode === 403) return { status: 403, json: { message: 'غير مصرح.' } }
+        if (state.deleteMode === 'lost') return 'abort'
         const current = state.visits.get(idOf(route))
         if (!current) return { status: 404, json: {} }
         if (new URL(route.request().url()).searchParams.get('revision') !== current.revision) return { status: 409, json: { message: 'تغيّرت الزيارة.', reason: 'visit_changed' } }
@@ -485,6 +486,58 @@ test('visit delete: an uncertain delete stays uncertain until a GET is decisive 
     await page.getByText('تبيّن بعد التحقق أن الزيارة حُذفت.').waitFor()
     assert.equal(calls.deleteVisit, 1, 'DELETE was sent once')
     assert.equal(calls.visit - readsBefore, 3, 'three verification reads, nothing else')
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('visit delete: an uncertain attempt belongs to its own visit — the previous visit offers a normal delete and never checks or deletes the other; returning keeps it uncertain', async () => {
+  const server = historyServer(ADMIN)
+  const { context, page, calls, errors } = await pageFor({ api: server.api })
+  const dialog = page.getByRole('dialog', { name: 'حذف الزيارة الطبية؟' })
+  const deletes = () => requestsTo(calls, 'deleteVisit').map((request) => request.url.pathname)
+  try {
+    await page.goto(`${base}/patients/${PATIENT}/visits/12`)
+    await page.getByText('ملاحظة أولى').waitFor()
+    server.state.deleteMode = 'lost'
+    await page.getByRole('button', { name: 'حذف الزيارة' }).click()
+    await dialog.getByRole('button', { name: 'حذف الزيارة' }).click()
+    await dialog.getByRole('button', { name: 'التحقق من النتيجة' }).waitFor()
+    await dialog.getByRole('button', { name: 'إلغاء' }).click()
+    server.state.deleteMode = null
+
+    // إلى الزيارة السابقة داخل الصفحة نفسها: حذف عادي، بلا أثر لمحاولة الزيارة 12
+    await page.getByRole('link', { name: /^الزيارة السابقة/ }).click()
+    await page.waitForURL(`${base}/patients/${PATIENT}/visits/11`)
+    await page.getByRole('button', { name: 'حذف الزيارة' }).click()
+    await dialog.getByRole('button', { name: 'حذف الزيارة' }).waitFor()
+    assert.equal(await dialog.getByRole('button', { name: 'التحقق من النتيجة' }).count(), 0)
+    assert.equal(await dialog.getByText(/لم يصل رد مؤكد|غير مؤكدة/).count(), 0, 'no uncertain message from visit 12')
+    await dialog.getByRole('button', { name: 'إلغاء' }).click()
+
+    // العودة إلى الزيارة 12: ما زالت غير مؤكدة، فلا حذف ثانٍ قبل التحقق
+    await page.getByRole('link', { name: /^الزيارة التالية/ }).click()
+    await page.waitForURL(`${base}/patients/${PATIENT}/visits/12`)
+    await page.getByRole('button', { name: 'حذف الزيارة' }).click()
+    await dialog.getByRole('button', { name: 'التحقق من النتيجة' }).waitFor()
+    await dialog.getByText(/لم يصل رد مؤكد من الخادم/).waitFor()
+    assert.equal(await dialog.getByRole('button', { name: 'حذف الزيارة' }).count(), 0)
+    await dialog.getByRole('button', { name: 'إلغاء' }).click()
+
+    // حذف الزيارة 11 يرسل DELETE لها هي، ولا يقرأ الزيارة 12 ولا يحذفها
+    await page.getByRole('link', { name: /^الزيارة السابقة/ }).click()
+    await page.waitForURL(`${base}/patients/${PATIENT}/visits/11`)
+    const reads12 = requestsTo(calls, 'visit').filter((request) => request.url.pathname.endsWith('/visits/12')).length
+    await page.getByRole('button', { name: 'حذف الزيارة' }).click()
+    await dialog.getByRole('button', { name: 'حذف الزيارة' }).click()
+    await page.waitForURL(`${base}/patients/${PATIENT}/visits`)
+    await page.getByText('حُذفت الزيارة الطبية.').waitFor()
+    assert.deepEqual(deletes(), [`/api/patients/${PATIENT}/visits/12`, `/api/patients/${PATIENT}/visits/11`], 'one DELETE each, 12 never repeated')
+    assert.equal(requestsTo(calls, 'visit').filter((request) => request.url.pathname.endsWith('/visits/12')).length, reads12, 'visit 12 was not checked')
+    assert.equal(server.state.visits.has(12), true)
+    assert.equal(server.state.visits.has(11), false)
+    await assertPrivate(page)
     assert.deepEqual(errors, [])
   } finally {
     await context.close()

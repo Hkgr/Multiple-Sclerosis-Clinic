@@ -179,6 +179,8 @@ export default function VisitSummaryPage() {
       {/* سحب صلاحية القراءة يغلق النافذة ويزيل ما تعرضه */}
       {patient.data && !forbidden && (
         <VisitDeleteDialog
+          // نافذة لكل زيارة: لا تنتقل حالة حذفها (خطأ، أو محاولة غير مؤكدة) إلى زيارة أخرى عند التنقل بين السابقة والتالية
+          key={`${patientId}:${visitId}`}
           visit={deleting}
           patient={{ id: patient.data.id, full_name: patient.data.full_name, code: patient.data.code }}
           onClose={() => setDeleting(null)}
