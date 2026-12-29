@@ -346,7 +346,9 @@ function InfusionCreator({
     }
   }
 
-  function linkFor(values: InfusionFormValues): AppointmentLink | 'missing' | 'other-day' {
+  function linkFor(values: InfusionFormValues): AppointmentLink | 'missing' | 'other-day' | 'unknown' {
+    // قبل وصول مواعيد المريض (أو بعد فشل تحميلها) لا يُعرف الموعد المفتوح: لا تُحفظ الجلسة مستقلة ضمنياً
+    if (!appointments.data && link?.kind !== 'standalone') return 'unknown'
     if (link?.kind === 'standalone') return null
     if (link?.kind === 'appointment') return chosen && chosen.appointment_date !== values.infusion_date ? 'other-day' : { id: link.id, revision: link.revision }
     return candidates.length > 0 ? 'missing' : null
@@ -354,8 +356,14 @@ function InfusionCreator({
 
   function start(values: InfusionFormValues) {
     const appointment = linkFor(values)
-    if (appointment === 'missing' || appointment === 'other-day') {
-      setGeneralErrors([appointment === 'missing' ? 'للمريض موعد تسريب مفتوح في يوم الجلسة: اختر الموعد الذي تكمله الجلسة، أو «جلسة مستقلة».' : 'الموعد المختار في يوم آخر غير تاريخ الجلسة. غيّر التاريخ أو اختر «جلسة مستقلة».'])
+    if (appointment === 'missing' || appointment === 'other-day' || appointment === 'unknown') {
+      setGeneralErrors([
+        appointment === 'missing'
+          ? 'للمريض موعد تسريب مفتوح في يوم الجلسة: اختر الموعد الذي تكمله الجلسة، أو «جلسة مستقلة».'
+          : appointment === 'other-day'
+            ? 'الموعد المختار في يوم آخر غير تاريخ الجلسة. غيّر التاريخ أو اختر «جلسة مستقلة».'
+            : 'لم تُحمَّل مواعيد المريض، فلا يُعرف الموعد الذي تكمله الجلسة. أعد تحميل المواعيد ثم احفظ.',
+      ])
       sections.reveal(['appointment'])
       return
     }
@@ -461,8 +469,11 @@ function InfusionCreator({
           label: 'حفظ الجلسة',
           pendingLabel: 'جارٍ الحفظ…',
           pending,
-          disabled: locked,
-          hint: link?.kind === 'appointment' ? 'الحفظ يسجّل الجلسة ويكمل موعد التسريب المختار معاً.' : 'الحفظ يسجّل الجلسة وتحاليلها وتقييمها وموعدها القادم معاً.',
+          // الحفظ ينتظر مواعيد المريض: بدونها قد تُحفظ الجلسة دون أن تكمل موعدها
+          disabled: locked || appointments.isPending,
+          hint: appointments.isPending
+            ? 'جارٍ تحميل مواعيد المريض قبل الحفظ…'
+            : link?.kind === 'appointment' ? 'الحفظ يسجّل الجلسة ويكمل موعد التسريب المختار معاً.' : 'الحفظ يسجّل الجلسة وتحاليلها وتقييمها وموعدها القادم معاً.',
         }}
         cancel={{ href: back, label: 'إلغاء' }}
         onValid={submit}

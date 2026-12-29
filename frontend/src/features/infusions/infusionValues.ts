@@ -286,6 +286,8 @@ function assessmentPayload(edss: string, saved: Maybe<Readonly<Record<string, un
     assessment[key] = typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : null
   }
   assessment.edss = edss === '' ? null : Number(edss)
+  // الخادم يخزّن t25fw_unable دون NULL (الافتراضي false)، فيُرسل كما يُحفظ ليطابق الجسمُ المحفوظَ عند التحقق
+  assessment.t25fw_unable = assessment.t25fw_unable === true
   // t25fw_unable = false هو «غير مسجّل» في المحفوظ، فلا يجعل التقييم غير فارغ
   const filled = ASSESSMENT_KEYS.some((key) => assessment[key] !== null && !(key === 't25fw_unable' && assessment[key] === false))
   return filled ? assessment : null
