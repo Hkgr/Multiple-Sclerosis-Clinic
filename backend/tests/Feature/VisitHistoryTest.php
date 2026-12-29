@@ -186,15 +186,41 @@ class VisitHistoryTest extends TestCase
         $this->getJson("/api/patients/$this->patient/visits/$visit[id]")->assertNotFound();
     }
 
-    public function test_delete_leaves_a_next_appointment_that_already_happened(): void
+    #[DataProvider('finishedNext')]
+    public function test_delete_leaves_a_next_appointment_that_already_happened(string $status): void
     {
         $visit = $this->store(['next_appointment' => ['appointment_date' => '2026-07-15']]);
         $next = Appointment::where('source_visit_id', $visit['id'])->sole();
-        DB::table('appointments')->where('id', $next->id)->update(['status' => 'completed']);
+        DB::table('appointments')->where('id', $next->id)->update(['status' => $status]);
         $before = $next->fresh()->revision();
 
         $this->deleteVisit($visit)->assertNoContent();
         $this->assertSame($before, $next->fresh()->revision());
+    }
+
+    public static function finishedNext(): array
+    {
+        return ['completed' => ['completed'], 'missed' => ['missed']];
+    }
+
+    /** المريض حاضر الآن لموعد المتابعة الذي حددته الزيارة: الحذف كله مرفوض، ولا يتغير الموعد ولا الزيارة ولا التقييم */
+    #[DataProvider('attendedNext')]
+    public function test_delete_is_refused_while_the_patient_attends_its_next_appointment(string $status): void
+    {
+        $visit = $this->store(['assessment' => ['edss' => 2], 'next_appointment' => ['appointment_date' => '2026-07-15']]);
+        DB::table('appointments')->where('source_visit_id', $visit['id'])->update(['status' => $status]);
+        $snapshot = $this->snapshot($visit['id']);
+
+        $this->deleteVisit($visit)->assertConflict()
+            ->assertJsonPath('reason', 'next_appointment_in_progress')
+            ->assertJsonPath('message', fn (string $message) => str_contains($message, 'المريض حاضر الآن'));
+        $this->assertSame($snapshot, $this->snapshot($visit['id']), 'nothing was deleted or cancelled');
+        $this->assertNotSoftDeleted('visits', ['id' => $visit['id']]);
+    }
+
+    public static function attendedNext(): array
+    {
+        return ['waiting' => ['waiting'], 'with doctor' => ['with_doctor']];
     }
 
     public function test_delete_that_would_reopen_a_second_active_appointment_is_refused_whole(): void

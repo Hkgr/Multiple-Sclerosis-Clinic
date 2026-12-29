@@ -74,7 +74,8 @@ class VisitController extends Controller
     }
 
     /**
-     * بالبصمة التي رآها المستخدم في نافذة التأكيد. يحذف معها تقييمها، ويلغي الموعد القادم الذي حددته إن كان ما زال نشطاً،
+     * بالبصمة التي رآها المستخدم في نافذة التأكيد. يحذف معها تقييمها، ويلغي الموعد القادم الذي حددته إن كان «مجدولاً»
+     * (يُرفض الحذف كله إن كان المريض حاضراً له الآن: في الانتظار أو عند الطبيب)،
      * ويعيد موعدها إلى "مجدول". كل ذلك في معاملة واحدة، أو لا شيء: موعدها لا يُعاد إن صار للمريض موعد متابعة نشط آخر في يومه.
      */
     public function destroy(Request $request, Patient $patient, Visit $visit): Response
@@ -83,6 +84,14 @@ class VisitController extends Controller
 
         DB::transaction(function () use ($visit, $revision) {
             $locked = $this->lockAsSeen($visit, $revision);
+            // المريض حاضر الآن لموعد المتابعة الذي حددته الزيارة: لا يُلغى من تحته، فلا يُحذف شيء
+            $next = $locked->nextAppointment()->first();
+            if ($next && in_array($next->status, ['waiting', 'with_doctor'], true)) {
+                throw new HttpResponseException(response()->json([
+                    'message' => __('visits.next_attending', ['date' => $next->appointment_date->toDateString()]),
+                    'reason' => 'next_appointment_in_progress',
+                ], 409));
+            }
             $linked = $locked->appointment()->first();
             if ($linked && Appointment::clashes($locked->patient_id, 'follow_up', $linked->appointment_date->toDateString(), $linked->id)) {
                 throw new HttpResponseException(response()->json([
