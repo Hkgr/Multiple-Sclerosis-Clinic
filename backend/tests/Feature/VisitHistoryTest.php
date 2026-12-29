@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Http\Resources\VisitResource;
 use App\Models\Appointment;
 use App\Models\NeuroAssessment;
 use App\Models\Role;
@@ -157,6 +158,29 @@ class VisitHistoryTest extends TestCase
             ->assertConflict()->assertJsonPath('reason', 'visit_changed');
         $this->assertSame(['2026-07-22', '11:00'], [$next->fresh()->appointment_date->toDateString(), substr($next->fresh()->getRawOriginal('appointment_time'), 0, 5)]);
         $this->assertNull(Visit::find($visit['id'])->clinical_notes);
+    }
+
+    /** الحالة التي قد يحملها المورد إن قُرئت الزيارة (ربط المسار أو حفظ انتهت معاملته) ثم كُتبت قبل بناء الاستجابة */
+    public function test_the_returned_visit_and_its_revision_are_one_version_even_after_a_concurrent_write(): void
+    {
+        $visit = $this->store($this->full());
+        $loaded = Visit::with([...Visit::LISTS, 'assessment', 'appointment', 'nextAppointment', 'doctor'])->find($visit['id']);
+        $before = $loaded->revision();
+
+        DB::table('visits')->where('id', $visit['id'])->update(['clinical_notes' => 'كتابة متزامنة']);
+        DB::table('visit_symptoms')->where('visit_id', $visit['id'])->where('symptom', 'pain')->update(['score' => 2]);
+        DB::table('appointments')->where('source_visit_id', $visit['id'])->update(['appointment_date' => '2026-07-22']);
+
+        $data = (new VisitResource($loaded))->resolve(request());
+        $now = Visit::find($visit['id'])->revision();
+        $this->assertNotSame($before, $now);
+        $this->assertSame($now, $data['revision']);
+        $this->assertSame(['كتابة متزامنة', 2, '2026-07-22'], [
+            $data['clinical_notes'],
+            collect($data['symptoms'])->firstWhere('symptom', 'pain')['score'],
+            substr($data['next_appointment']['appointment_date'], 0, 10),
+        ], 'the data is the version the revision names, not the one loaded before the write');
+        $this->assertSame($now, $this->getJson("/api/patients/$this->patient/visits/$visit[id]")->json('data.revision'));
     }
 
     public function test_delete_removes_only_what_the_visit_owns(): void
