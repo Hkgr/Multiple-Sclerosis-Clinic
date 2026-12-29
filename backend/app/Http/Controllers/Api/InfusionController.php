@@ -5,30 +5,43 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\InfusionRequest;
 use App\Http\Resources\InfusionResource;
+use App\Models\Appointment;
 use App\Models\AuditLog;
 use App\Models\Infusion;
+use App\Models\LabPanel;
+use App\Models\LabTest;
+use App\Models\Medication;
 use App\Models\Patient;
-use App\Models\RituximabProfile;
 use App\Models\Treatment;
 use App\Services\AlertService;
 use App\Services\AppointmentPlanner;
 use App\Support\Assessments;
+use App\Support\Idempotency;
+use App\Support\LabValues;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
+/**
+ * 3.3 جلسات تسريب Rituximab. الكتابة في معاملة واحدة تبدأ بقفل المريض (كما في الزيارات والعلاجات)، فتتتابع كتابات المريض الواحد:
+ * جلستان في اليوم نفسه، أو جلسة مع حذف علاجها أو تغييره، أو حجز موعد قادم مع حفظ الجلسة. أي رفض يلغي المعاملة كلها.
+ * لا قرار طبي هنا: لا جرعة مقترحة، ولا موعد محسوب، ولا جاهزية مستنتجة.
+ */
 class InfusionController extends Controller
 {
     public function __construct(private AlertService $alerts, private AppointmentPlanner $appointments) {}
 
+    /** قائمة الجلسات لسجل التسريبات وفلاتره، باستعلامين (الجلسات وتقييماتها) لا استعلام لكل جلسة */
     public function index(Patient $patient): JsonResponse
     {
         $infusions = $patient->infusions()->with('assessment')->latest('infusion_date')->latest('id')->get();
 
         return response()->json(['data' => $infusions->map(fn (Infusion $infusion) => [
-            ...$infusion->only(['id', 'treatment_id', 'cycle_number', 'dose_mg', 'dose_completed', 'had_reaction', 'reaction_severity', 'next_dose_decision']),
+            ...$infusion->only(['id', 'treatment_id', 'cycle_number', 'dose_mg', 'timing', 'delay_days', 'dose_completed', 'had_reaction', 'reaction_severity', 'next_dose_decision']),
             'infusion_date' => $infusion->infusion_date->toDateString(),
             'edss' => $infusion->assessment?->edss,
         ])]);
@@ -43,54 +56,222 @@ class InfusionController extends Controller
 
     public function store(InfusionRequest $request, Patient $patient): JsonResponse
     {
-        $infusion = $this->save(new Infusion(['patient_id' => $patient->id]), $request->validated());
+        // إعادة الطلب نفسه (المفتاح نفسه) بعد انقطاع الاتصال تعيد الجلسة نفسها: لا جلسة ثانية ولا تقييم ولا تحليل ولا موعد مكرر
+        $response = Idempotency::create($request, 'infusions', fn () => $this->write(new Infusion(['patient_id' => $patient->id]), $request->validated()));
+        $this->alerts->refreshPatient($patient->id);
 
-        return (new InfusionResource($infusion))->response()->setStatusCode(201);
+        return $response;
     }
 
+    /** تحديث كامل بالبصمة التي رآها المستخدم: نسخة قديمة تُرفض 409 infusion_changed دون أي كتابة */
     public function update(InfusionRequest $request, Patient $patient, Infusion $infusion): InfusionResource
     {
-        return new InfusionResource($this->save($infusion, $request->validated()));
+        $data = $request->validated();
+        $infusion = DB::transaction(function () use ($infusion, $data) {
+            $locked = $this->lockAsSeen($infusion, $data['revision']);
+
+            return $this->write($locked, Arr::except($data, 'revision'));
+        });
+        $this->alerts->refreshPatient($infusion->patient_id);
+
+        return new InfusionResource($infusion->fresh());
     }
 
-    /** يحذف معها تقييمها، ويلغي الموعد القادم الذي حددته، ويعيد موعدها إلى "مجدول". */
-    public function destroy(Patient $patient, Infusion $infusion): Response
+    /**
+     * بالبصمة التي رآها المستخدم في نافذة التأكيد. يحذف معها تقييمها، ويلغي موعد التسريب القادم الذي حددته إن كان «مجدولاً»
+     * (يُرفض الحذف كله إن كان المريض حاضراً له الآن)، ويعيد موعدها إلى «مجدول» إن لم يصر للمريض موعد تسريب نشط آخر في يومه.
+     * تحاليلها تبقى في سجل التحاليل (لا تُحذف نتائج مخبرية بصمت)، والجلسة تبقى مؤرشفة فيبقى دواء علاجها محمياً.
+     */
+    public function destroy(Request $request, Patient $patient, Infusion $infusion): Response
     {
-        DB::transaction(function () use ($infusion) {
-            // المريض أولاً كما في كتابات العلاج: حذف التسريبة يغيّر بصمة علاجها
-            abort_unless(Patient::lockForUpdate()->find($infusion->patient_id), 404);
-            $infusion->assessment?->delete();
-            $this->appointments->saveNext($infusion, null);
-            $this->appointments->release($infusion);
-            $infusion->delete();
+        $revision = $request->validate(['revision' => ['required', 'string', 'size:64']])['revision'];
+
+        DB::transaction(function () use ($infusion, $revision) {
+            $locked = $this->lockAsSeen($infusion, $revision);
+            $next = $locked->nextAppointment()->first();
+            if ($next && in_array($next->status, ['waiting', 'with_doctor'], true)) {
+                throw $this->conflict('next_appointment_in_progress', __('infusions.next_attending', ['date' => $next->appointment_date->toDateString()]));
+            }
+            $linked = $locked->appointment()->first();
+            if ($linked && Appointment::clashes($locked->patient_id, 'infusion', $linked->appointment_date->toDateString(), $linked->id)) {
+                throw $this->conflict('appointment_reopen_conflict', __('infusions.reopen_taken', ['date' => $linked->appointment_date->toDateString()]));
+            }
+
+            $locked->assessment()->first()?->delete();
+            $this->appointments->saveNext($locked, null);
+            $this->appointments->release($locked);
+            $locked->delete();
         });
         $this->alerts->refreshPatient($patient->id);
 
         return response()->noContent();
     }
 
-    private function save(Infusion $infusion, array $data): Infusion
+    /**
+     * التعديل والحذف: المريض أولاً، ثم الجلسة ومواعيدها وتحاليلها بترتيب ثابت، ثم تُقارن البصمة بما هو محفوظ الآن بعد القفل.
+     * جلسة حُذفت منذ فُتحت: 404. نسخة غير التي رآها المستخدم: 409 infusion_changed.
+     */
+    private function lockAsSeen(Infusion $infusion, string $revision): Infusion
     {
-        DB::transaction(function () use ($infusion, $data) {
-            // المريض أولاً (كما في حذف العلاج وتغيير دوائه)، ثم يُعاد فحص العلاج بعد القفل: ربما حُذف أو تغيّر دواؤه
-            // بعد التحقق من الطلب، فلا تُسجَّل تسريبة لعلاج محذوف أو لم يعد Rituximab
-            abort_unless(Patient::lockForUpdate()->find($infusion->patient_id), 404);
-            if (! Treatment::whereKey($data['treatment_id'])->where('patient_id', $infusion->patient_id)->exists() || ! RituximabProfile::whereKey($data['treatment_id'])->exists()) {
-                throw ValidationException::withMessages(['treatment_id' => __('validation.treatment_unavailable')]);
-            }
-            $infusion->fill(Arr::except($data, [...Infusion::LISTS, 'assessment', 'next_appointment']))->save();
+        abort_unless(Patient::lockForUpdate()->find($infusion->patient_id), 404);
+        $locked = Infusion::lockForUpdate()->find($infusion->id);
+        abort_unless($locked, 404);
+        Appointment::where('infusion_id', $locked->id)->orWhere('source_infusion_id', $locked->id)->orderBy('id')->lockForUpdate()->get();
+        LabPanel::where('infusion_id', $locked->id)->orderBy('id')->lockForUpdate()->get();
 
-            foreach (Infusion::LISTS as $list) {
-                $infusion->replaceList($list, $data[$list] ?? []);
-            }
+        if (! hash_equals($locked->revision(), $revision)) {
+            throw $this->conflict('infusion_changed', __('infusions.infusion_changed'));
+        }
 
-            $date = $infusion->infusion_date->toDateString();
-            Assessments::save($infusion, 'infusion', $data['assessment'] ?? null, ['assessment_date' => $date]);
-            $this->appointments->saveNext($infusion, $data['next_appointment'] ?? null);
+        return $locked;
+    }
+
+    /** داخل معاملة. التحقق في الطلب يُعاد هنا بعد قفل المريض: العلاج، وجلسة اليوم نفسه، والمواعيد. */
+    private function write(Infusion $infusion, array $data): Infusion
+    {
+        abort_unless(Patient::lockForUpdate()->find($infusion->patient_id), 404); // مريض حُذف
+        $date = $data['infusion_date'];
+        $creating = ! $infusion->exists;
+
+        $this->ensureTreatment($infusion->patient_id, (int) $data['treatment_id'], $date);
+
+        // غالباً ضغطة حفظ مكررة أو محطتان معاً: الفحص نفسه في الطلب، لكن هنا بعد القفل
+        if (Infusion::where(['patient_id' => $infusion->patient_id, 'infusion_date' => $date])->whereKeyNot($infusion->id)->exists()) {
+            throw ValidationException::withMessages(['infusion_date' => __('validation.same_infusion')]);
+        }
+
+        $linked = $creating && array_key_exists('appointment_id', $data) && $data['appointment_id'] !== null
+            ? $this->lockAppointment($data['appointment_id'], $data['appointment_revision'], $date)
+            : null;
+        if (! $creating) {
+            $this->keepLink($infusion, $date);
+            $this->ensureNextIsNotInProgress($infusion, $data['next_appointment'] ?? null);
+        }
+        $this->ensureNextIsFree($infusion, $data['next_appointment'] ?? null);
+
+        $infusion->fill(Arr::except($data, [...Infusion::LISTS, 'assessment', 'next_appointment', 'appointment_id', 'appointment_revision', 'lab_results']))->save();
+
+        foreach (Infusion::LISTS as $list) {
+            $infusion->replaceList($list, $data[$list] ?? []);
+        }
+
+        Assessments::save($infusion, 'infusion', $data['assessment'] ?? null, ['assessment_date' => $date]);
+        $this->saveLabs($infusion, $data['lab_results'] ?? [], $date);
+        $this->appointments->saveNext($infusion, $data['next_appointment'] ?? null);
+
+        // الربط يُقرَّر عند الإنشاء وحده. التعديل لا يربط ولا ينقل ولا يفصل: الجلسة المستقلة تبقى مستقلة
+        if ($linked) {
+            $linked->update(['infusion_id' => $infusion->id, 'status' => 'completed']);
+        } elseif ($creating && ! array_key_exists('appointment_id', $data)) {
+            // إنشاء دون اختيار صريح (عملاء الواجهة البرمجية الأقدم): موعد تسريب ذلك اليوم
             $this->appointments->complete($infusion, $date);
-        });
-        $this->alerts->refreshPatient($infusion->patient_id);
+        }
 
-        return $infusion->fresh();
+        return $infusion;
+    }
+
+    /** العلاج كما هو الآن بعد قفل المريض: للمريض نفسه، غير محذوف، Rituximab بملفه، ولم يبدأ بعد تاريخ الجلسة */
+    private function ensureTreatment(int $patientId, int $treatmentId, string $date): void
+    {
+        $treatment = Treatment::with('medication')->whereKey($treatmentId)->where('patient_id', $patientId)->first();
+        if ($treatment === null || $treatment->medication?->name_en !== Medication::RITUXIMAB || ! $treatment->rituximab()->exists()) {
+            throw ValidationException::withMessages(['treatment_id' => __('validation.treatment_unavailable')]);
+        }
+        if ($treatment->start_date && $date < $treatment->start_date->toDateString()) {
+            throw ValidationException::withMessages(['infusion_date' => __('validation.infusion_before_start')]);
+        }
+    }
+
+    /**
+     * موعد التسريب الذي اختاره المستخدم، كما هو الآن بعد قفله، لا كما رآه:
+     * أكملته زيارة أو تسريبة: 409 appointment_done. تغيّر منذ رآه: 409 appointment_changed.
+     * أُلغي أو سُجّل غيابه: 409 appointment_unavailable. في يوم آخر غير يوم الجلسة: 422 على تاريخ الجلسة.
+     */
+    private function lockAppointment(int $id, string $revision, string $date): Appointment
+    {
+        $appointment = Appointment::lockForUpdate()->findOrFail($id);
+
+        if ($appointment->visit_id || $appointment->infusion_id || $appointment->status === 'completed') {
+            throw $this->conflict('appointment_done', __('infusions.appointment_done'));
+        }
+        if (! hash_equals($appointment->revision(), $revision)) {
+            throw $this->conflict('appointment_changed', __('validation.appointment_changed'));
+        }
+        if (! in_array($appointment->status, Appointment::ACTIVE, true)) {
+            throw $this->conflict('appointment_unavailable', __('infusions.appointment_unavailable'));
+        }
+        if ($appointment->appointment_date->toDateString() !== $date) {
+            throw ValidationException::withMessages(['infusion_date' => __('infusions.appointment_other_day')]);
+        }
+
+        return $appointment;
+    }
+
+    /** تعديل جلسة أكملت موعداً: الموعد يبقى مرتبطاً بها. نقلها إلى يوم آخر يفصلها عنه، فيُرفض 409 appointment_linked */
+    private function keepLink(Infusion $infusion, string $date): void
+    {
+        $current = Appointment::where('infusion_id', $infusion->id)->lockForUpdate()->first();
+        if ($current && $current->appointment_date->toDateString() !== $date) {
+            throw $this->conflict('appointment_linked', __('infusions.appointment_linked', ['date' => $current->appointment_date->toDateString()]));
+        }
+    }
+
+    /** موعد التسريب القادم الذي حضر له المريض الآن لا يُنقل ولا يُلغى من تعديل الجلسة: إرساله كما هو مقبول، وأي تغيير فيه يُرفض */
+    private function ensureNextIsNotInProgress(Infusion $infusion, ?array $next): void
+    {
+        $current = $infusion->nextAppointment()->first();
+        if (! $current || ! in_array($current->status, ['waiting', 'with_doctor'], true)) {
+            return;
+        }
+
+        $same = $next && $next['appointment_date'] === $current->appointment_date->toDateString()
+            && substr((string) ($next['appointment_time'] ?? ''), 0, 5) === substr((string) $current->getRawOriginal('appointment_time'), 0, 5);
+        if (! $same) {
+            throw ValidationException::withMessages(['next_appointment.appointment_date' => __('infusions.next_in_progress')]);
+        }
+    }
+
+    /** موعد قادم في يوم فيه موعد تسريب محجوز للمريض: لا يُكرَّر ولا يُستولى عليه بصمت، بل يُرفض ليقرر المستخدم */
+    private function ensureNextIsFree(Infusion $infusion, ?array $next): void
+    {
+        if (! $next) {
+            return;
+        }
+
+        $own = $infusion->exists ? $infusion->nextAppointment()->value('id') : null;
+        if (Appointment::clashes($infusion->patient_id, 'infusion', $next['appointment_date'], $own)) {
+            throw ValidationException::withMessages(['next_appointment.appointment_date' => __('infusions.next_taken')]);
+        }
+    }
+
+    /**
+     * WBC وALC وANC في تحليل يوم التسريب المرتبط بالجلسة (أقدم تحليل مرتبط بها)، بتاريخها. بقية نتائج ذلك التحليل لا تُمس.
+     * لا يُنشأ تحليل فارغ، ولا يُعاد كتابة ما لم يتغير (تعديل الملاحظات لا يمس التحاليل)،
+     * وإفراغ الثلاثة يحذف التحليل (حذفاً مؤرشفاً) فقط إن لم يبق فيه شيء آخر.
+     */
+    private function saveLabs(Infusion $infusion, array $results, string $date): void
+    {
+        $panel = LabPanel::where('infusion_id', $infusion->id)->orderBy('id')->first();
+        if ($results === [] && $panel === null) {
+            return;
+        }
+
+        $tests = LabTest::whereIn('code', Infusion::LAB_CODES)->get()->keyBy('code');
+        $panel ??= new LabPanel(['patient_id' => $infusion->patient_id, 'context' => 'infusion', 'infusion_id' => $infusion->id]);
+        if (! $panel->exists || $panel->panel_date?->toDateString() !== $date) {
+            $panel->fill(['panel_date' => $date])->save();
+        }
+
+        $others = $panel->results()->whereNotIn('test_id', $tests->pluck('id'))->get()->map(fn ($row) => $row->only($row->getFillable()))->all();
+        $panel->replaceList('results', [...$others, ...LabValues::rows($results, $tests)]);
+
+        if ($others === [] && $results === [] && $panel->other_tests === null && $panel->recent_infection === null) {
+            $panel->delete();
+        }
+    }
+
+    private function conflict(string $reason, string $message): HttpResponseException
+    {
+        return new HttpResponseException(response()->json(['message' => $message, 'reason' => $reason], 409));
     }
 }

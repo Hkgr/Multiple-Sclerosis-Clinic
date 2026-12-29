@@ -3,13 +3,19 @@
 namespace App\Http\Requests;
 
 use App\Models\Infusion;
+use App\Models\LabTest;
 use App\Models\RituximabProfile;
 use App\Models\Treatment;
+use App\Support\LabValues;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Validator;
 
-/** 3.3 تسريبة Rituximab. الإلزامي: العلاج والتاريخ فقط. */
+/**
+ * 3.3 تسريبة Rituximab. الإلزامي: العلاج والتاريخ فقط.
+ * الإنشاء يختار موعده صراحة (appointment_id وبصمته، أو null لجلسة مستقلة). التعديل كامل ببصمة الجلسة (revision)، ولا يربط موعداً.
+ * تحاليل يوم التسريب (WBC وALC وANC) تُحفظ مع الجلسة في نظام التحاليل بقواعده نفسها (LabValues).
+ */
 class InfusionRequest extends FormRequest
 {
     public function rules(): array
@@ -51,6 +57,7 @@ class InfusionRequest extends FormRequest
                 'actions' => [$reaction, 'array'],
                 'assessment' => ['array'],
                 'next_appointment' => ['array'],
+                'lab_results' => ['array'],
             ]),
             'premedications.*.premedication' => ['required', 'distinct', FormRules::lookup('premedication')],
             'premedications.*.details' => ['nullable', 'string', 'max:255'],
@@ -59,6 +66,14 @@ class InfusionRequest extends FormRequest
             'actions.*.action' => ['required', 'distinct', FormRules::lookup('reaction_action')],
             ...FormRules::assessment('assessment.', $full && $this->input('assessment') !== null),
             ...FormRules::nextAppointment(),
+            'lab_results.*.code' => ['required', 'distinct', Rule::in(Infusion::LAB_CODES)],
+            'lab_results.*.value' => ['required'],
+            // موعد التسريب الذي تكمله الجلسة الجديدة كما رآه المستخدم (Appointment::revision). null صراحة: جلسة مستقلة
+            'appointment_id' => [$full ? 'prohibited' : 'nullable', 'integer', Rule::exists('appointments', 'id')
+                ->where('patient_id', $this->route('patient')->id)->where('appointment_type', 'infusion')],
+            'appointment_revision' => [$full ? 'prohibited' : 'required_with:appointment_id', 'nullable', 'string', 'size:64'],
+            // التعديل الكامل بالبصمة التي رآها المستخدم حين فتح الجلسة (Infusion::revision)
+            ...($full ? ['revision' => ['required', 'string', 'size:64']] : []),
         ];
     }
 
@@ -98,6 +113,9 @@ class InfusionRequest extends FormRequest
             if ($next && $this->input('next_dose_decision') === 'stop') {
                 $fail('next_appointment.appointment_date', 'next_after_stop');
             }
+
+            $labs = LabTest::whereIn('code', Infusion::LAB_CODES)->get()->keyBy('code');
+            LabValues::check($this->input('lab_results') ?? [], $labs, fn ($i, string $message) => $validator->errors()->add("lab_results.$i.value", $message));
 
             if ($this->route('patient')->infusions()->where('infusion_date', $date)->whereKeyNot($this->route('infusion')?->id)->exists()) {
                 $fail('infusion_date', 'same_infusion');

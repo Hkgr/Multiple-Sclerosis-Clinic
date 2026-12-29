@@ -65,6 +65,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         $idempotent = [
             'assessments' => 'idempotent:assessments', 'labs' => 'idempotent:labs', 'pregnancies' => 'idempotent:pregnancies',
             'diagnostic-tests' => 'idempotent:diagnostic-tests', 'visits' => 'idempotent:visits', 'treatments' => 'idempotent:treatments',
+            'infusions' => 'idempotent:infusions',
         ];
 
         foreach ($sections as $name => [$controller, $manage]) {

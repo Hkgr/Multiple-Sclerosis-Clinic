@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Http\Resources\TreatmentResource;
+use App\Models\Infusion;
 use App\Models\Role;
 use App\Models\Treatment;
 use App\Models\User;
@@ -160,7 +161,7 @@ class TreatmentManagementTest extends TestCase
 
         $this->actingAsRole('admin');
         $this->deleteJson($this->url("treatments/$rtx[id]?revision=$opened[revision]"))->assertConflict()->assertJsonPath('reason', 'treatment_has_infusions');
-        $this->deleteJson($this->url("infusions/$infusion"))->assertNoContent();
+        $this->deleteJson($this->url("infusions/$infusion?revision=".Infusion::find($infusion)->revision()))->assertNoContent();
         $archived = $this->getJson($this->url("treatments/$rtx[id]"))->json('data');
         $this->assertSame([0, true], [$archived['infusions_count'], $archived['medication_locked']], 'an archived infusion still locks the drug');
         $this->assertNotSame($opened['revision'], $archived['revision']);

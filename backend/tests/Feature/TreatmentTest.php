@@ -90,7 +90,7 @@ class TreatmentTest extends TestCase
 
         $this->actingAsRole('admin');
         $this->deleteJson($this->url("treatments/$treatment[id]?revision=".Treatment::find($treatment['id'])->revision()))->assertConflict();
-        $this->deleteJson($this->url("infusions/$infusion[id]"))->assertNoContent();
+        $this->deleteJson($this->url("infusions/$infusion[id]?revision=".Infusion::find($infusion['id'])->revision()))->assertNoContent();
         $change['revision'] = Treatment::find($treatment['id'])->revision();
         $this->putJson($this->url("treatments/$treatment[id]"), $change)->assertJsonValidationErrors('medication_id'); // المحذوفة تبقى مؤرشفة
         $this->deleteJson($this->url("treatments/$treatment[id]?revision=$change[revision]"))->assertNoContent();
@@ -179,7 +179,7 @@ class TreatmentTest extends TestCase
         $this->putJson($this->url("assessments/{$infusion['assessment']['id']}"), ['context' => 'other'] + $infusion['assessment'])->assertConflict();
 
         $this->actingAsRole('admin');
-        $this->deleteJson($this->url("infusions/$infusion[id]"))->assertNoContent();
+        $this->deleteJson($this->url("infusions/$infusion[id]?revision=".Infusion::find($infusion['id'])->revision()))->assertNoContent();
         $this->assertDatabaseHas('appointments', ['id' => $booked, 'status' => 'scheduled', 'infusion_id' => null]);
         $this->assertSame([0, 1], [NeuroAssessment::count(), Appointment::where('status', 'cancelled')->count()]);
     }
