@@ -420,6 +420,87 @@ class RealConcurrencyTest extends TestCase
         $this->assertSame(1, DB::table('appointments')->where('source_visit_id', $visit['id'])->count(), 'one next appointment, never repeated');
     }
 
+    public function test_the_same_current_treatment_from_several_stations_is_saved_once(): void
+    {
+        $patient = $this->registerPatient([]);
+        $body = ['medication_id' => DB::table('medications')->where('name_en', 'Fingolimod')->value('id'), 'is_current' => true];
+        $results = $this->race(fn () => ['uri' => "/api/patients/$patient/treatments", 'body' => $body, 'key' => (string) Str::uuid()]);
+
+        $this->assertSame([201 => 1, 422 => self::WORKERS - 1], $this->statusCounts($results));
+        $this->assertSame(1, DB::table('treatments')->where('patient_id', $patient)->count());
+        $this->assertSame(1, DB::table('idempotency_keys')->count(), 'refused attempts leave no key behind');
+    }
+
+    public function test_one_treatment_attempt_sent_several_times_at_once_returns_the_same_treatment(): void
+    {
+        $patient = $this->registerPatient([]);
+        $body = ['medication_id' => DB::table('medications')->where('name_en', 'Rituximab')->value('id'), 'is_current' => true, 'rituximab' => ['target_disease' => 'ms']];
+        $key = 'treatment-attempt-'.Str::random(12);
+        $results = $this->race(fn () => ['uri' => "/api/patients/$patient/treatments", 'key' => $key, 'body' => $body]);
+
+        $this->assertSame([201 => self::WORKERS], $this->statusCounts($results), 'every copy of the attempt gets the saved treatment');
+        $this->assertCount(1, array_unique(array_map(fn ($result) => $result['body']['data']['id'], $results)));
+        $this->assertSame([1, 1], [DB::table('treatments')->where('patient_id', $patient)->count(), DB::table('rituximab_profiles')->count()]);
+    }
+
+    public function test_simultaneous_edits_stops_and_deletes_of_one_opened_treatment_let_exactly_one_through(): void
+    {
+        $patient = $this->registerPatient([]);
+        $treatment = $this->actingAs($this->doctor)->postJson("/api/patients/$patient/treatments", [
+            'medication_id' => DB::table('medications')->where('name_en', 'Fingolimod')->value('id'), 'is_current' => true, 'start_date' => '2025-01-01',
+        ])->assertCreated()->json('data');
+        $admin = User::factory()->create(['role_id' => Role::where('code', 'admin')->value('id')])->fresh();
+        $form = Arr::except($treatment, ['id', 'medication_name', 'infusions_count', 'medication_locked', 'created_at', 'updated_at']);
+        $today = Clinic::today()->toDateString();
+
+        // ست محطات فتحت العلاج نفسه: اثنتان تعدّلان، واثنتان توقفانه، واثنتان تحذفانه
+        $results = $this->race(fn (int $worker) => ['user_id' => $admin->id] + match ($worker % 3) {
+            0 => ['method' => 'PUT', 'uri' => "/api/patients/$patient/treatments/$treatment[id]", 'body' => ['notes' => "تعديل $worker"] + $form],
+            1 => ['method' => 'PUT', 'uri' => "/api/patients/$patient/treatments/$treatment[id]", 'body' => ['is_current' => false, 'stop_date' => $today, 'stop_reason' => 'side_effect'] + $form],
+            default => ['method' => 'DELETE', 'uri' => "/api/patients/$patient/treatments/$treatment[id]", 'body' => ['revision' => $treatment['revision']]],
+        });
+
+        $won = collect($results)->filter(fn ($result) => in_array($result['status'], [200, 204], true));
+        $this->assertCount(1, $won, 'one write wins: '.json_encode($this->statusCounts($results)));
+        foreach (collect($results)->reject(fn ($result) => in_array($result['status'], [200, 204], true)) as $refused) {
+            $this->assertContains($refused['status'], [404, 409]);
+        }
+        $row = DB::table('treatments')->find($treatment['id']);
+        $this->assertSame(1, DB::table('treatments')->where('patient_id', $patient)->count(), 'no duplicate record');
+        if ($won->first()['status'] === 204) {
+            $this->assertNotNull($row->deleted_at);
+            $this->assertSame([null, 1], [$row->notes, (int) $row->is_current], 'no edit or stop landed around the delete');
+        } elseif ((int) $row->is_current === 0) {
+            $this->assertSame([null, $today, null], [$row->notes, $row->stop_date, $row->deleted_at]);
+        } else {
+            $this->assertMatchesRegularExpression('/^تعديل \d$/u', $row->notes);
+            $this->assertSame([null, null], [$row->stop_date, $row->deleted_at]);
+        }
+    }
+
+    public function test_infusions_racing_a_treatment_delete_never_leave_an_infusion_on_a_deleted_treatment(): void
+    {
+        $patient = $this->registerPatient([]);
+        $treatment = $this->actingAs($this->doctor)->postJson("/api/patients/$patient/treatments", [
+            'medication_id' => DB::table('medications')->where('name_en', 'Rituximab')->value('id'), 'is_current' => true, 'rituximab' => ['target_disease' => 'ms'],
+        ])->assertCreated()->json('data');
+        $admin = User::factory()->create(['role_id' => Role::where('code', 'admin')->value('id')])->fresh();
+        $day = fn (int $worker) => Clinic::today()->subDays($worker)->toDateString();
+
+        // نصف المحطات تسجّل تسريبات (في أيام مختلفة)، ونصفها تحذف العلاج بالبصمة التي فُتح عليها
+        $results = $this->race(fn (int $worker) => ['user_id' => $admin->id] + ($worker % 2 === 0
+            ? ['uri' => "/api/patients/$patient/infusions", 'body' => ['treatment_id' => $treatment['id'], 'infusion_date' => $day($worker)]]
+            : ['method' => 'DELETE', 'uri' => "/api/patients/$patient/treatments/$treatment[id]", 'body' => ['revision' => $treatment['revision']]]));
+
+        $deleted = DB::table('treatments')->where('id', $treatment['id'])->value('deleted_at') !== null;
+        $infusions = DB::table('infusions')->where('treatment_id', $treatment['id'])->count();
+        $this->assertFalse($deleted && $infusions > 0, 'a deleted treatment with infusions: '.json_encode($this->statusCounts($results)));
+        $this->assertSame($deleted ? 0 : 3, $infusions, 'each infusion is either saved on the kept treatment or refused once it was deleted');
+        foreach ($results as $result) {
+            $this->assertContains($result['status'], [201, 204, 404, 409, 422], json_encode($result['body'], JSON_UNESCAPED_UNICODE));
+        }
+    }
+
     /* ───────────── أدوات ───────────── */
 
     /** مريض عند الطبيب بموعد متابعة اليوم، وزيارة كاملة تختار ذلك الموعد ببصمته */

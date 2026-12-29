@@ -73,11 +73,19 @@ class InfusionRequest extends FormRequest
             $date = $this->input('infusion_date');
             $next = $this->input('next_appointment.appointment_date');
 
+            // حُذف العلاج بعد فحص القواعد (طلب حذف متزامن): يُرفض دون خطأ داخلي، والكتابة تعيد الفحص بعد قفل المريض
+            $treatment = Treatment::find($this->input('treatment_id'));
+            if ($treatment === null) {
+                $fail('treatment_id', 'treatment_unavailable');
+
+                return;
+            }
+
             if (! RituximabProfile::whereKey($this->input('treatment_id'))->exists()) {
                 $fail('treatment_id', 'not_rituximab');
             }
 
-            $start = Treatment::find($this->input('treatment_id'))->start_date?->toDateString();
+            $start = $treatment->start_date?->toDateString();
 
             if ($start && $date < $start) {
                 $fail('infusion_date', 'infusion_before_start');

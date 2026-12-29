@@ -64,7 +64,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         // الإنشاء الذي قد يُعاد بعد انقطاع الاتصال يقبل Idempotency-Key
         $idempotent = [
             'assessments' => 'idempotent:assessments', 'labs' => 'idempotent:labs', 'pregnancies' => 'idempotent:pregnancies',
-            'diagnostic-tests' => 'idempotent:diagnostic-tests', 'visits' => 'idempotent:visits',
+            'diagnostic-tests' => 'idempotent:diagnostic-tests', 'visits' => 'idempotent:visits', 'treatments' => 'idempotent:treatments',
         ];
 
         foreach ($sections as $name => [$controller, $manage]) {

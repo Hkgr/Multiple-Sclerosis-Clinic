@@ -89,10 +89,11 @@ class TreatmentTest extends TestCase
         $this->putJson($this->url("treatments/$treatment[id]"), $change)->assertJsonValidationErrors('medication_id');
 
         $this->actingAsRole('admin');
-        $this->deleteJson($this->url("treatments/$treatment[id]"))->assertConflict();
+        $this->deleteJson($this->url("treatments/$treatment[id]?revision=".Treatment::find($treatment['id'])->revision()))->assertConflict();
         $this->deleteJson($this->url("infusions/$infusion[id]"))->assertNoContent();
+        $change['revision'] = Treatment::find($treatment['id'])->revision();
         $this->putJson($this->url("treatments/$treatment[id]"), $change)->assertJsonValidationErrors('medication_id'); // المحذوفة تبقى مؤرشفة
-        $this->deleteJson($this->url("treatments/$treatment[id]"))->assertNoContent();
+        $this->deleteJson($this->url("treatments/$treatment[id]?revision=$change[revision]"))->assertNoContent();
         $this->assertSame(0, Treatment::count());
 
         // بلا تسريبات يمكن تصحيح الدواء، ويُحذف ملف Rituximab معه
@@ -272,7 +273,12 @@ class TreatmentTest extends TestCase
     /** ما ترسله الواجهة عند الحفظ */
     private function form(array $record): array
     {
-        return Arr::except($record, ['id', 'medication_name', 'infusions_count', 'created_at', 'updated_at']);
+        $form = Arr::except($record, ['id', 'medication_name', 'infusions_count', 'medication_locked', 'created_at', 'updated_at']);
+        if (! empty($form['rituximab'])) {
+            unset($form['rituximab']['previous_treatment_name']);
+        }
+
+        return $form;
     }
 
     /** بصمة الموعد كما هو محفوظ الآن، كما يرسلها النموذج المفتوح عليه */
