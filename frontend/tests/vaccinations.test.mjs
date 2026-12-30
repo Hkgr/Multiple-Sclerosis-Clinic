@@ -170,6 +170,19 @@ test('a real conflict is decided by the user, and removing a vaccine with detail
   const server = vaccineServer({ rows: [row('influenza', { dose_number: 2 }), row('vzv')] })
   const { context, page, calls, errors } = await pageFor({ api: server.api })
   const dialog = page.locator('dialog[open]')
+  // تشخيص: حالة كل طلب حفظ وجسمه (بيانات اصطناعية)، تُطبع عند الفشل فقط
+  const statuses = []
+  page.on('response', (response) => {
+    if (response.request().method() === 'PUT' && new URL(response.url()).pathname.endsWith('/vaccines')) statuses.push(response.status())
+  })
+  page.on('requestfailed', (request) => {
+    if (request.method() === 'PUT') statuses.push(`failed: ${request.failure()?.errorText}`)
+  })
+  const saved = () =>
+    page.getByText('حُفظت لقاحات المريض.').waitFor({ timeout: 10_000 }).catch(async (error) => {
+      const alerts = await page.getByRole('alert').allInnerTexts()
+      throw new Error(`${error.message}\nPUT statuses: ${JSON.stringify(statuses)}\nPUT bodies: ${JSON.stringify(puts(calls))}\nalerts: ${JSON.stringify(alerts)}\nopen dialogs: ${await dialog.count()}`)
+    })
   try {
     await openTab(page)
     await page.getByRole('button', { name: 'تعديل اللقاحات' }).click()
@@ -197,7 +210,7 @@ test('a real conflict is decided by the user, and removing a vaccine with detail
     // التأكيد على آخر نسخة: الجرعة 3 التي لم يرها من قبل
     await dialog.getByText('الإنفلونزا: رقم الجرعة: 3').waitFor()
     await dialog.getByRole('button', { name: 'إزالة وحفظ' }).click()
-    await page.getByText('حُفظت لقاحات المريض.').waitFor()
+    await saved()
     const sent = puts(calls)
     assert.equal(sent.length, 2)
     assert.deepEqual(sent[1].vaccines, [{ vaccine: 'hepatitis_b' }, { vaccine: 'vzv' }])

@@ -34,7 +34,12 @@ export async function fetchVaccines(patientId: number): Promise<VaccineList> {
 /** القائمة كاملة على البصمة التي رآها المستخدم. إعادة الطلب نفسه بعد انقطاع آمنة: الخادم يقبله إن كان المحفوظ هو المطلوب */
 export async function saveVaccines(patientId: number, body: Readonly<VaccinesBody>): Promise<VaccineList> {
   try {
-    const { data } = await api.put<unknown>(`/patients/${patientId}/vaccines`, { revision: body.revision, vaccines: body.vaccines.map((row) => ({ ...row })) })
+    // الجسم كاملاً: الاختيار وقرار تغيير اسم «أخرى» في الأسطر، وتأكيد الإزالة إن وُجد
+    const { data } = await api.put<unknown>(`/patients/${patientId}/vaccines`, {
+      revision: body.revision,
+      vaccines: body.vaccines.map((row) => ({ ...row })),
+      ...(body.confirm_removals ? { confirm_removals: [...body.confirm_removals] } : {}),
+    })
     const parsed = listSchema.safeParse(data)
     if (!parsed.success) throw new ApiError('invalid-response')
     return parsed.data
