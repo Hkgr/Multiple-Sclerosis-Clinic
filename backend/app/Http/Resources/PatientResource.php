@@ -19,6 +19,8 @@ class PatientResource extends JsonResource
         return [
             'code' => $this->code,
             ...Arr::except($this->resource->attributesToArray(), ['created_by', 'deleted_at']),
+            // يُرسل مع تغيير الحالة الإنجابية (تبويب الحمل أو البيانات الشخصية)
+            'reproductive_revision' => $this->resource->reproductiveRevision(),
             'comorbidities' => $this->rows($this->comorbidities),
             'allergies' => $this->rows($this->allergies),
             'medications' => $this->rows($this->medications),

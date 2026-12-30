@@ -8,13 +8,14 @@ import { toast } from 'sonner'
 import { focusFirstInvalid } from '../../../components/form/formUtils'
 import { GuardDialog } from '../../../components/form/LeaveDialog'
 import { Section } from '../../../components/form/Section'
+import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { Card, InlineError, Skeleton } from '../../../components/ui/PageState'
 import { toApiError } from '../../../lib/apiError'
 import { localizeServerMessage } from '../../../lib/serverMessages'
 import { usePageTitle } from '../../../lib/usePageTitle'
 import { useWorkGuard } from '../../../lib/useWorkGuard'
 import type { Lookups } from '../../lookups/api'
-import { useLookups } from '../../lookups/hooks'
+import { useLookupLabel, useLookups } from '../../lookups/hooks'
 import { patientKeys } from '../api'
 import { usePermissions } from '../../auth/hooks'
 import {
@@ -27,9 +28,10 @@ import {
   toUpdatePayload,
   type PatientFormValues,
   type SectionId,
+  type UpdateBody,
 } from '../registration/patientValues'
 import { BasisSection, ConsentSection, CoreFields, DiagnosisSection, HistorySection, ListsSection, PersonalSection } from '../registration/sections'
-import { diagnosisTarget, isDiagnosisChanged, recordKeys, saveDiagnosis, updateHistory, updatePatient, type DiagnosisTarget, type PatientRecord } from './api'
+import { diagnosisTarget, fetchPatient, isDiagnosisChanged, recordKeys, saveDiagnosis, updateHistory, updatePatient, type DiagnosisTarget, type PatientRecord } from './api'
 import { DiagnosisConflict } from './DiagnosisConflict'
 import { useDiagnosisConflict } from './useDiagnosisConflict'
 import { backLink, currentDiagnosis, parseId } from './display'
@@ -108,6 +110,11 @@ class BlockError extends Error {
 
 type FormRoot = keyof PatientFormValues
 
+/** الحالة الإنجابية المعتمدة وبصمتها معاً، كما كانتا لحظة الحفظ أو فتح التأكيد */
+type StatusPin = { status: string; revision: string }
+/** جلب الحالة المحفوظة الآن بعد 409: جارٍ أو فشل. لا حفظ ولا تأكيد مسح حتى يكتمل */
+type StatusFetch = { failed: boolean; mine: string; prefix: string }
+
 function pick(source: PatientFormValues, roots: readonly FormRoot[]): Partial<PatientFormValues> {
   return Object.fromEntries(roots.map((root) => [root, source[root]])) as Partial<PatientFormValues>
 }
@@ -149,6 +156,12 @@ export default function PatientEditPage() {
       ) : patient.isError ? (
         toApiError(patient.error).status === 404 ? (
           <NotFound />
+        ) : toApiError(patient.error).status === 403 ? (
+          <Card className="mt-4">
+            <p role="alert" className="text-sm font-medium text-crimson-600">
+              لا تملك صلاحية الاطلاع على بيانات هذا المريض.
+            </p>
+          </Card>
         ) : (
           <Card className="mt-4">
             <InlineError message={`تعذّر تحميل بيانات المريض. ${patient.error.message}`} onRetry={() => void patient.refetch()} />
@@ -180,6 +193,11 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
   // التشخيص الذي رُفض تصحيحه، للعرض أثناء المراجعة
   const [refused, setRefused] = useState<DiagnosisTarget | null>(null)
   const [banner, setBanner] = useState<string | null>(null)
+  // حفظ ينتظر تأكيد مسح الحالة الإنجابية بتصحيح الجنس إلى ذكر
+  const [pendingClear, setPendingClear] = useState<{ values: PatientFormValues; blocks: Block[]; pin: StatusPin } | null>(null)
+  const [statusFetch, setStatusFetch] = useState<StatusFetch | null>(null)
+  // رقم آخر محاولة جلب: رد محاولة أقدم يُتجاهل
+  const fetchAttempt = useRef(0)
   const [generalErrors, setGeneralErrors] = useState<string[]>([])
   // الصلاحيات ثابتة طوال الجلسة: schema واحد للنموذج
   const [schema] = useState(() => patientFormSchema([], 'edit', clinical))
@@ -196,6 +214,74 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
   const dirtyRoots = Object.keys(formState.dirtyFields)
   // القيم المحفوظة التي يُقاس عليها «المعدَّل»: تتقدّم بعد كل جزء يحفظه الخادم
   const baseline = useRef<PatientFormValues>(defaults)
+  // بصمة الحالة الإنجابية كما فُتحت: تبويب الحمل يعدّلها أيضاً، فلا يكتب هذا النموذج فوق ما حفظه غيره
+  const statusRevision = useRef(record.reproductive_revision)
+  // نسخة منها للعرض: تبطل نافذة تأكيد فُتحت على بصمة أقدم
+  const [adoptedRevision, setAdoptedRevision] = useState(record.reproductive_revision)
+  const label = useLookupLabel()
+
+  function adoptRevision(revision: string) {
+    statusRevision.current = revision
+    setAdoptedRevision(revision)
+  }
+
+  const pinStatus = (): StatusPin => ({ status: baseline.current.reproductive_status, revision: statusRevision.current })
+
+  /**
+   * الحالة الإنجابية تُرسل فقط إن غيّرها المستخدم هنا، ومعها بصمتها. لم تتغير: لا تُرسل، فيبقى ما حفظه غيره.
+   * تصحيح الجنس إلى ذكر: الخادم يمسحها.
+   */
+  function guardStatus(body: UpdateBody, values: PatientFormValues, pin: StatusPin): UpdateBody {
+    const { reproductive_status: status, ...rest } = body
+    // تصحيح الجنس إلى ذكر يمسح حالة محفوظة: تغيير صريح، بالبصمة المثبّتة مع قيمتها وتأكيد المستخدم
+    if (values.sex !== 'female' && pin.status !== '') return { ...rest, reproductive_status: null, reproductive_revision: pin.revision, clear_reproductive_status: true }
+    const changed = values.sex === 'female' && values.reproductive_status !== pin.status
+    return changed ? { ...rest, reproductive_status: status ?? null, reproductive_revision: pin.revision } : rest
+  }
+
+  /** الجنس صار ذكراً والحالة الإنجابية المحفوظة غير فارغة: الحفظ يمسحها */
+  const clearsStatus = (values: PatientFormValues) => values.sex !== 'female' && baseline.current.reproductive_status !== ''
+
+  /**
+   * رُفضت قراءة ملف المريض (403): لا يبقى معروضاً ولا في الذاكرة. يُفرَّغ ملفه وكل ما تحته من الكاش ويُعاد طلبه،
+   * فتعرض الصفحة رفض القراءة بدل النموذج القديم.
+   */
+  function readDenied() {
+    void queryClient.resetQueries({ queryKey: recordKeys.patient(record.id) })
+  }
+
+  /**
+   * 409 reproductive_status_changed: لم يُكتب شيء. تُجلب الحالة المحفوظة الآن (الحفظ وتأكيد المسح ممنوعان أثناء الجلب)،
+   * وتُعرض في الحقل مع بصمتها، ويقرر المستخدم ثم يعيد الحفظ. رد محاولة أقدم يُتجاهل.
+   */
+  async function adoptLatestStatus(mine: string, prefix: string) {
+    const statusName = (value: string | null | undefined) => (value ? (label('reproductive_status', value) ?? value) : 'غير مسجّلة')
+    const attempt = ++fetchAttempt.current
+    setStatusFetch({ failed: false, mine, prefix })
+    setBanner(null)
+    try {
+      const latest = await fetchPatient(record.id)
+      if (attempt !== fetchAttempt.current) return
+      adoptRevision(latest.reproductive_revision)
+      const value = latest.reproductive_status ?? ''
+      baseline.current = { ...baseline.current, reproductive_status: value }
+      setValues({ reproductive_status: value })
+      resetDefaultValues(baseline.current)
+      setStatusFetch(null)
+      setBanner(
+        `${prefix}عدّل مستخدم آخر الحالة الإنجابية إلى «${statusName(latest.reproductive_status)}» بعد أن فتحت النموذج، فلم يُحفظ شيء من «البيانات الأساسية». ` +
+          `الحقل يعرض الحالة المحفوظة الآن (كان اختيارك «${statusName(mine)}»). راجعها ثم أعد الحفظ.`,
+      )
+    } catch (error) {
+      if (attempt !== fetchAttempt.current) return
+      if (toApiError(error).status === 403) {
+        setStatusFetch(null)
+        readDenied()
+        return
+      }
+      setStatusFetch({ failed: true, mine, prefix })
+    }
+  }
 
   /**
    * يجعل أجزاءً من النموذج مطابقة لملف أعاده الخادم: قيمها (ومنها المخفية غير المسجّلة في النموذج مثل
@@ -207,17 +293,19 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
     const roots = (Object.keys(fresh) as FormRoot[]).filter((root) => blocks.includes(blockOf(root)))
     const adopted = pick(fresh, roots)
     baseline.current = { ...baseline.current, ...adopted }
+    // الحالة الإنجابية من «البيانات الأساسية»: تُعتمد قيمتها وبصمتها من الرد نفسه. اعتماد التشخيص وحده لا يمسّها
+    if (blocks.includes('basic')) adoptRevision(server.reproductive_revision)
     setValues(adopted)
     resetDefaultValues(baseline.current)
   }
 
   /** الأجزاء المعدّلة فقط، بالترتيب. إعادة جزء حُفظ قبل فشل ما بعده لا تكرر شيئاً */
-  async function saveBlocks({ values, blocks }: { values: PatientFormValues; blocks: Block[] }): Promise<PatientRecord> {
+  async function saveBlocks({ values, blocks, pin }: { values: PatientFormValues; blocks: Block[]; pin: StatusPin }): Promise<PatientRecord> {
     let latest = record
     const saved: Block[] = []
     for (const block of blocks) {
       try {
-        if (block === 'basic') latest = await updatePatient(record.id, toUpdatePayload(values))
+        if (block === 'basic') latest = await updatePatient(record.id, guardStatus(toUpdatePayload(values), values, pin))
         else if (block === 'history') latest = await updateHistory(record.id, toHistoryPayload(values))
         else {
           latest = await saveDiagnosis(record.id, diagnosis.current, toDiagnosisPayload(values))
@@ -254,22 +342,31 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
 
   /** الأجزاء المعدّلة عن آخر ما حفظه الخادم فقط: ما حُفظ في محاولة سابقة لا يُعاد إرساله */
   function submit(values: PatientFormValues) {
+    if (statusFetch !== null) return
     const changed = new Set(dirtyRoots.map(blockOf))
     const blocks = BLOCK_ORDER.filter((block) => changed.has(block) && (block === 'basic' || clinical))
     if (blocks.length === 0) {
       toast.info('لا تعديلات لحفظها.')
       return
     }
+    if (blocks.includes('basic') && clearsStatus(values)) {
+      if (!clinical) {
+        setBanner('تصحيح الجنس إلى ذكر يمسح الحالة الإنجابية المحفوظة، وهذا يحتاج صلاحية البيانات السريرية. لم يُحفظ شيء.')
+        return
+      }
+      setPendingClear({ values, blocks, pin: pinStatus() })
+      return
+    }
     run(values, blocks)
   }
 
-  function run(values: PatientFormValues, blocks: Block[]) {
+  function run(values: PatientFormValues, blocks: Block[], pin: StatusPin = pinStatus()) {
     // أثناء مراجعة التعارض زر الحفظ معطّل، و«حفظ قيمي فوق آخر نسخة» يرسل التشخيص وحده بعد إغلاقها
-    if (mutation.isPending) return
+    if (mutation.isPending || statusFetch !== null) return
     setBanner(null)
     setGeneralErrors([])
     mutation.mutate(
-      { values, blocks },
+      { values, blocks, pin },
       {
         onSuccess: (saved) => {
           queryClient.setQueryData(recordKeys.patient(saved.id), saved)
@@ -289,6 +386,14 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
             if (saved.length > 0) setBanner(`${done}${failed}.`)
             setRefused(diagnosis.current)
             void review()
+            return
+          }
+          if (block === 'basic' && apiError.status === 403 && apiError.reason === 'reproductive_status_forbidden') {
+            setBanner(`${done}لم تُحفظ «البيانات الأساسية»: تغيير الحالة الإنجابية يحتاج صلاحية البيانات السريرية.`)
+            return
+          }
+          if (block === 'basic' && apiError.kind === 'conflict' && apiError.reason === 'reproductive_status_changed') {
+            void adoptLatestStatus(values.reproductive_status, done)
             return
           }
           if (apiError.kind === 'validation') {
@@ -379,6 +484,30 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
             onTakeLatest={takeLatest}
           />
         )}
+        {statusFetch && (
+          <div role="status" className="flex flex-wrap items-center gap-3 rounded-2xl bg-gold-400/15 p-4 text-sm text-[#6b480c] ring-1 ring-gold-500/40">
+            {statusFetch.failed ? (
+              <>
+                <span className="min-w-0 flex-1">
+                  {statusFetch.prefix}عدّل مستخدم آخر الحالة الإنجابية بعد أن فتحت النموذج، فلم يُحفظ شيء من «البيانات الأساسية»، وتعذّر جلب الحالة الحالية. تعديلاتك
+                  باقية، ولا يُحفظ شيء قبل مراجعة الحالة الحالية. أعد المحاولة.
+                </span>
+                <button
+                  type="button"
+                  className="inline-flex min-h-11 items-center rounded-xl px-4 text-sm font-medium ring-1 ring-gold-500/50 hover:bg-gold-400/20"
+                  onClick={() => void adoptLatestStatus(statusFetch.mine, statusFetch.prefix)}
+                >
+                  إعادة المحاولة
+                </button>
+              </>
+            ) : (
+              <>
+                <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+                عدّل مستخدم آخر الحالة الإنجابية بعد أن فتحت النموذج، فلم يُحفظ شيء. جارٍ جلب الحالة المحفوظة الآن…
+              </>
+            )}
+          </div>
+        )}
         {banner && (
           <div role="alert" className="flex items-start gap-3 rounded-2xl bg-crimson-500/[0.07] p-4 text-sm text-crimson-600 ring-1 ring-crimson-500/25">
             <CircleAlert className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
@@ -414,7 +543,7 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
                       مقفل حتى تحسم تعارض التشخيص أعلاه. قيمه كما هي.
                     </p>
                   )}
-                  <Body lookups={lookups} mode="edit" />
+                  <Body lookups={lookups} mode="edit" statusLocked={!clinical} />
                 </fieldset>
               </Section>
             )
@@ -436,7 +565,7 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
             </Link>
             <button
               type="submit"
-              disabled={mutation.isPending || mutation.isSuccess || conflict !== null}
+              disabled={mutation.isPending || mutation.isSuccess || conflict !== null || statusFetch !== null}
               className="inline-flex min-h-11 min-w-36 items-center justify-center gap-2 rounded-xl bg-navy-800 px-5 text-sm font-semibold text-white transition-colors hover:bg-navy-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-myelin-500 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {mutation.isPending && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
@@ -446,6 +575,26 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
         </div>
       </form>
 
+      <ConfirmDialog
+        open={pendingClear !== null}
+        title="مسح الحالة الإنجابية"
+        confirmLabel="تصحيح الجنس ومسح الحالة"
+        // تغيّرت الحالة المعتمدة بعد فتح النافذة: التأكيد القديم لا يمسح حالة لم يرها المستخدم
+        error={pendingClear && pendingClear.pin.revision !== adoptedRevision ? 'تغيّرت الحالة الإنجابية المعتمدة بعد فتح هذه النافذة. ألغِ، وراجع الحالة الحالية، ثم أعد الحفظ لتأكيد مسحها من جديد.' : null}
+        confirmDisabled={pendingClear !== null && (pendingClear.pin.revision !== adoptedRevision || statusFetch !== null)}
+        onConfirm={() => {
+          const next = pendingClear
+          if (!next || next.pin.revision !== statusRevision.current || statusFetch !== null) return
+          setPendingClear(null)
+          run(next.values, next.blocks, next.pin)
+        }}
+        onCancel={() => setPendingClear(null)}
+      >
+        <p>
+          تصحيح الجنس إلى ذكر يمسح الحالة الإنجابية المحفوظة («{pendingClear ? (label('reproductive_status', pendingClear.pin.status) ?? pendingClear.pin.status) : ''}»). إن
+          عدّلها مستخدم آخر منذ فتحت النموذج، لن يُحفظ شيء وتُعرض الحالة الحالية.
+        </p>
+      </ConfirmDialog>
       <GuardDialog
         open={dialog.open}
         work={dialog.work}

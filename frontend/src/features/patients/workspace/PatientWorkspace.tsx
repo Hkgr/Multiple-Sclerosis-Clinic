@@ -111,20 +111,20 @@ function StickyHeader({ patient }: { patient: PatientRecord }) {
             <CompactIdentity patient={patient} />
           </div>
         )}
-        <WorkspaceTabs patientId={patient.id} />
+        <WorkspaceTabs patient={patient} />
       </div>
     </>
   )
 }
 
-function WorkspaceTabs({ patientId }: { patientId: number }) {
+function WorkspaceTabs({ patient }: { patient: PatientRecord }) {
   return (
     <nav aria-label="أقسام ملف المريض">
       <ul className="-mb-px flex gap-1 overflow-x-auto [scrollbar-width:thin]">
-        {WORKSPACE_TABS.map((tab) => (
+        {WORKSPACE_TABS.filter((tab) => tab.visibleFor?.(patient) ?? true).map((tab) => (
           <li key={tab.path || 'overview'} className="shrink-0">
             <NavLink
-              to={tabHref(patientId, tab)}
+              to={tabHref(patient.id, tab)}
               end
               className={({ isActive }) =>
                 `flex min-h-11 items-center gap-1.5 border-b-2 px-3 text-sm font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-myelin-500 ${

@@ -1,5 +1,6 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from 'react'
-import { Activity, CalendarClock, ClipboardList, Droplets, FlaskConical, IdCard, LayoutDashboard, Paperclip, Pill, Stethoscope, Syringe, TestTubes, type LucideIcon } from 'lucide-react'
+import { Activity, Baby, CalendarClock, ClipboardList, Droplets, FlaskConical, IdCard, LayoutDashboard, Paperclip, Pill, Stethoscope, Syringe, TestTubes, type LucideIcon } from 'lucide-react'
+import type { PatientRecord } from '../records/api'
 
 /**
  * تبويبات ملف المريض: مصدر واحد للمسارات (App.tsx) ولشريط التنقل.
@@ -14,6 +15,8 @@ export type WorkspaceTab = {
   label: string
   icon: LucideIcon
   Component: LazyExoticComponent<ComponentType>
+  /** يظهر في الشريط لهذا المريض فقط إن وُجد. المكوّن يرفض الوصول المباشر بنفسه أيضاً */
+  visibleFor?: (patient: Pick<PatientRecord, 'sex'>) => boolean
 }
 
 export const WORKSPACE_TABS: WorkspaceTab[] = [
@@ -25,6 +28,13 @@ export const WORKSPACE_TABS: WorkspaceTab[] = [
   { path: 'infusions', label: 'جلسات التسريب', icon: Droplets, Component: lazy(() => import('../../infusions/InfusionsTab')) },
   { path: 'labs', label: 'التحاليل المخبرية', icon: TestTubes, Component: lazy(() => import('../../labs/LabsTab')) },
   { path: 'vaccinations', label: 'اللقاحات', icon: Syringe, Component: lazy(() => import('../../vaccinations/VaccinationsTab')) },
+  {
+    path: 'pregnancy',
+    label: 'الحمل والصحة الإنجابية',
+    icon: Baby,
+    Component: lazy(() => import('../../pregnancy/PregnancyTab')),
+    visibleFor: (patient) => patient.sex === 'female',
+  },
   { path: 'diagnostic-tests', label: 'الفحوص التشخيصية', icon: FlaskConical, Component: lazy(() => import('./tabs/DiagnosticTestsTab')) },
   { path: 'assessments', label: 'التقييم العصبي وEDSS', icon: Activity, Component: lazy(() => import('./tabs/AssessmentsTab')) },
   { path: 'attachments', label: 'المرفقات', icon: Paperclip, Component: lazy(() => import('./tabs/AttachmentsTab')) },

@@ -36,6 +36,15 @@ class Patient extends Model
      * آخر 3 محارف من الرقم الوطني للتمييز بين المرضى، أو null للرقم الأقصر من 7 حتى لا يُكشف معظمه.
      * القائمة والتصدير والبطاقة المطبوعة لا تحمل غيرها.
      */
+    /**
+     * بصمة الحالة الإنجابية وحدها: تبويب الحمل ونموذج البيانات الشخصية يرسلانها مع تغيير الحالة،
+     * فلا يكتب أحدهما فوق حالة عدّلها غيره بعد أن فتح النموذج (409 reproductive_status_changed).
+     */
+    public function reproductiveRevision(): string
+    {
+        return hash('sha256', json_encode([$this->getKey(), $this->getRawOriginal('reproductive_status')]));
+    }
+
     public function nationalIdTail(): ?string
     {
         return mb_strlen((string) $this->national_id) >= 7 ? mb_substr($this->national_id, -3) : null;

@@ -23,6 +23,7 @@ use App\Support\Idempotency;
 use App\Support\PatientExport;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -181,9 +182,15 @@ class PatientController extends Controller
     {
         $data = $request->validated();
 
-        DB::transaction(function () use ($patient, $data) {
-            $patient->update(Arr::except($data, self::LISTS));
-            $this->saveLists($patient, $data);
+        DB::transaction(function () use ($request, $patient, $data) {
+            $locked = Patient::lockForUpdate()->findOrFail($patient->id);
+            // بعد القفل: حمل سُجّل بعد التحقق من الطلب يمنع تصحيح الجنس إلى ذكر (إنشاء الحمل يقفل المريضة أيضاً)
+            if ($data['sex'] !== 'female' && DB::table('pregnancies')->where('patient_id', $locked->id)->exists()) {
+                throw ValidationException::withMessages(['sex' => __('validation.has_pregnancies')]);
+            }
+            $data['reproductive_status'] = $this->reproductiveStatusToSave($request, $locked, $data);
+            $locked->update(Arr::except($data, [...self::LISTS, 'reproductive_revision', 'clear_reproductive_status']));
+            $this->saveLists($locked, $data);
         });
         $this->alerts->refreshPatient($patient->id);
 
@@ -260,6 +267,44 @@ class PatientController extends Controller
         $this->alerts->refreshPatient($patient->id);
 
         return new PatientResource($patient->fresh());
+    }
+
+    /**
+     * الحالة الإنجابية بعد هذا الطلب، بعد قفل المريضة. التغيير الفعلي النهائي يُحسب أولاً، ومنه المسح الضمني
+     * حين يُصحَّح الجنس إلى ذكر. تبويب الحمل يعدّلها أيضاً، فلا يكتب هذا النموذج فوق ما عدّله غيره:
+     * - لم تتغير (لم تُرسل، أو أُرسلت بالقيمة المحفوظة الآن): تبقى، ولا تحتاج بصمة ولا صلاحية.
+     * - تغيّرت: تحتاج clinical.manage (كمسار الحالة الإنجابية نفسه)، وإلا 403،
+     *   وبصمتها كما رآها المستخدم (Patient::reproductiveRevision)، وإلا 409. ولا يُكتب شيء من الطلب.
+     * - مسحها بتصحيح الجنس يحتاج أيضاً تأكيداً صريحاً (clear_reproductive_status)، وإلا 422.
+     */
+    private function reproductiveStatusToSave(Request $request, Patient $locked, array $data): ?string
+    {
+        $stored = $locked->reproductive_status;
+        $final = $data['sex'] !== 'female' ? null : (array_key_exists('reproductive_status', $data) ? $data['reproductive_status'] : $stored);
+
+        if ($final === $stored) {
+            return $stored;
+        }
+
+        if (! $request->user()->hasPermission(Permission::ManageClinical)) {
+            throw new HttpResponseException(response()->json([
+                'message' => __('validation.reproductive_status_forbidden'),
+                'reason' => 'reproductive_status_forbidden',
+            ], 403));
+        }
+
+        if (! hash_equals($locked->reproductiveRevision(), (string) ($data['reproductive_revision'] ?? ''))) {
+            throw new HttpResponseException(response()->json([
+                'message' => __('validation.reproductive_status_changed'),
+                'reason' => 'reproductive_status_changed',
+            ], 409));
+        }
+
+        if ($data['sex'] !== 'female' && ! filter_var($data['clear_reproductive_status'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+            throw ValidationException::withMessages(['reproductive_status' => __('validation.reproductive_clear_unconfirmed')]);
+        }
+
+        return $final;
     }
 
     private function saveLists(Patient $patient, array $data): void

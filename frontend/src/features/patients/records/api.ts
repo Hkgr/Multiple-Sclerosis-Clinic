@@ -177,6 +177,8 @@ export const patientSchema = z.object({
   ebv_history: text,
   family_history_ms: text,
   reproductive_status: text,
+  /** بصمة الحالة الإنجابية: تُرسل مع تغييرها (تبويب الحمل أو البيانات الشخصية) */
+  reproductive_revision: z.string().default(''),
   research_consent: flag,
   consent_date: text,
   no_comorbidities: flag,

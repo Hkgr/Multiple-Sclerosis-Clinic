@@ -310,9 +310,11 @@ test('edit: loads the saved record, sends all basic fields with row ids, then re
     assert.equal(put.url.pathname, '/api/patients/142')
     const body = put.json
     // كل حقول 1.1 حاضرة: الخادم يرفض حقلاً منسياً
-    for (const key of ['national_id', 'full_name', 'sex', 'hospital_id', 'registration_date', 'registration_date_precision', 'phone', 'relative_phone', 'governorate', 'area_type', 'birth_year', 'birth_month', 'marital_status', 'education_level', 'occupation', 'employment_status', 'smoking_status', 'pack_years', 'height_cm', 'weight_kg', 'family_history_ms', 'ebv_history', 'reproductive_status', 'follow_up_status', 'follow_up_status_date', 'notes', 'research_consent', 'consent_date', 'no_comorbidities', 'comorbidities', 'no_known_allergies', 'allergies', 'medications']) {
+    for (const key of ['national_id', 'full_name', 'sex', 'hospital_id', 'registration_date', 'registration_date_precision', 'phone', 'relative_phone', 'governorate', 'area_type', 'birth_year', 'birth_month', 'marital_status', 'education_level', 'occupation', 'employment_status', 'smoking_status', 'pack_years', 'height_cm', 'weight_kg', 'family_history_ms', 'ebv_history', 'follow_up_status', 'follow_up_status_date', 'notes', 'research_consent', 'consent_date', 'no_comorbidities', 'comorbidities', 'no_known_allergies', 'allergies', 'medications']) {
       assert.ok(key in body, `${key} is sent`)
     }
+    // الحالة الإنجابية لم تتغير هنا: لا تُرسل، فلا يكتب النموذج فوق ما عدّله غيره من تبويب الحمل
+    assert.equal('reproductive_status' in body || 'reproductive_revision' in body, false)
     assert.equal(body.full_name, 'مريضة معدّلة اصطناعية')
     assert.equal(body.national_id, '00012345678')
     assert.equal(body.registration_date, '2024-03-01')
