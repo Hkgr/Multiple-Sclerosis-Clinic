@@ -259,10 +259,10 @@ test('renaming «أخرى» with saved details: an explicit choice to correct th
     await nameField().fill('لقاح ج')
     await decision.getByRole('radio', { name: 'لقاح مختلف: تُزال التفاصيل القديمة' }).check()
     await saveButton(page).click()
-    await page.getByText('حُفظت لقاحات المريض.').last().waitFor()
+    // رسالة الحفظ الأول قد تكون ظاهرة بعد: العرض بالاسم الجديد لا يظهر إلا بعد نجاح الحفظ الثاني
+    await tab(page).getByText('أخرى: لقاح ج').waitFor()
     assert.deepEqual(puts(calls)[1].vaccines, [{ vaccine: 'other', vaccine_other: 'لقاح ج', other_change: 'replace' }])
     assert.deepEqual(server.state.rows, [row('other', { vaccine_other: 'لقاح ج' })])
-    await tab(page).getByText('أخرى: لقاح ج').waitFor()
     assert.equal(await tab(page).getByText(/رقم الجرعة/).count(), 0)
     assert.deepEqual(errors, [])
   } finally {
