@@ -107,7 +107,13 @@ export function PregnancyForm({
   const attempt = useRef<PregnancyAttempt | null>(null)
   const sent = useRef<Readonly<PregnancyBody & { revision: string }> | null>(null)
   const formRef = useRef<HTMLFormElement>(null)
-  const treatments = useQuery({ queryKey: treatmentKeys.list(patientId), queryFn: () => fetchTreatments(patientId), retry: false })
+  // قائمة العلاجات رُفضت قراءتها (403): لا يُعرض منها شيء مخزَّن، وتُمسح من الكاش، ولا تُطلب ثانية في هذا النموذج
+  const [treatmentsDenied, setTreatmentsDenied] = useState(false)
+  const treatments = useQuery({ queryKey: treatmentKeys.list(patientId), queryFn: () => fetchTreatments(patientId), retry: false, enabled: !treatmentsDenied })
+  if (!treatmentsDenied && treatments.error !== null && toApiError(treatments.error).status === 403) setTreatmentsDenied(true)
+  useEffect(() => {
+    if (treatmentsDenied) queryClient.removeQueries({ queryKey: treatmentKeys.list(patientId) })
+  }, [treatmentsDenied, queryClient, patientId])
 
   const createMutation = useMutation({ retry: false, mutationFn: createPregnancy })
   const updateMutation = useMutation({
@@ -117,7 +123,9 @@ export function PregnancyForm({
   const pending = createMutation.isPending || updateMutation.isPending
   const uncertain = banner?.kind === 'uncertain'
   const finalError = banner?.kind === 'error' && banner.final === true
-  const busy = pending || (uncertain && banner.checking) || banner?.kind === 'fetching-latest'
+  // جلب آخر نسخة بعد 409: جارٍ = طلب قائم. فشل = لا طلب قائم، فالإعادة والإلغاء متاحان، والحفظ ممنوع حتى تُحسم
+  const fetchingLatest = banner?.kind === 'fetching-latest'
+  const busy = pending || (uncertain && banner.checking) || (fetchingLatest && !banner.failed)
   const dirty = !sameForm(form, base.form) || conflict !== null
   const work: Work = busy ? 'pending' : uncertain ? 'uncertain' : dirty ? 'dirty' : 'clean'
   useEffect(() => onWorkChange(work), [work, onWorkChange])
@@ -125,11 +133,13 @@ export function PregnancyForm({
 
   const outcomes = lookupOptions(lookups.data, 'pregnancy_outcome')
   const answers = lookupOptions(lookups.data, 'yes_no_unknown')
-  const options = treatmentOptions(
-    treatments.data,
-    base.record ? { id: base.record.treatment_id, name: base.record.treatment_name, deleted: base.record.treatment_deleted } : null,
-  )
-  const locked = busy || uncertain || conflict !== null || finalError
+  // الارتباط التاريخي من النسخة المعتمدة (base.record)، وحالة حذفه من الخادم وحده (treatment_deleted)
+  const linked = base.record ? { id: base.record.treatment_id, name: base.record.treatment_name, deleted: base.record.treatment_deleted } : null
+  const listed = treatmentsDenied ? undefined : treatments.data
+  const options = treatmentOptions(listed, linked)
+  // ارتباط يُرسل: فارغ، أو المحفوظ في النسخة المعتمدة، أو علاج من قائمة مقروءة الآن
+  const linkable = (id: string) => id === '' || id === String(linked?.id ?? '') || (listed ?? []).some((row) => String(row.id) === id)
+  const locked = busy || uncertain || conflict !== null || finalError || fetchingLatest
   const blocked = postpartumWhileOngoing(form)
 
   const set = <K extends keyof FormValues>(key: K, value: FormValues[K]) => setForm((current) => ({ ...current, [key]: value }))
@@ -220,6 +230,11 @@ export function PregnancyForm({
     event.preventDefault()
     if (sending.current || locked) return
     const found = validateForm(form, today, otherOngoing(list, base.record?.id ?? null) !== null)
+    if (!linkable(form.treatment_id)) {
+      found.treatment_id = treatmentsDenied
+        ? 'لا تملك صلاحية الاطلاع على علاجات المريضة، فلا يمكن ربط علاج جديد. أبقِ العلاج المحفوظ أو أفرغ الحقل.'
+        : 'هذا العلاج غير متاح للربط. اختر من القائمة أو أفرغ الحقل.'
+    }
     setErrors(found)
     if (Object.keys(found).length > 0) {
       setBanner({ kind: 'error', message: found.form ?? 'راجع الحقول المعلّمة.' })
@@ -313,7 +328,10 @@ export function PregnancyForm({
       case 'exposure':
         return exposureText(value.exposure)
       case 'treatment_id':
-        return value.treatment_id === '' ? 'غير مسجّل' : (options.find((option) => String(option.id) === value.treatment_id)?.name ?? 'علاج آخر')
+        if (value.treatment_id === '') return 'غير مسجّل'
+        // اسم آخر نسخة من الخادم نفسه، ثم القائمة المقروءة
+        if (conflict && String(conflict.latest.treatment_id) === value.treatment_id && conflict.latest.treatment_name) return conflict.latest.treatment_name
+        return options.find((option) => String(option.id) === value.treatment_id)?.name ?? 'علاج غير متاح للربط'
       case 'outcome':
         return value.outcome ? (label('pregnancy_outcome', value.outcome) ?? value.outcome) : 'غير محددة'
       case 'relapse_12m_postpartum':
@@ -368,7 +386,7 @@ export function PregnancyForm({
         <div role="status" className="flex flex-wrap items-center gap-3 rounded-xl bg-gold-400/15 p-3 text-sm text-[#6b480c] ring-1 ring-gold-500/40">
           {banner.failed ? (
             <>
-              <span>عُدّل السجل من مكان آخر، وتعذّر جلب آخر نسخة.</span>
+              <span>عُدّل السجل من مكان آخر، وتعذّر جلب آخر نسخة. تعديلاتك باقية في النموذج، ولا تُحفظ على النسخة القديمة. أعد المحاولة، أو ألغِ.</span>
               <button type="button" className={smallAction} onClick={() => void loadLatest(form)}>
                 <RotateCcw className="size-4" aria-hidden="true" />
                 إعادة المحاولة
@@ -464,13 +482,16 @@ export function PregnancyForm({
             onChange={(event) => set('treatment_id', event.target.value)}
           >
             <option value="">غير مسجّل</option>
+            {form.treatment_id !== '' && !options.some((option) => String(option.id) === form.treatment_id) && <option value={form.treatment_id}>علاج غير متاح للربط</option>}
             {options.map((option) => (
               <option key={option.id} value={String(option.id)}>
                 {option.note ? `${option.name} (${option.note})` : option.name}
               </option>
             ))}
           </select>
-          {treatments.isError && (
+          {treatmentsDenied ? (
+            <span className="mt-1 block text-xs text-navy-800/65">لا تملك صلاحية الاطلاع على علاجات المريضة. الارتباط المحفوظ باقٍ، ولا يمكن ربط علاج جديد.</span>
+          ) : treatments.isError && (
             <span className="mt-1 flex flex-wrap items-center gap-2 text-xs text-navy-800/65">
               تعذّر تحميل علاجات المريضة. الارتباط المحفوظ باقٍ.
               <button type="button" className="font-medium text-myelin-700 underline" onClick={() => void treatments.refetch()}>

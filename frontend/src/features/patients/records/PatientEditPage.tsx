@@ -8,6 +8,7 @@ import { toast } from 'sonner'
 import { focusFirstInvalid } from '../../../components/form/formUtils'
 import { GuardDialog } from '../../../components/form/LeaveDialog'
 import { Section } from '../../../components/form/Section'
+import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import { Card, InlineError, Skeleton } from '../../../components/ui/PageState'
 import { toApiError } from '../../../lib/apiError'
 import { localizeServerMessage } from '../../../lib/serverMessages'
@@ -181,6 +182,8 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
   // التشخيص الذي رُفض تصحيحه، للعرض أثناء المراجعة
   const [refused, setRefused] = useState<DiagnosisTarget | null>(null)
   const [banner, setBanner] = useState<string | null>(null)
+  // حفظ ينتظر تأكيد مسح الحالة الإنجابية بتصحيح الجنس إلى ذكر
+  const [pendingClear, setPendingClear] = useState<{ values: PatientFormValues; blocks: Block[]; status: string } | null>(null)
   const [generalErrors, setGeneralErrors] = useState<string[]>([])
   // الصلاحيات ثابتة طوال الجلسة: schema واحد للنموذج
   const [schema] = useState(() => patientFormSchema([], 'edit', clinical))
@@ -207,9 +210,14 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
    */
   function guardStatus(body: UpdateBody, values: PatientFormValues): UpdateBody {
     const { reproductive_status: status, ...rest } = body
+    // تصحيح الجنس إلى ذكر يمسح حالة محفوظة: تغيير صريح، ببصمتها وتأكيد المستخدم (clearsStatus قبل الإرسال)
+    if (clearsStatus(values)) return { ...rest, reproductive_status: null, reproductive_revision: statusRevision.current, clear_reproductive_status: true }
     const changed = values.sex === 'female' && values.reproductive_status !== baseline.current.reproductive_status
     return changed ? { ...rest, reproductive_status: status ?? null, reproductive_revision: statusRevision.current } : rest
   }
+
+  /** الجنس صار ذكراً والحالة الإنجابية المحفوظة غير فارغة: الحفظ يمسحها */
+  const clearsStatus = (values: PatientFormValues) => values.sex !== 'female' && baseline.current.reproductive_status !== ''
 
   /** 409 reproductive_status_changed: لم يُكتب شيء. تُعرض الحالة المحفوظة الآن في الحقل، ويقرر المستخدم ثم يعيد الحفظ */
   async function adoptLatestStatus(mine: string, prefix: string) {
@@ -225,7 +233,11 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
         `${prefix}عدّل مستخدم آخر الحالة الإنجابية إلى «${statusName(latest.reproductive_status)}» بعد أن فتحت النموذج، فلم يُحفظ شيء من «البيانات الأساسية». ` +
           `الحقل يعرض الحالة المحفوظة الآن (كان اختيارك «${statusName(mine)}»). راجعها ثم أعد الحفظ.`,
       )
-    } catch {
+    } catch (error) {
+      if (toApiError(error).status === 403) {
+        setBanner(`${prefix}عدّل مستخدم آخر الحالة الإنجابية بعد أن فتحت النموذج، فلم يُحفظ شيء، ولا تملك صلاحية قراءة الحالة الحالية.`)
+        return
+      }
       setBanner(`${prefix}عدّل مستخدم آخر الحالة الإنجابية بعد أن فتحت النموذج، فلم يُحفظ شيء من «البيانات الأساسية»، وتعذّر جلب الحالة الحالية. أعد المحاولة بعد قليل.`)
     }
   }
@@ -293,6 +305,14 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
       toast.info('لا تعديلات لحفظها.')
       return
     }
+    if (blocks.includes('basic') && clearsStatus(values)) {
+      if (!clinical) {
+        setBanner('تصحيح الجنس إلى ذكر يمسح الحالة الإنجابية المحفوظة، وهذا يحتاج صلاحية البيانات السريرية. لم يُحفظ شيء.')
+        return
+      }
+      setPendingClear({ values, blocks, status: baseline.current.reproductive_status })
+      return
+    }
     run(values, blocks)
   }
 
@@ -322,6 +342,10 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
             if (saved.length > 0) setBanner(`${done}${failed}.`)
             setRefused(diagnosis.current)
             void review()
+            return
+          }
+          if (block === 'basic' && apiError.status === 403 && apiError.reason === 'reproductive_status_forbidden') {
+            setBanner(`${done}لم تُحفظ «البيانات الأساسية»: تغيير الحالة الإنجابية يحتاج صلاحية البيانات السريرية.`)
             return
           }
           if (block === 'basic' && apiError.kind === 'conflict' && apiError.reason === 'reproductive_status_changed') {
@@ -451,7 +475,7 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
                       مقفل حتى تحسم تعارض التشخيص أعلاه. قيمه كما هي.
                     </p>
                   )}
-                  <Body lookups={lookups} mode="edit" />
+                  <Body lookups={lookups} mode="edit" statusLocked={!clinical} />
                 </fieldset>
               </Section>
             )
@@ -483,6 +507,22 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
         </div>
       </form>
 
+      <ConfirmDialog
+        open={pendingClear !== null}
+        title="مسح الحالة الإنجابية"
+        confirmLabel="تصحيح الجنس ومسح الحالة"
+        onConfirm={() => {
+          const next = pendingClear
+          setPendingClear(null)
+          if (next) run(next.values, next.blocks)
+        }}
+        onCancel={() => setPendingClear(null)}
+      >
+        <p>
+          تصحيح الجنس إلى ذكر يمسح الحالة الإنجابية المحفوظة («{pendingClear ? (label('reproductive_status', pendingClear.status) ?? pendingClear.status) : ''}»). إن
+          عدّلها مستخدم آخر منذ فتحت النموذج، لن يُحفظ شيء وتُعرض الحالة الحالية.
+        </p>
+      </ConfirmDialog>
       <GuardDialog
         open={dialog.open}
         work={dialog.work}

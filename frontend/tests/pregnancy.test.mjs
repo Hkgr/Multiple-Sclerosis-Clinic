@@ -1,9 +1,9 @@
 // الحمل والصحة الإنجابية (Phase 5E). خادم مُحاكى بقواعد PregnancyController: السجل ببصمته، ونسخة قديمة تُرفض 409،
 // والإنشاء بـ Idempotency-Key لا يتكرر، وحمل مستمر واحد، والحالة الإنجابية ببصمتها. كل البيانات اصطناعية.
-// اختبار «live …» وحده يعمل على Laravel وMariaDB المحليين، بشرط PATIENT_LIVE_TEST=1 (بحساب ومريضة اصطناعيين).
+// اختبار «live …» وحده يعمل على Laravel وMariaDB المحليين، بشرط PATIENT_LIVE_TEST=1 (بحساب اصطناعي)، وينشئ مريضته الاصطناعية وينظّف ما أنشأه وحده.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { base, getBrowser, pageFor, patientRecord, signedIn, summaryOf, treatmentRecord } from './helpers.mjs'
+import { base, getBrowser, pageFor, patientRecord, signedIn, summaryOf, treatmentRecord, updatedRecord } from './helpers.mjs'
 
 const ADMIN = ['patients.view', 'patients.manage', 'patients.delete', 'clinical.manage', 'care.manage', 'alerts.handle', 'reports.view', 'data.export']
 const DOCTOR = ['patients.view', 'patients.manage', 'clinical.manage', 'care.manage']
@@ -329,14 +329,195 @@ test('permissions: a viewer reads without editing; refused reading shows nothing
   }
 })
 
-test('live pregnancy: status, an ongoing pregnancy with several trimesters, a second refused, two doctors merged, then an archived delete', { skip: process.env.PATIENT_LIVE_TEST !== '1' }, async () => {
-  const { TEST_EMAIL: email, TEST_PASSWORD: password, LIVE_PATIENT: patientId } = process.env
-  assert.ok(email && password && patientId, 'TEST_EMAIL, TEST_PASSWORD and LIVE_PATIENT are required')
+/** ينتظر شرطاً على عدّاد الطلبات في الخادم المُحاكى */
+async function until(page, condition) {
+  for (let i = 0; i < 60 && !condition(); i++) await page.waitForTimeout(100)
+  assert.ok(condition())
+}
+
+test('409 and the latest copy cannot be read: nothing stays pending, retry works, leaving is possible, nothing saved on the old version', async () => {
+  const server = pregnancyServer({ records: [pregnancy(6, { pregnancy_start_date: '2026-02-01', outcome: 'ongoing' })] })
+  let failLatest = true
+  const api = { ...server.api, pregnancy: (route) => (failLatest ? { status: 500, json: { message: 'خطأ.' } } : server.api.pregnancy(route)) }
+  const { context, page, calls, errors } = await pageFor({ api })
+  try {
+    await openTab(page)
+    const edit = async () => {
+      await items(page).nth(0).getByRole('button', { name: 'تعديل' }).click()
+      await page.getByLabel('ملاحظات').fill('ملاحظة محلية اصطناعية')
+      server.change(6, { notes: `من طبيب آخر ${revisions}` })
+      await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+      await page.getByText('وتعذّر جلب آخر نسخة', { exact: false }).waitFor()
+    }
+    await edit()
+    assert.equal(await page.getByRole('button', { name: 'حفظ التعديلات' }).isDisabled(), true, 'no save on the old version')
+    assert.equal(await page.getByRole('button', { name: 'إلغاء', exact: true }).isEnabled(), true, 'not pending')
+    assert.equal(await page.getByLabel('ملاحظات').inputValue(), 'ملاحظة محلية اصطناعية', 'local edits kept')
+    // إعادة المحاولة تفشل مجدداً: لا تعلق في «جارٍ»
+    await page.getByRole('status').getByRole('button', { name: 'إعادة المحاولة' }).click()
+    await until(page, () => calls.pregnancy === 2)
+    await page.getByText('وتعذّر جلب آخر نسخة', { exact: false }).waitFor()
+    // الإلغاء بعد تأكيد ترك التعديلات
+    await page.getByRole('button', { name: 'إلغاء', exact: true }).click()
+    await page.getByRole('dialog', { name: 'مغادرة دون حفظ؟' }).getByRole('button', { name: 'مغادرة دون حفظ' }).click()
+    await page.getByLabel('ملاحظات').waitFor({ state: 'detached' })
+
+    // مرة ثانية: تنجح الإعادة فتظهر المراجعة، ولا حفظ قبلها
+    await page.goto(`${base}/patients/${PATIENT}/pregnancy`)
+    await page.getByRole('heading', { name: 'سجل الأحمال', exact: true }).waitFor()
+    await edit()
+    failLatest = false
+    await page.getByRole('status').getByRole('button', { name: 'إعادة المحاولة' }).click()
+    await page.getByRole('alert', { name: 'تعارض مع تعديل آخر' }).waitFor()
+    assert.equal(requestsOf(calls, 'updatePregnancy').length, 2, 'only the two refused attempts')
+    assert.match(server.state.records[0].notes, /^من طبيب آخر/)
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('treatments refused (403) after being read: the cached list is dropped, no new link, the saved historical link stays', async () => {
+  let denyTreatments = false
+  const treatments = [treatmentRecord({ id: 5, medication_name: 'Ocrelizumab' })]
+  const server = pregnancyServer({
+    permissions: DOCTOR,
+    treatments,
+    records: [pregnancy(7, { pregnancy_start_date: '2023-01-01', outcome: 'live_birth', treatment_id: 9, treatment_name: 'Teriflunomide', treatment_deleted: true })],
+  })
+  const api = { ...server.api, treatments: () => (denyTreatments ? { status: 403, json: { message: 'غير مسموح.' } } : { status: 200, json: { data: treatments } }) }
+  const { context, page, calls, errors } = await pageFor({ api })
+  const select = () => page.getByLabel('العلاج وقت الحمل')
+  try {
+    await openTab(page)
+    await page.getByRole('button', { name: 'إضافة حمل' }).click()
+    await select().locator('option', { hasText: 'Ocrelizumab' }).waitFor({ state: 'attached' })
+    await page.getByRole('button', { name: 'إلغاء', exact: true }).click()
+
+    // سُحبت صلاحية قراءة العلاجات: لا يُعرض ما في الذاكرة
+    denyTreatments = true
+    await items(page).nth(0).getByRole('button', { name: 'تعديل' }).click()
+    await page.getByText('لا تملك صلاحية الاطلاع على علاجات المريضة. الارتباط المحفوظ باقٍ، ولا يمكن ربط علاج جديد.').waitFor()
+    assert.equal(await select().locator('option', { hasText: 'Ocrelizumab' }).count(), 0, 'the cached list is not shown')
+    assert.equal(await select().inputValue(), '9', 'the historical link stays')
+    await select().locator('option', { hasText: 'Teriflunomide' }).waitFor({ state: 'attached' })
+    await page.getByLabel('ملاحظات').fill('تصحيح اصطناعي')
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await page.getByText('حُفظت تعديلات سجل الحمل.').waitFor()
+    assert.equal(requestsOf(calls, 'updatePregnancy').at(-1).json.treatment_id, 9)
+
+    // نموذج جديد: يسأل الخادم مجدداً، ولا يعرض شيئاً من قائمة مرفوضة أُزيلت من الذاكرة
+    await page.getByRole('button', { name: 'إضافة حمل' }).click()
+    await page.getByText('لا تملك صلاحية الاطلاع على علاجات المريضة.', { exact: false }).waitFor()
+    assert.deepEqual(await select().locator('option').evaluateAll((options) => options.map((option) => option.value)), [''])
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('delete pins the version it showed: a change while the dialog is open is refused 409, and the refreshed list does not re-arm it', async () => {
+  const server = pregnancyServer({ records: [pregnancy(8, { pregnancy_start_date: '2024-05-01', outcome: 'live_birth' })] })
+  const { context, page, calls, errors } = await pageFor({ api: server.api })
+  try {
+    await openTab(page)
+    const shown = server.state.records[0].revision
+    await items(page).nth(0).getByRole('button', { name: 'حذف سجل الحمل' }).click()
+    const dialog = page.getByRole('dialog')
+    server.change(8, { notes: 'تعديل من محطة أخرى' })
+    const listed = calls.pregnancies
+    await dialog.getByRole('button', { name: 'حذف السجل' }).click()
+    await dialog.getByText('عُدّل هذا السجل من مكان آخر بعد أن عُرض، فلم يُحذف.', { exact: false }).waitFor()
+    assert.equal(requestsOf(calls, 'deletePregnancy')[0].url.searchParams.get('revision'), shown)
+    assert.equal(server.state.records.length, 1)
+    // التحديث في الخلفية جلب النسخة الجديدة: لا تحل محل المثبّتة، والتأكيد يبقى معطلاً
+    await until(page, () => calls.pregnancies > listed)
+    assert.equal(await dialog.getByRole('button', { name: 'حذف السجل' }).isDisabled(), true)
+    assert.equal(requestsOf(calls, 'deletePregnancy').length, 1)
+
+    // بعد الإغلاق وإعادة الفتح على النسخة الجديدة: يُحذف بها
+    await dialog.getByRole('button', { name: 'إلغاء' }).click()
+    const latest = server.state.records[0].revision
+    await items(page).nth(0).getByRole('button', { name: 'حذف سجل الحمل' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'حذف السجل' }).click()
+    await page.getByText('حُذف سجل الحمل (مؤرشف).').waitFor()
+    assert.equal(requestsOf(calls, 'deletePregnancy')[1].url.searchParams.get('revision'), latest)
+    assert.equal(server.state.records.length, 0)
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('personal form: correcting the sex to male clears the status only after confirming, with its revision; without clinical.manage it stays read-only and is not cleared', async () => {
+  const STATUS_REVISION = 'a'.repeat(64)
+  const record = () => patientRecord({ id: PATIENT, code: 'MS-0021', full_name: 'سلمى اختبار', sex: 'female', reproductive_status: 'pregnant', reproductive_revision: STATUS_REVISION })
+  {
+    let current = record()
+    const { context, page, calls, errors } = await pageFor({
+      reducedMotion: 'reduce',
+      api: {
+        user: signedIn(DOCTOR),
+        patient: () => ({ status: 200, json: { data: current } }),
+        updatePatient: (route) => {
+          current = updatedRecord(current, route.request().postDataJSON())
+          return { status: 200, json: { data: current } }
+        },
+      },
+    })
+    try {
+      await page.goto(`${base}/patients/${PATIENT}/edit`)
+      await page.getByRole('heading', { name: 'تعديل بيانات المريض', level: 1 }).waitFor()
+      await page.getByRole('radio', { name: 'ذكر', exact: true }).check()
+      await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+      const dialog = page.getByRole('dialog', { name: 'مسح الحالة الإنجابية' })
+      await dialog.getByText('«حمل حالي»', { exact: false }).waitFor()
+      await dialog.getByRole('button', { name: 'إلغاء' }).click()
+      assert.equal(calls.updatePatient, 0, 'nothing sent before confirming')
+      await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+      await dialog.getByRole('button', { name: 'تصحيح الجنس ومسح الحالة' }).click()
+      await page.waitForURL(`${base}/patients/${PATIENT}`)
+      const body = requestsOf(calls, 'updatePatient')[0].json
+      assert.deepEqual([body.sex, body.reproductive_status, body.reproductive_revision, body.clear_reproductive_status], ['male', null, STATUS_REVISION, true])
+      assert.deepEqual(errors, [])
+    } finally {
+      await context.close()
+    }
+  }
+  const { context, page, calls, errors } = await pageFor({
+    reducedMotion: 'reduce',
+    api: { user: signedIn(['patients.view', 'patients.manage']), patient: () => ({ status: 200, json: { data: record() } }) },
+  })
+  try {
+    await page.goto(`${base}/patients/${PATIENT}/edit`)
+    await page.getByRole('heading', { name: 'تعديل بيانات المريض', level: 1 }).waitFor()
+    await page.getByText('يعدّلها من يملك صلاحية البيانات السريرية.').waitFor()
+    assert.equal(await page.getByRole('group', { name: 'الحالة الإنجابية الحالية' }).count(), 0, 'read-only without clinical.manage')
+    await page.getByRole('radio', { name: 'ذكر', exact: true }).check()
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await page.getByText('تصحيح الجنس إلى ذكر يمسح الحالة الإنجابية المحفوظة، وهذا يحتاج صلاحية البيانات السريرية. لم يُحفظ شيء.').waitFor()
+    assert.equal(calls.updatePatient, 0)
+    // بقية البيانات الأساسية تُحفظ دون الحالة
+    await page.getByRole('radio', { name: 'أنثى', exact: true }).check()
+    await page.getByRole('textbox', { name: 'المهنة', exact: true }).fill('معلمة اصطناعية')
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await page.waitForURL(`${base}/patients/${PATIENT}`)
+    const body = requestsOf(calls, 'updatePatient')[0].json
+    assert.equal(body.occupation, 'معلمة اصطناعية')
+    assert.equal('reproductive_status' in body || 'clear_reproductive_status' in body, false)
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('live pregnancy: on a synthetic patient it creates — status, an ongoing pregnancy with several trimesters, a second refused, two doctors merged, an archived delete; cleans only what it made', { skip: process.env.PATIENT_LIVE_TEST !== '1' }, async () => {
+  const { TEST_EMAIL: email, TEST_PASSWORD: password } = process.env
+  assert.ok(email && password, 'TEST_EMAIL and TEST_PASSWORD (a synthetic local admin) are required')
   const context = await getBrowser().newContext({ viewport: { width: 1440, height: 900 } })
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
-  const api = `${base}/api/patients/${patientId}`
   const call = async (method, target, body) =>
     page.evaluate(
       async ({ method, target, body }) => {
@@ -351,6 +532,10 @@ test('live pregnancy: status, an ongoing pregnancy with several trimesters, a se
       },
       { method, target, body },
     )
+  const serial = String(Date.now()).slice(-8)
+  const name = `مريضة حمل اصطناعية ${serial.replace(/\d/g, (d) => 'أبتثجحخدذر'[d])}`
+  let patientId = null
+  const made = new Set()
   try {
     await page.goto(`${base}/login`)
     await page.getByLabel('البريد الإلكتروني', { exact: true }).fill(email)
@@ -358,12 +543,17 @@ test('live pregnancy: status, an ongoing pregnancy with several trimesters, a se
     await page.getByRole('button', { name: 'دخول', exact: true }).click()
     await page.waitForURL(`${base}/dashboard`)
 
-    // البداية: مريضة اصطناعية، بلا أحمال من تشغيل سابق، وحالتها «حمل حالي»
+    // مريضة اصطناعية مخصصة لهذا التشغيل، ويُتحقق من هويتها قبل أي تعديل
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Damascus', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+    const created = await call('POST', `${base}/api/patients`, {
+      national_id: `09${serial}`, full_name: name, sex: 'female', hospital_id: 1, registration_date: today, diagnosis: { diagnosis: 'ms', phenotype: 'rrms' },
+    })
+    assert.equal(created.status, 201)
+    patientId = created.json.data.id
+    const api = `${base}/api/patients/${patientId}`
     const patient = (await call('GET', api)).json.data
-    assert.equal(patient.sex, 'female', 'LIVE_PATIENT must be a synthetic female patient')
-    for (const row of (await call('GET', `${api}/pregnancies`)).json.data) {
-      assert.equal((await call('DELETE', `${api}/pregnancies/${row.id}?revision=${row.revision}`)).status, 204)
-    }
+    assert.deepEqual([patient.full_name, patient.sex, patient.reproductive_status], [name, 'female', null], 'the patient this run created, synthetic and empty')
+    assert.equal((await call('GET', `${api}/pregnancies`)).json.data.length, 0)
     assert.equal((await call('PUT', `${api}/reproductive-status`, { reproductive_status: 'pregnant', revision: patient.reproductive_revision })).status, 200)
 
     // 1. حمل مستمر بثلثين من الواجهة
@@ -377,10 +567,12 @@ test('live pregnancy: status, an ongoing pregnancy with several trimesters, a se
     await page.getByRole('button', { name: 'حفظ الحمل' }).click()
     await page.getByText('سُجّل الحمل.').waitFor()
     let [saved] = (await call('GET', `${api}/pregnancies`)).json.data
+    made.add(saved.id)
     assert.deepEqual([saved.outcome, saved.exposure_trimester_1, saved.exposure_trimester_2, saved.exposure_trimester_3], ['ongoing', true, true, null])
 
     // 2. حمل مستمر ثانٍ: الخادم يرفضه أيضاً
     const second = await call('POST', `${api}/pregnancies`, { outcome: 'ongoing' })
+    if (second.status === 201) made.add(second.json.data.id)
     assert.equal(second.status, 422)
 
     // 3. طبيبان: تعديل من محطة أخرى بعد فتح النموذج، ثم 409 والدمج
@@ -403,9 +595,18 @@ test('live pregnancy: status, an ongoing pregnancy with several trimesters, a se
     await items(page).nth(0).getByRole('button', { name: 'حذف سجل الحمل' }).click()
     await page.getByRole('dialog').getByRole('button', { name: 'حذف السجل' }).click()
     await page.getByText('حُذف سجل الحمل (مؤرشف).').waitFor()
+    made.delete(saved.id)
     assert.equal((await call('GET', `${api}/pregnancies`)).json.data.length, 0)
     assert.deepEqual(errors, [])
   } finally {
+    // تنظيف ما أنشأه هذا التشغيل وحده: أحماله ثم المريضة نفسها (أرشفة)
+    if (patientId !== null) {
+      const api = `${base}/api/patients/${patientId}`
+      const rows = (await call('GET', `${api}/pregnancies`).catch(() => ({ json: { data: [] } }))).json?.data ?? []
+      for (const row of rows.filter((item) => made.has(item.id))) await call('DELETE', `${api}/pregnancies/${row.id}?revision=${row.revision}`).catch(() => {})
+      const removed = await call('DELETE', api).catch(() => ({ status: 0 }))
+      assert.equal(removed.status, 204, 'the synthetic patient this run created is archived')
+    }
     await context.close()
   }
 })

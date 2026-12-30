@@ -166,26 +166,39 @@ function PregnancyItem({ patientId, record, canEdit, canDelete, onEdit }: { pati
   const queryClient = useQueryClient()
   const label = useLookupLabel()
   const [open, setOpen] = useState(false)
-  const [confirming, setConfirming] = useState(false)
+  // النسخة التي فُتحت عليها نافذة الحذف، مثبّتة: تحديث القائمة في الخلفية لا يبدّل البصمة التي يُرسل بها الحذف
+  const [pinned, setPinned] = useState<Pick<SavedPregnancy, 'id' | 'revision' | 'pregnancy_start_date' | 'outcome'> | null>(null)
   const [deleteError, setDeleteError] = useState<{ message: string; stale: boolean } | null>(null)
   const ongoing = record.outcome === ONGOING
   const detailsId = `pregnancy-${record.id}-details`
-  const start = record.pregnancy_start_date ? `بدأ ${formatPartialDate(record.pregnancy_start_date) ?? record.pregnancy_start_date}` : 'تاريخ البدء غير مسجّل'
-  const outcome = record.outcome ? (label('pregnancy_outcome', record.outcome) ?? record.outcome) : 'النتيجة غير محددة'
-  const remove = useMutation({ retry: false, mutationFn: () => deletePregnancy(patientId, record.id, record.revision) })
+  const startOf = (row: Pick<SavedPregnancy, 'pregnancy_start_date'>) =>
+    row.pregnancy_start_date ? `بدأ ${formatPartialDate(row.pregnancy_start_date) ?? row.pregnancy_start_date}` : 'تاريخ البدء غير مسجّل'
+  const outcomeOf = (row: Pick<SavedPregnancy, 'outcome'>) =>
+    row.outcome === ONGOING ? 'حمل مستمر' : row.outcome ? (label('pregnancy_outcome', row.outcome) ?? row.outcome) : 'النتيجة غير محددة'
+  const start = startOf(record)
+  const outcome = outcomeOf(record)
+  // تغيّر السجل المعروض بعد فتح النافذة: لا يُحذف قبل أن يراجعه المستخدم
+  const changedSinceOpened = pinned !== null && pinned.revision !== record.revision
+  const remove = useMutation({ retry: false, mutationFn: (target: { id: number; revision: string }) => deletePregnancy(patientId, target.id, target.revision) })
+
+  function close() {
+    setPinned(null)
+    setDeleteError(null)
+  }
 
   function confirmDelete() {
+    if (!pinned) return
     setDeleteError(null)
-    remove.mutate(undefined, {
+    remove.mutate({ id: pinned.id, revision: pinned.revision }, {
       onSuccess: () => {
-        setConfirming(false)
+        setPinned(null)
         void refreshPatient(queryClient, patientId)
         toast.success('حُذف سجل الحمل (مؤرشف).')
       },
       onError: (error) => {
         const apiError = toApiError(error)
         if (apiError.status === 404) {
-          setConfirming(false)
+          setPinned(null)
           void refreshPatient(queryClient, patientId)
           toast.info('كان سجل الحمل قد حُذف من مكان آخر.')
         } else if (isPregnancyChanged(apiError)) {
@@ -222,7 +235,12 @@ function PregnancyItem({ patientId, record, canEdit, canDelete, onEdit }: { pati
             </button>
           )}
           {canDelete && (
-            <button type="button" className={iconDanger} aria-label="حذف سجل الحمل" onClick={() => setConfirming(true)}>
+            <button
+              type="button"
+              className={iconDanger}
+              aria-label="حذف سجل الحمل"
+              onClick={() => setPinned({ id: record.id, revision: record.revision, pregnancy_start_date: record.pregnancy_start_date, outcome: record.outcome })}
+            >
               <Trash2 className="size-4" aria-hidden="true" />
             </button>
           )}
@@ -230,21 +248,20 @@ function PregnancyItem({ patientId, record, canEdit, canDelete, onEdit }: { pati
       </div>
       {open && <PregnancyDetails id={detailsId} record={record} />}
       <ConfirmDialog
-        open={confirming}
+        open={pinned !== null}
         title="حذف سجل الحمل"
         confirmLabel="حذف السجل"
         pending={remove.isPending}
-        error={deleteError?.message}
-        confirmDisabled={deleteError?.stale === true}
+        error={deleteError?.message ?? (changedSinceOpened ? 'عُدّل هذا السجل من مكان آخر بعد فتح النافذة. أغلقها وراجع آخر نسخة قبل الحذف.' : null)}
+        confirmDisabled={deleteError?.stale === true || changedSinceOpened}
         onConfirm={confirmDelete}
-        onCancel={() => {
-          setConfirming(false)
-          setDeleteError(null)
-        }}
+        onCancel={close}
       >
-        <p>
-          سيُحذف سجل الحمل ({start} · {ongoing ? 'حمل مستمر' : outcome}) من السجل الظاهر، ويبقى مؤرشفاً في قاعدة البيانات وسجل التدقيق.
-        </p>
+        {pinned && (
+          <p>
+            سيُحذف سجل الحمل ({startOf(pinned)} · {outcomeOf(pinned)}) من السجل الظاهر، ويبقى مؤرشفاً في قاعدة البيانات وسجل التدقيق.
+          </p>
+        )}
       </ConfirmDialog>
     </li>
   )

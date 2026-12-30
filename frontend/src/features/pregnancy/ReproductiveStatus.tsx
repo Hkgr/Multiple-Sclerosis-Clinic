@@ -88,10 +88,25 @@ export function ReproductiveStatus({
     setBanner({ kind: 'changed', latest: latest.reproductive_status ?? null, mine })
   }
 
+  /**
+   * رُفضت إعادة قراءة ملف المريضة (403): لا يبقى معروضاً ما لا يحق له. يُفرَّغ الملف من الكاش ويُعاد طلبه،
+   * فتعرض الصفحة رفضه بدل البيانات المخزنة.
+   */
+  function readDenied() {
+    sent.current = null
+    setBanner(null)
+    setEditing(false)
+    void queryClient.resetQueries({ queryKey: recordKeys.patient(patient.id), exact: true })
+  }
+
   async function loadLatest(mine: string | null) {
     try {
       showLatest(await fetchPatient(patient.id), mine)
-    } catch {
+    } catch (error) {
+      if (toApiError(error).status === 403) {
+        readDenied()
+        return
+      }
       setBanner({ kind: 'error', message: 'عدّل مستخدم آخر الحالة الإنجابية بعد أن فتحتها، فلم يُحفظ اختيارك، وتعذّر جلب الحالة الحالية. أعد المحاولة.' })
     }
   }
@@ -137,8 +152,9 @@ export function ReproductiveStatus({
         return
       }
       showLatest(latest, attempt.status)
-    } catch {
-      setBanner({ kind: 'uncertain', checking: false })
+    } catch (error) {
+      if (toApiError(error).status === 403) readDenied()
+      else setBanner({ kind: 'uncertain', checking: false })
     }
   }
 

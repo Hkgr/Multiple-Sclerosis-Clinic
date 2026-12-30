@@ -10,7 +10,8 @@ import { lookupOptions } from '../../lookups/hooks'
 import { DIS_REGIONS_TOTAL, FINDING_OTHER, NOT_DONE, NUMERIC_TEST_FIELDS, type FindingCategory, type FormMode, type PatientFormValues } from './patientValues'
 
 /** mode: edit = تعديل البيانات الأساسية بعد التسجيل (دون التشخيص ودون رفع ملف) */
-type SectionProps = { lookups: Lookups; mode?: FormMode }
+/** statusLocked: الحالة الإنجابية للقراءة فقط (تغييرها يحتاج clinical.manage من أي مسار) */
+type SectionProps = { lookups: Lookups; mode?: FormMode; statusLocked?: boolean }
 
 const options = (lookups: Lookups, category: string): Option[] =>
   lookupOptions(lookups, category).map((option) => ({ value: option.code, label: option.label_ar }))
@@ -77,8 +78,9 @@ export function CoreFields({ lookups, mode = 'create' }: SectionProps) {
 
 /* ───────────── 02 المعلومات الشخصية والاجتماعية ───────────── */
 
-export function PersonalSection({ lookups, mode = 'create' }: SectionProps) {
+export function PersonalSection({ lookups, mode = 'create', statusLocked = false }: SectionProps) {
   const sex = useWatch<PatientFormValues, 'sex'>({ name: 'sex' })
+  const status = useWatch<PatientFormValues, 'reproductive_status'>({ name: 'reproductive_status' })
   return (
     <div className={grid}>
       <p className={subheading}>التواصل والسكن والميلاد</p>
@@ -104,9 +106,16 @@ export function PersonalSection({ lookups, mode = 'create' }: SectionProps) {
       <span className="hidden lg:block" aria-hidden="true" />
       <RadioChips name="family_history_ms" legend="قصة عائلية للتصلب المتعدد" options={options(lookups, 'yes_no_unknown')} allowClear />
       <RadioChips name="ebv_history" legend="قصة داء وحيدات النوى (EBV)" options={options(lookups, 'yes_no_unknown')} allowClear />
-      {sex === 'female' && (
-        <RadioChips name="reproductive_status" legend="الحالة الإنجابية الحالية" options={options(lookups, 'reproductive_status')} allowClear />
-      )}
+      {sex === 'female' &&
+        (statusLocked ? (
+          <p className="text-sm lg:col-span-2">
+            <span className="text-navy-800/65">الحالة الإنجابية الحالية: </span>
+            <span className="font-medium">{options(lookups, 'reproductive_status').find((option) => option.value === status)?.label ?? 'غير مسجّلة'}</span>
+            <span className="block text-xs text-navy-800/55">يعدّلها من يملك صلاحية البيانات السريرية.</span>
+          </p>
+        ) : (
+          <RadioChips name="reproductive_status" legend="الحالة الإنجابية الحالية" options={options(lookups, 'reproductive_status')} allowClear />
+        ))}
 
       <p className={subheading}>حالة المتابعة</p>
       {mode === 'edit' ? (
