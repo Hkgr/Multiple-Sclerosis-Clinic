@@ -7,7 +7,6 @@ use App\Models\Concerns\HasCreator;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
-use Illuminate\Support\Facades\DB;
 
 /** 2.3 سجل لكل حمل */
 class Pregnancy extends Model
@@ -16,7 +15,16 @@ class Pregnancy extends Model
 
     public const ONGOING = 'ongoing';
 
-    private const REVISION_SKIP = ['created_at', 'updated_at', 'created_by', 'deleted_at'];
+    /** أعمدة البصمة بترتيب ثابت: كل ما يُعرض ويُعدَّل، بلا أوقات التحديث */
+    private const REVISION_COLUMNS = [
+        'id', 'patient_id', 'pregnancy_start_date', 'treatment_id', 'treatment_stop_date',
+        'exposure_trimester_1', 'exposure_trimester_2', 'exposure_trimester_3',
+        'outcome', 'relapse_12m_postpartum', 'treatment_resume_date', 'notes',
+    ];
+
+    private const DATES = ['pregnancy_start_date', 'treatment_stop_date', 'treatment_resume_date'];
+
+    private const FLAGS = ['exposure_trimester_1', 'exposure_trimester_2', 'exposure_trimester_3'];
 
     protected $guarded = [];
 
@@ -26,11 +34,23 @@ class Pregnancy extends Model
             + array_fill_keys(['exposure_trimester_1', 'exposure_trimester_2', 'exposure_trimester_3'], 'boolean');
     }
 
-    /** بصمة السجل كما هو في القاعدة الآن: التعديل والحذف يرسلانها، ونسخة قديمة تُرفض 409 pregnancy_changed */
+    /**
+     * بصمة النسخة المحمّلة في هذا النموذج نفسه (القيم الأصلية كما قُرئت أو حُفظت)، لا إعادة قراءة من القاعدة:
+     * البيانات المعروضة وبصمتها من النسخة نفسها، وبلا استعلام لكل سجل. الكتابة تحسبها من السجل المقفول حديثاً.
+     * التمثيل موحد: التاريخ Y-m-d، والمنطقي 1/0، والعدد نصاً، وnull كما هو.
+     */
     public function revision(): string
     {
-        $row = (array) DB::table('pregnancies')->where('id', $this->getKey())->first();
-        $values = array_map(fn ($value) => $value === null ? null : (string) $value, array_diff_key($row, array_flip(self::REVISION_SKIP)));
+        $values = [];
+        foreach (self::REVISION_COLUMNS as $column) {
+            $value = $this->getRawOriginal($column);
+            $values[$column] = match (true) {
+                $value === null => null,
+                in_array($column, self::DATES, true) => substr((string) $value, 0, 10),
+                in_array($column, self::FLAGS, true) => (string) (int) (bool) $value,
+                default => (string) $value,
+            };
+        }
 
         return hash('sha256', json_encode($values, JSON_UNESCAPED_UNICODE));
     }

@@ -2,15 +2,18 @@
 
 namespace Tests\Feature;
 
+use App\Enums\Permission;
 use App\Models\Alert;
 use App\Models\Pregnancy;
 use App\Models\Role;
 use App\Models\User;
 use Database\Seeders\ReferenceDataSeeder;
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Tests\TestCase;
 
 /** 5E: الحمل والحالة الإنجابية (2.3). بيانات اصطناعية فقط */
@@ -193,6 +196,93 @@ class PregnancyTest extends TestCase
         $this->assertSame(1, Pregnancy::count());
     }
 
+    public function test_the_revision_belongs_to_the_data_it_is_shown_with(): void
+    {
+        $created = $this->create(['pregnancy_start_date' => '2025-02-01', 'exposure_trimester_1' => true, 'exposure_trimester_2' => false, 'outcome' => 'live_birth', 'notes' => 'ملاحظة']);
+        $listed = $this->getJson($this->url('pregnancies'))->json('data.0');
+        $shown = $this->getJson($this->url("pregnancies/$created[id]"))->json('data');
+        $this->assertSame([$created['revision'], $created['revision']], [$listed['revision'], $shown['revision']]);
+        // تعديل بالبيانات نفسها: البصمة نفسها (لا تتبع أوقات التحديث)
+        $this->putJson($this->url("pregnancies/$created[id]"), $this->form($shown))->assertOk()->assertJsonPath('data.revision', $created['revision']);
+        $edited = $this->putJson($this->url("pregnancies/$created[id]"), ['notes' => 'تعديل'] + $this->form($shown))->assertOk()->json('data');
+        $this->assertSame($edited['revision'], $this->getJson($this->url("pregnancies/$created[id]"))->json('data.revision'));
+
+        // نموذج محمّل قبل تعديل في القاعدة يبقى ببصمة نسخته، لا بصمة الأحدث
+        $loaded = Pregnancy::find($created['id']);
+        $before = $loaded->revision();
+        DB::table('pregnancies')->where('id', $created['id'])->update(['notes' => 'من محطة أخرى']);
+        $this->assertSame($before, $loaded->revision());
+        $this->assertNotSame($before, $loaded->fresh()->revision());
+    }
+
+    public function test_listing_does_not_query_once_per_pregnancy(): void
+    {
+        $count = function (): int {
+            DB::flushQueryLog();
+            DB::enableQueryLog();
+            $this->getJson($this->url('pregnancies'))->assertOk();
+            DB::disableQueryLog();
+
+            return count(DB::getQueryLog());
+        };
+        $this->create(['outcome' => 'live_birth', 'treatment_id' => $this->treatment()]);
+        $one = $count();
+        foreach (range(1, 5) as $year) {
+            $this->create(['pregnancy_start_date' => "201$year-01-01", 'outcome' => 'miscarriage']);
+        }
+        $this->assertSame($one, $count());
+    }
+
+    public function test_correcting_the_sex_clears_a_saved_status_only_with_its_revision_and_a_confirmation(): void
+    {
+        $form = $this->personalForm();
+        $saved = $this->putJson($this->url('reproductive-status'), ['reproductive_status' => 'planning', 'revision' => $form['reproductive_revision']])->json('data');
+        $form = $this->personalForm();
+        $male = ['sex' => 'male', 'occupation' => 'معلمة'] + Arr::except($form, ['reproductive_status', 'reproductive_revision']);
+        $unchanged = fn () => $this->assertSame(['female', 'planning', null], array_values((array) DB::table('patients')->where('id', $this->patient)->first(['sex', 'reproductive_status', 'occupation'])));
+
+        // المسح الضمني تغيير: بلا بصمة، أو ببصمة قديمة = 409، وبلا تأكيد = 422. لا يُكتب شيء من الطلب
+        $this->putJson("/api/patients/$this->patient", $male)->assertConflict()->assertJsonPath('reason', 'reproductive_status_changed');
+        $this->putJson("/api/patients/$this->patient", ['reproductive_revision' => str_repeat('0', 64), 'clear_reproductive_status' => true] + $male)->assertConflict();
+        $this->putJson("/api/patients/$this->patient", ['reproductive_revision' => $saved['reproductive_revision']] + $male)->assertJsonValidationErrors('reproductive_status');
+        $unchanged();
+
+        $this->putJson("/api/patients/$this->patient", ['reproductive_revision' => $saved['reproductive_revision'], 'clear_reproductive_status' => true] + $male)->assertOk()
+            ->assertJsonPath('data.sex', 'male')->assertJsonPath('data.reproductive_status', null);
+    }
+
+    public function test_changing_the_status_needs_clinical_manage_on_both_paths(): void
+    {
+        // دور تجريبي في هذا الاختبار وحده: patients.manage دون clinical.manage (لا يغيّر أدوار النظام)
+        config(['permissions.registrar' => [Permission::ViewPatients, Permission::ManagePatients]]);
+        DB::table('roles')->insert(['code' => 'registrar', 'name_ar' => 'تسجيل', 'name_en' => 'Registrar']);
+        $this->actingAsRole('registrar');
+        $form = $this->personalForm();
+
+        $this->putJson("/api/patients/$this->patient", ['occupation' => 'معلمة'] + Arr::except($form, ['reproductive_status', 'reproductive_revision']))->assertOk();
+        $this->putJson("/api/patients/$this->patient", ['reproductive_status' => 'planning', 'occupation' => 'مهندسة'] + $form)
+            ->assertForbidden()->assertJsonPath('reason', 'reproductive_status_forbidden');
+        $this->putJson($this->url('reproductive-status'), ['reproductive_status' => 'planning', 'revision' => $form['reproductive_revision']])->assertForbidden();
+        $this->assertSame([null, 'معلمة'], array_values((array) DB::table('patients')->where('id', $this->patient)->first(['reproductive_status', 'occupation'])));
+
+        $this->actingAsRole('doctor');
+        $this->putJson("/api/patients/$this->patient", ['reproductive_status' => 'planning'] + $this->personalForm())->assertOk()->assertJsonPath('data.reproductive_status', 'planning');
+    }
+
+    public function test_sex_and_pregnancy_records_are_rechecked_after_the_lock(): void
+    {
+        // حمل سُجّل بعد التحقق من تصحيح الجنس وقبل قفل المريضة
+        $this->whenTheWriteBegins(fn () => DB::table('pregnancies')->insert(['patient_id' => $this->patient, 'outcome' => 'ongoing']));
+        $this->putJson("/api/patients/$this->patient", ['sex' => 'male'] + Arr::except($this->personalForm(), ['reproductive_status', 'reproductive_revision']))
+            ->assertJsonValidationErrors('sex');
+        $this->assertSame('female', DB::table('patients')->where('id', $this->patient)->value('sex'));
+
+        // والعكس: تصحيح الجنس إلى ذكر بعد التحقق من الحمل وقبل القفل
+        $this->whenTheWriteBegins(fn () => DB::table('patients')->where('id', $this->patient)->update(['sex' => 'male']));
+        $this->postJson($this->url('pregnancies'), ['outcome' => 'live_birth'])->assertJsonValidationErrors('patient');
+        $this->assertSame(0, Pregnancy::count());
+    }
+
     private function create(array $values): array
     {
         return $this->postJson($this->url('pregnancies'), $values)->assertCreated()->json('data');
@@ -215,6 +305,18 @@ class PregnancyTest extends TestCase
             'employment_status', 'smoking_status', 'pack_years', 'height_cm', 'weight_kg', 'ebv_history', 'family_history_ms', 'research_consent',
             'consent_date', 'no_comorbidities', 'no_known_allergies', 'reproductive_status', 'reproductive_revision', 'follow_up_status_date', 'notes',
         ]) + ['comorbidities' => [], 'allergies' => [], 'medications' => []];
+    }
+
+    /** ينفّذ $change مرة واحدة عند بدء معاملة الكتابة (بعد التحقق من الطلب وقبل أي قفل) */
+    private function whenTheWriteBegins(callable $change): void
+    {
+        $done = false;
+        Event::listen(TransactionBeginning::class, function () use (&$done, $change) {
+            if (! $done) {
+                $done = true;
+                $change();
+            }
+        });
     }
 
     /** ينفّذ $change مرة واحدة بعد التحقق من الطلب وقبل قفل المريضة: كطلب متزامن حُفظ في تلك اللحظة */

@@ -86,6 +86,8 @@ class PatientRequest extends FormRequest
             // في التعديل: اختيارية، ومع تغييرها بصمتها كما رآها المستخدم (PatientController::guardReproductiveStatus)
             $rules['reproductive_status'] = ['sometimes', 'nullable', 'prohibited_unless:sex,female', FormRules::lookup('reproductive_status')];
             $rules['reproductive_revision'] = ['sometimes', 'nullable', 'string', 'size:64'];
+            // تأكيد صريح لمسح حالة محفوظة بتصحيح الجنس إلى ذكر
+            $rules['clear_reproductive_status'] = ['sometimes', 'boolean'];
         }
 
         return $isUpdate ? $rules : $rules + [

@@ -43,7 +43,7 @@ class PregnancyController extends Controller
     public function store(PregnancyRequest $request, Patient $patient): JsonResponse
     {
         $response = Idempotency::create($request, 'pregnancies', function () use ($patient, $request) {
-            $this->lockPatient($patient->id);
+            $this->ensureFemale($this->lockPatient($patient->id), 'patient', 'pregnancy_female');
             $pregnancy = new Pregnancy(['patient_id' => $patient->id]);
             $this->ensureConsistent($pregnancy, $request->validated());
             $pregnancy->fill($request->validated())->save();
@@ -64,11 +64,12 @@ class PregnancyController extends Controller
             $this->ensureConsistent($locked, $data);
             $locked->update($data);
 
-            return $locked;
+            // ما كُتب نفسه، يُقرأ والقفل قائم: البيانات المعادة وبصمتها من النسخة نفسها
+            return $locked->fresh();
         });
         $this->alerts->refreshPatient($patient->id);
 
-        return new PregnancyResource($saved->fresh());
+        return new PregnancyResource($saved);
     }
 
     /** حذف مؤرشف بالبصمة التي رآها المستخدم */
@@ -94,6 +95,9 @@ class PregnancyController extends Controller
 
         $saved = DB::transaction(function () use ($patient, $data) {
             $locked = $this->lockPatient($patient->id);
+            if ($data['reproductive_status'] !== null) {
+                $this->ensureFemale($locked, 'reproductive_status', 'reproductive_female');
+            }
             if (! hash_equals($locked->reproductiveRevision(), $data['revision'])) {
                 throw self::changed('reproductive_status_changed');
             }
@@ -115,6 +119,14 @@ class PregnancyController extends Controller
         abort_unless($patient !== null, 404); // مريضة حُذفت
 
         return $patient;
+    }
+
+    /** الجنس بعد القفل: تصحيح متزامن إلى ذكر يُرفض هنا برسالة، لا بخطأ قاعدة */
+    private function ensureFemale(Patient $locked, string $field, string $message): void
+    {
+        if ($locked->sex !== 'female') {
+            throw ValidationException::withMessages([$field => __("validation.$message")]);
+        }
     }
 
     /** المريضة، ثم السجل كما هو الآن بعد القفل: حُذف = 404، ونسخة غير التي رآها المستخدم = 409 pregnancy_changed */
