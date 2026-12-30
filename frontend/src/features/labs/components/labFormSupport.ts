@@ -10,8 +10,14 @@ import { asciiDigits, fieldLabel, formPathForServerKey, NOT_DONE, QUALITATIVE_LA
 export type Banner = { kind: 'error'; title: string; message?: string; final?: boolean }
 export type LinkChoice = { id: number; label: string; date: string | null; deleted: boolean }
 
-/** علاجات المريض للربط قبل العلاج: غير المحذوفة، والمحفوظ للتحليل يبقى ظاهراً «محذوفاً» إن أُرشف (ارتباط تاريخي) */
-export function treatmentChoices(list: readonly Treatment[] | undefined, saved: { id: number; medication_name?: string | null; deleted?: boolean } | null | undefined): LinkChoice[] {
+type SavedTreatment = { id: number; medication_name?: string | null; start_date?: string | null; line_number?: number | null; deleted?: boolean }
+type SavedInfusion = { id: number; infusion_date?: string | null; cycle_number?: number | null; deleted?: boolean }
+
+/**
+ * علاجات المريض للربط قبل العلاج: غير المحذوفة. العلاج المحفوظ للتحليل يبقى خياراً بمعرّفه ولو غاب عن القائمة
+ * (لم تصل، أو فشل تحميلها، أو رُفضت قراءتها). «محذوف» من saved.deleted القادمة من الخادم وحدها، لا من غيابه عن القائمة
+ */
+export function treatmentChoices(list: readonly Treatment[] | undefined, saved: SavedTreatment | null | undefined): LinkChoice[] {
   const rows: LinkChoice[] = (list ?? []).map((row) => ({
     id: row.id,
     date: row.start_date ?? null,
@@ -20,20 +26,27 @@ export function treatmentChoices(list: readonly Treatment[] | undefined, saved: 
       .filter(Boolean)
       .join(' · '),
   }))
-  if (saved && !rows.some((row) => row.id === saved.id)) rows.push({ id: saved.id, date: null, deleted: true, label: `${saved.medication_name ?? 'علاج'} · محذوف من السجل` })
+  if (saved && !rows.some((row) => row.id === saved.id)) {
+    const deleted = saved.deleted === true
+    const label = [saved.medication_name ?? 'علاج', saved.start_date ? `بدأ ${formatDay(saved.start_date, { weekday: false })}` : null, saved.line_number != null ? `الخط ${saved.line_number}` : null, deleted ? 'محذوف من السجل' : null]
+    rows.push({ id: saved.id, date: saved.start_date ?? null, deleted, label: label.filter(Boolean).join(' · ') })
+  }
   return rows
 }
 
-/** جلسات التسريب للربط: غير المحذوفة، والمحفوظة للتحليل تبقى ظاهرة «محذوفة» إن أُرشفت */
-export function infusionChoices(list: readonly InfusionListRow[] | undefined, saved: { id: number; infusion_date?: string | null; deleted?: boolean } | null | undefined): LinkChoice[] {
+/** جلسات التسريب للربط: غير المحذوفة، والمحفوظة للتحليل تبقى خياراً، و«محذوفة» من saved.deleted وحدها */
+export function infusionChoices(list: readonly InfusionListRow[] | undefined, saved: SavedInfusion | null | undefined): LinkChoice[] {
   const rows: LinkChoice[] = (list ?? []).map((row) => ({
     id: row.id,
     date: row.infusion_date,
     deleted: false,
     label: [`جلسة ${formatDay(row.infusion_date, { weekday: false })}`, row.cycle_number != null ? `الدورة ${row.cycle_number}` : null, row.dose_mg != null ? `${row.dose_mg} mg` : null].filter(Boolean).join(' · '),
   }))
-  if (saved && !rows.some((row) => row.id === saved.id))
-    rows.push({ id: saved.id, date: saved.infusion_date ?? null, deleted: true, label: `جلسة ${saved.infusion_date ? formatDay(saved.infusion_date, { weekday: false }) : ''} · محذوفة من السجل` })
+  if (saved && !rows.some((row) => row.id === saved.id)) {
+    const deleted = saved.deleted === true
+    const label = [`جلسة ${saved.infusion_date ? formatDay(saved.infusion_date, { weekday: false }) : ''}`.trim(), saved.cycle_number != null ? `الدورة ${saved.cycle_number}` : null, deleted ? 'محذوفة من السجل' : null]
+    rows.push({ id: saved.id, date: saved.infusion_date ?? null, deleted, label: label.filter(Boolean).join(' · ') })
+  }
   return rows
 }
 

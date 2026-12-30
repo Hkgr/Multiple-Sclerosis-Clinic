@@ -12,7 +12,7 @@ import { usePageTitle } from '../../lib/usePageTitle'
 import { useWorkGuard } from '../../lib/useWorkGuard'
 import { formatDay } from '../appointments/dates'
 import { useCurrentUser } from '../auth/hooks'
-import { fetchInfusions, infusionKeys } from '../infusions/api'
+import { fetchInfusions, infusionKeys, type InfusionListRow } from '../infusions/api'
 import type { LookupOption } from '../lookups/api'
 import { isUncertain, newAttemptKey } from '../patients/api'
 import type { PatientRecord } from '../patients/records/api'
@@ -21,7 +21,7 @@ import { usePatient } from '../patients/records/hooks'
 import { NotFound } from '../patients/records/PatientIdentity'
 import { refreshPatient } from '../patients/workspace/api'
 import { COMPACT_IDENTITY_HEIGHT, CompactIdentity } from '../patients/workspace/PatientWorkspaceHeader'
-import { fetchTreatments, treatmentKeys } from '../treatments/api'
+import { fetchTreatments, treatmentKeys, type Treatment } from '../treatments/api'
 import { ErrorBanner, UncertainBanner } from '../treatments/TreatmentFormPage'
 import { applyMerge, planMerge, sameValue, type Choice, type MergePlan } from '../visits/visitMerge'
 import { createLab, fetchLab, labKeys, updateLab, type Lab, type LabAttempt, type LabListRow } from './api'
@@ -54,8 +54,11 @@ type Shared = {
   patient: PatientRecord
   tests: LabTestDef[]
   contexts: LookupOption[]
-  treatments: LinkChoice[]
-  infusions: LinkChoice[]
+  /** قوائم الربط كما وصلت. undefined: لم تصل، أو فشلت، أو رُفضت قراءتها (403) فلا يُعرض منها شيء مخزَّن */
+  treatmentRows: readonly Treatment[] | undefined
+  infusionRows: readonly InfusionListRow[] | undefined
+  /** قائمة رُفضت قراءتها: لا ارتباط جديد منها */
+  denied: { treatment: boolean; infusion: boolean }
   labs: LabListRow[] | undefined
   /** قائمة تحاليل المريض لتنبيه تحاليل يوم الجلسة: لا يُحفظ تحليل لجلسة قبل أن تصل (ولا يُتجاوز التنبيه بفشل تحميلها) */
   labsFailed: boolean
@@ -120,9 +123,17 @@ export default function LabFormPage() {
   // الإضافة من علاج أو جلسة محددة تنتظر قائمتها لتحديدها: لا نموذج بلا الارتباط المقصود ولا بتاريخ اليوم بدل تاريخ الجلسة.
   // قائمة غير مطلوبة لا تمنع العمل، وفشلها يمنع اختيار ارتباط جديد بها فقط
   const conflictingLinks = !editing && rawTreatment !== null && rawInfusion !== null
-  const required = editing ? null : treatmentParam !== null ? { query: treatments, what: 'علاجات المريض', why: 'العلاج' } : infusionParam !== null ? { query: infusions, what: 'جلسات التسريب', why: 'الجلسة' } : null
-  const requiredFailed = required !== null && required.query.isError && required.query.data === undefined
-  const ready = !patient.isPending && !!patient.data && !!lookups.data && (!editing || !!lab.data) && (required === null || required.query.data !== undefined)
+  // قائمة رُفضت قراءتها (ولو في تحديث خلفي) لا يُستعمل شيء مخزَّن منها
+  const denied = { treatment: status(treatments) === 403, infusion: status(infusions) === 403 }
+  const treatmentRows = denied.treatment ? undefined : treatments.data
+  const infusionRows = denied.infusion ? undefined : infusions.data
+  const required =
+    editing ? null
+    : treatmentParam !== null ? { query: treatments, rows: treatmentRows, denied: denied.treatment, what: 'علاجات المريض', why: 'العلاج' }
+    : infusionParam !== null ? { query: infusions, rows: infusionRows, denied: denied.infusion, what: 'جلسات التسريب', why: 'الجلسة' }
+    : null
+  const requiredFailed = required !== null && required.query.isError && required.rows === undefined
+  const ready = !patient.isPending && !!patient.data && !!lookups.data && (!editing || !!lab.data) && (required === null || required.rows !== undefined)
   // بعد فتح النموذج لا يُغلق ولا يُعاد تهيئته بتحديث خلفي أو إعادة تحميل قائمة (إلا لرفض القراءة أو غياب السجل)
   const [started, setStarted] = useState(false)
   if (ready && !started) setStarted(true)
@@ -174,7 +185,11 @@ export default function LabFormPage() {
       ) : requiredFailed && !started ? (
         <Card>
           <InlineError
-            message={`تعذّر تحميل ${required.what} اللازمة لربط التحليل ب${required.why} التي فُتح منها النموذج. لا يمكن الحفظ قبل تحميلها، ولم يُحفظ شيء.`}
+            message={
+              required.denied
+                ? `لا تملك صلاحية الاطلاع على ${required.what}، فلا يمكن ربط التحليل ب${required.why} التي فُتح منها النموذج. لم يُحفظ شيء.`
+                : `تعذّر تحميل ${required.what} اللازمة لربط التحليل ب${required.why} التي فُتح منها النموذج. لا يمكن الحفظ قبل تحميلها، ولم يُحفظ شيء.`
+            }
             onRetry={() => void required.query.refetch()}
           />
         </Card>
@@ -191,9 +206,9 @@ export default function LabFormPage() {
           >
             <CompactIdentity patient={patient.data} />
           </div>
-          {((treatments.isError && !treatments.data) || (infusions.isError && !infusions.data)) && (
+          {((treatments.isError && !treatmentRows) || (infusions.isError && !infusionRows)) && (
             <p role="alert" className="mb-3 flex flex-wrap items-center gap-3 rounded-xl bg-gold-400/15 px-4 py-3 text-sm text-[#6b480c] ring-1 ring-gold-500/30">
-              تعذّر تحميل {treatments.isError && !treatments.data ? 'علاجات المريض' : 'جلسات التسريب'}، فلا يمكن اختيار ارتباط جديد بها الآن. بقية النموذج متاحة.
+              {denied.treatment || denied.infusion ? 'لا تملك صلاحية الاطلاع على' : 'تعذّر تحميل'} {treatments.isError && !treatmentRows ? 'علاجات المريض' : 'جلسات التسريب'}، فلا يمكن اختيار ارتباط جديد بها الآن. الارتباط المحفوظ وبقية النموذج كما هي.
               <RetryButton
                 onRetry={() => {
                   if (treatments.isError) void treatments.refetch()
@@ -208,8 +223,9 @@ export default function LabFormPage() {
               patient={patient.data}
               tests={tests}
               contexts={contexts}
-              treatments={treatmentChoices(treatments.data, lab.data.treatment)}
-              infusions={infusionChoices(infusions.data, lab.data.infusion)}
+              treatmentRows={treatmentRows}
+              infusionRows={infusionRows}
+              denied={denied}
               labs={labs.data}
               labsFailed={labs.isError && labs.data === undefined}
               onRetryLabs={() => void labs.refetch()}
@@ -223,8 +239,9 @@ export default function LabFormPage() {
               patient={patient.data}
               tests={tests}
               contexts={contexts}
-              treatments={treatmentChoices(treatments.data, null)}
-              infusions={infusionChoices(infusions.data, null)}
+              treatmentRows={treatmentRows}
+              infusionRows={infusionRows}
+              denied={denied}
               labs={labs.data}
               labsFailed={labs.isError && labs.data === undefined}
               onRetryLabs={() => void labs.refetch()}
@@ -243,6 +260,13 @@ export default function LabFormPage() {
 const validationContext =
   (tests: readonly LabTestDef[], contexts: readonly LookupOption[], existing: boolean, saved?: Lab['results']) =>
   (): ValidationContext => ({ today: clinicToday(), tests, contexts: contexts.map((option) => option.code), existing, saved })
+
+/** ارتباط جديد (غير المحفوظ) من قائمة رُفضت قراءتها: لا يُرسل */
+const deniedLink = (values: LabFormValues, saved: { treatment_id: string; infusion_id: string }, denied: Shared['denied']) =>
+  (denied.treatment && values.context === LINK_CONTEXT.treatment_id && values.treatment_id !== '' && values.treatment_id !== saved.treatment_id) ||
+  (denied.infusion && values.context === LINK_CONTEXT.infusion_id && values.infusion_id !== '' && values.infusion_id !== saved.infusion_id)
+
+const DENIED_LINK = 'لا تملك صلاحية الاطلاع على القائمة التي اختير منها الارتباط، فلا يمكن ربط التحليل بها. اختر «بلا ربط» أو أبقِ الارتباط المحفوظ.'
 
 /** تحليل لجلسة تسريب لا يُحفظ قبل وصول قائمة تحاليل المريض: تنبيه تحاليل يومها لا يُتجاوز بفشل التحميل */
 const sameDayUnknown = (values: LabFormValues, labs: LabListRow[] | undefined) => values.context === LINK_CONTEXT.infusion_id && values.infusion_id !== '' && labs === undefined
@@ -321,8 +345,9 @@ function LabCreator({
   patient,
   tests,
   contexts,
-  treatments,
-  infusions,
+  treatmentRows,
+  infusionRows,
+  denied,
   labs,
   labsFailed,
   onRetryLabs,
@@ -333,6 +358,8 @@ function LabCreator({
 }: Shared & { treatmentId: number | null; infusionId: number | null; back: string }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const treatments = treatmentChoices(treatmentRows, null)
+  const infusions = infusionChoices(infusionRows, null)
   // الارتباط الذي فُتح منه النموذج: هو وحده إن كان متاحاً، ولا يُختار غيره بدلاً منه. يُحسب مرة عند الفتح،
   // والنموذج لا يُفتح قبل وصول قائمته (LabFormPage)، فغيابه منها يعني أنه لم يعد متاحاً
   const [opened] = useState(() => {
@@ -427,6 +454,10 @@ function LabCreator({
       return
     }
     if (sameDayUnknown(values, labs)) return
+    if (deniedLink(values, { treatment_id: '', infusion_id: '' }, denied)) {
+      setGeneralErrors([DENIED_LINK])
+      return
+    }
     const lost = hiddenLosses(values)
     if (lost.length) {
       setConfirm({ values, lost })
@@ -519,7 +550,7 @@ type EditBanner = Banner | { kind: 'uncertain'; checking: boolean; failed: boole
 
 type Conflict = { latest: Lab; latestValues: LabFormValues; plan: MergePlan; units: { mine: Record<string, unknown>; theirs: Record<string, unknown> } }
 
-function LabEditor({ patient, tests, contexts, treatments, infusions, labs, labsFailed, onRetryLabs, headingId, initial, onReadDenied }: Shared & { initial: Lab; onReadDenied: () => void }) {
+function LabEditor({ patient, tests, contexts, treatmentRows, infusionRows, denied, labs, labsFailed, onRetryLabs, headingId, initial, onReadDenied }: Shared & { initial: Lab; onReadDenied: () => void }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const contextLabel = useContextLabel()
@@ -529,6 +560,9 @@ function LabEditor({ patient, tests, contexts, treatments, infusions, labs, labs
   // الأساس: النسخة التي يُعدَّل عليها (بصمتها تُرسل). لا يتغير بتحديث خلفي، بل باعتماد نسخة أحدث صراحة
   const [base, setBase] = useState(() => ({ lab: initial, values: withAllTests(labToForm(initial, tests), tests) }))
   const form = useLabForm(base.values, validationContext(tests, contexts, true, base.lab.results))
+  // خيارات الربط والارتباط التاريخي من النسخة المعتمدة (base.lab)، فتتبعها بعد معالجة التعارض
+  const treatments = treatmentChoices(treatmentRows, base.lab.treatment)
+  const infusions = infusionChoices(infusionRows, base.lab.infusion)
   const { formRef, sections } = useLabSections(form, tests)
   const [banner, setBanner] = useState<EditBanner | null>(null)
   const [generalErrors, setGeneralErrors] = useState<string[]>([])
@@ -632,6 +666,10 @@ function LabEditor({ patient, tests, contexts, treatments, infusions, labs, labs
   function submit(values: LabFormValues) {
     if (busy.current || uncertain || conflict || finalError || !form.formState.isDirty) return
     if (sameDayUnknown(values, labs)) return
+    if (deniedLink(values, base.values, denied)) {
+      setGeneralErrors([DENIED_LINK])
+      return
+    }
     const lost = hiddenLosses(values)
     if (lost.length) {
       setConfirm({ values, lost })
@@ -698,9 +736,9 @@ function LabEditor({ patient, tests, contexts, treatments, infusions, labs, labs
   const emptyError = typeof form.formState.errors.results?.message === 'string' ? form.formState.errors.results.message : undefined
   const notices = (
     <>
-      {(initial.treatment?.deleted || initial.infusion?.deleted) && (
+      {(base.lab.treatment?.deleted || base.lab.infusion?.deleted) && (
         <p className="rounded-xl bg-mist-50 px-3 py-2.5 text-sm text-navy-800/75">
-          {initial.treatment?.deleted ? 'العلاج' : 'جلسة التسريب'} المرتبطة بهذا التحليل حُذفت من السجل بعد الربط. يبقى الارتباط كما هو (سجل تاريخي)، ولا يمكن ربط التحليل بسجل محذوف آخر.
+          {base.lab.treatment?.deleted ? 'العلاج' : 'جلسة التسريب'} المرتبطة بهذا التحليل حُذفت من السجل بعد الربط. يبقى الارتباط كما هو (سجل تاريخي)، ولا يمكن ربط التحليل بسجل محذوف آخر.
         </p>
       )}
       {sameDayUnknown(form.getValues(), labs) && <SameDayPending failed={labsFailed} onRetry={onRetryLabs} />}

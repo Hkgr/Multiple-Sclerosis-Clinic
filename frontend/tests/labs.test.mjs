@@ -613,6 +613,32 @@ test('link gone or conflicting: no save without an explicit choice, and a link n
   }
 })
 
+test('saved link: a failed or refused treatment list keeps the saved, not deleted link with its id and never marks it deleted', async () => {
+  for (const status of [500, 403]) {
+    const server = labServer()
+    const api = { ...server.api, treatments: () => ({ status, json: { message: 'عطل اصطناعي' } }) }
+    const { context, page, calls, errors } = await pageFor({ api })
+    try {
+      await openForm(page, 'labs/401/edit')
+      await page.getByText(status === 403 ? /لا تملك صلاحية الاطلاع على علاجات المريض/ : /تعذّر تحميل علاجات المريض/).waitFor()
+      const select = label(page, 'العلاج المرتبط')
+      assert.equal(await select.inputValue(), '40')
+      const options = await select.locator('option').allInnerTexts()
+      assert.equal(options.length, 2, `${status}: only the saved link besides «no link»`)
+      assert.equal(options.some((text) => /محذوف/.test(text)), false, `${status}: absence from a failed list is not deletion`)
+      await page.getByText(/حُذفت من السجل بعد الربط/).waitFor({ state: 'detached' })
+      await page.getByLabel(/^التفسير والمراجعة/).fill('تفسير اصطناعي')
+      await save(page, 'حفظ التعديلات').click()
+      await page.waitForURL(new RegExp(`/patients/${PATIENT}/labs/401$`))
+      const put = requestsTo(calls, 'updateLab')[0].json
+      assert.deepEqual([put.context, put.treatment_id], ['pre_treatment', 40], `${status}: the saved link and its id are kept`)
+      assert.deepEqual(errors.filter((text) => !/500|403|Failed/.test(text)), [])
+    } finally {
+      await context.close()
+    }
+  }
+})
+
 test('background refresh: retrying a failed list keeps every value already entered', async () => {
   const server = labServer()
   let failing = true

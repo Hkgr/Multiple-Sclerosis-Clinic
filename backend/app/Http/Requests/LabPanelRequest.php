@@ -56,7 +56,9 @@ class LabPanelRequest extends FormRequest
             // سجل قائم بقي فيه التفسير وحده (بعد إفراغ CBC من جلسة التسريب مثلاً) يبقى قابلاً للتعديل دون فقدان محتواه
             // ونتيجة تاريخية لتحليل موقوف تبقى في السجل ولو لم تُرسل (LabPanelController::save)، فلا يكون السجل فارغاً
             $current = $this->route('lab') instanceof LabPanel ? $this->route('lab') : null;
-            $existing = $current !== null && ($this->filled('interpretation') || $this->retiredResults($current)->isNotEmpty());
+            // نتائج السجل للتحاليل الموقوفة: استعلام واحد للتحقق، مفهرس بالتحليل. قرار الكتابة النهائي يُعاد بعد القفل (LabPanelController::save)
+            $retired = $current ? $this->retiredResults($current)->keyBy('test_id') : collect();
+            $existing = $current !== null && ($this->filled('interpretation') || $retired->isNotEmpty());
             if ($results->isEmpty() && ! $this->filled('other_tests') && $this->input('recent_infection') === null && ! $existing) {
                 $validator->errors()->add('results', __('validation.empty_labs'));
             }
@@ -67,8 +69,11 @@ class LabPanelRequest extends FormRequest
             if ($validator->errors()->isEmpty()) {
                 foreach ($results as $i => $result) {
                     $test = $this->tests()[$result['code']];
-                    $stored = $current ? $this->retiredResults($current)->firstWhere('test_id', $test->id) : null;
-                    if ($test->isRetired() && ($stored === null || ! LabValues::sameAsStored(LabValues::rows([$result], $this->tests())[0], $stored))) {
+                    if (! $test->isRetired()) {
+                        continue;
+                    }
+                    $stored = $retired->get($test->id);
+                    if ($stored === null || ! LabValues::sameAsStored(LabValues::rows([$result], $this->tests())[0], $stored)) {
                         $validator->errors()->add("results.$i.value", __('labs.test_retired', ['test' => $test->name_en]));
                     }
                 }
