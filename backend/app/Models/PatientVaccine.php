@@ -21,6 +21,14 @@ class PatientVaccine extends Model
 
     protected $fillable = ['vaccine', 'vaccine_other', 'last_dose_date', 'dose_number', 'reaction_notes'];
 
+    /** قرار تغيير اسم «أخرى» المحفوظ بتفاصيل: تصحيح الاسم مع الاحتفاظ بها، أو لقاح مختلف تُزال تفاصيل سابقه */
+    public const OTHER_CHANGES = ['rename', 'replace'];
+
+    public function hasDetails(): bool
+    {
+        return collect(self::DETAILS)->contains(fn ($column) => $this->getAttribute($column) !== null);
+    }
+
     /**
      * بصمة قائمة لقاحات المريض كما هي (أسطر محفوظة أو مرسلة): الحفظ يُقبل على البصمة التي رآها المستخدم فقط.
      *

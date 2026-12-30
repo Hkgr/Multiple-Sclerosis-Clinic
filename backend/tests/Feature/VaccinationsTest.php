@@ -64,8 +64,8 @@ class VaccinationsTest extends TestCase
         ], $this->revision())->assertOk()->json('revision');
         $influenza = ['vaccine' => 'influenza', 'vaccine_other' => null, 'last_dose_date' => '2025-10-01', 'dose_number' => 2, 'reaction_notes' => 'حرارة خفيفة'];
 
-        // الواجهة ترسل الاختيار فقط: التفاصيل المحفوظة تبقى، والمضاف بلا تفاصيل، وتصحيح اسم «أخرى» لا يمحو تفاصيله
-        $data = $this->save([['vaccine' => 'influenza'], ['vaccine' => 'pneumococcal'], ['vaccine' => 'other', 'vaccine_other' => 'الكزاز (Td)']], $revision)
+        // الواجهة ترسل الاختيار فقط: التفاصيل المحفوظة تبقى، والمضاف بلا تفاصيل، وتصحيح اسم «أخرى» بقرار rename يبقي تفاصيله
+        $data = $this->save([['vaccine' => 'influenza'], ['vaccine' => 'pneumococcal'], ['vaccine' => 'other', 'vaccine_other' => 'الكزاز (Td)', 'other_change' => 'rename']], $revision)
             ->assertOk()->json('data');
         $this->assertSame([
             $influenza,
@@ -77,8 +77,12 @@ class VaccinationsTest extends TestCase
         $this->save([['vaccine' => 'influenza', 'reaction_notes' => null], ['vaccine' => 'pneumococcal'], ['vaccine' => 'other', 'vaccine_other' => 'الكزاز (Td)']], $this->revision())
             ->assertOk()->assertJsonPath('data.0.reaction_notes', null)->assertJsonPath('data.0.last_dose_date', '2025-10-01');
 
-        // إزالة لقاح تزيل سطره، وما كان فيه يبقى في سجل التدقيق
-        $this->save([['vaccine' => 'pneumococcal']], $this->revision())->assertOk();
+        // إزالة لقاح له تفاصيل تحتاج تأكيداً صريحاً، ثم تزيل سطره، وما كان فيه يبقى في سجل التدقيق
+        $this->save([['vaccine' => 'pneumococcal']], $this->revision())->assertJsonValidationErrors('confirm_removals');
+        $this->assertSame(3, DB::table('patient_vaccines')->count());
+        $this->putJson($this->url(), ['vaccines' => [['vaccine' => 'pneumococcal']], 'revision' => $this->revision(), 'confirm_removals' => ['influenza']])
+            ->assertJsonValidationErrors('confirm_removals');
+        $this->putJson($this->url(), ['vaccines' => [['vaccine' => 'pneumococcal']], 'revision' => $this->revision(), 'confirm_removals' => ['influenza', 'other']])->assertOk();
         $log = DB::table('audit_logs')->where(['table_name' => 'patients', 'record_id' => $this->patient])->latest('id')->value('old_values');
         $this->assertStringContainsString('2025-10-01', $log);
         $this->assertStringContainsString('2024-03-01', $log);
@@ -101,6 +105,41 @@ class VaccinationsTest extends TestCase
 
         $this->save([['vaccine' => 'covid19']], str_repeat('0', 64))->assertOk();
         $this->save([['vaccine' => 'influenza']], str_repeat('0', 64))->assertStatus(409);
+    }
+
+    public function test_a_merged_list_saved_on_the_latest_revision_keeps_the_other_doctors_dose(): void
+    {
+        $base = $this->save([['vaccine' => 'influenza']], $this->revision())->assertOk()->json('revision');
+        // الطبيب الثاني يضيف COVID-19 بجرعته الثالثة
+        $latest = $this->save([['vaccine' => 'influenza'], ['vaccine' => 'covid19', 'dose_number' => 3]], $base)->assertOk()->json('revision');
+        // الطبيب الأول أضاف المكورات الرئوية على base: يُرفض، ثم يحفظ الدمج على آخر نسخة دون إرسال التفاصيل
+        $this->save([['vaccine' => 'influenza'], ['vaccine' => 'pneumococcal']], $base)->assertStatus(409);
+        $data = $this->save([['vaccine' => 'influenza'], ['vaccine' => 'covid19'], ['vaccine' => 'pneumococcal']], $latest)->assertOk()->json('data');
+        $this->assertSame([['influenza', null], ['covid19', 3], ['pneumococcal', null]], array_map(fn ($row) => [$row['vaccine'], $row['dose_number']], $data));
+    }
+
+    public function test_renaming_other_with_details_needs_a_decision_and_replace_drops_the_old_details(): void
+    {
+        $revision = $this->save([['vaccine' => 'other', 'vaccine_other' => 'لقاح أ', 'last_dose_date' => '2024-03-01', 'dose_number' => 1]], $this->revision())->json('revision');
+        $rename = fn (?string $change, string $name = 'لقاح ب') => $this->save([['vaccine' => 'other', 'vaccine_other' => $name] + ($change ? ['other_change' => $change] : [])], $this->revision());
+
+        // دون قرار: 422 ولا كتابة. قرار غير معتمد يُرفض أيضاً
+        $rename(null)->assertJsonValidationErrors('vaccines.0.other_change');
+        $rename('move')->assertJsonValidationErrors('vaccines.0.other_change');
+        $this->assertSame($revision, $this->revision());
+        // القرار لا يُقبل لغير «أخرى»
+        $this->save([['vaccine' => 'vzv', 'other_change' => 'rename'], ['vaccine' => 'other', 'vaccine_other' => 'لقاح أ']], $revision)->assertJsonValidationErrors('vaccines.0.other_change');
+
+        // تصحيح الاسم: التفاصيل باقية
+        $rename('rename', 'لقاح أ (تصحيح)')->assertOk()->assertJsonPath('data.0.vaccine_other', 'لقاح أ (تصحيح)')->assertJsonPath('data.0.dose_number', 1);
+
+        // لقاح مختلف: تفاصيل السابق لا تنتقل إليه، وتبقى في سجل التدقيق
+        $rename('replace', 'لقاح ج')->assertOk()->assertJsonPath('data.0', ['vaccine' => 'other', 'vaccine_other' => 'لقاح ج', 'last_dose_date' => null, 'dose_number' => null, 'reaction_notes' => null]);
+        $old = DB::table('audit_logs')->where(['table_name' => 'patients', 'record_id' => $this->patient])->latest('id')->value('old_values');
+        $this->assertStringContainsString('2024-03-01', $old);
+
+        // «أخرى» بلا تفاصيل: تغيير الاسم لا يحتاج قراراً
+        $rename(null, 'لقاح د')->assertOk();
     }
 
     #[DataProvider('invalidLists')]
