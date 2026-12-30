@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Alert;
 use App\Models\LabPanel;
+use App\Models\LabTest;
 use App\Models\Pregnancy;
 use App\Models\Role;
 use App\Models\User;
@@ -32,7 +33,8 @@ class LabsVaccinesPregnancyTest extends TestCase
 
     public function test_every_lab_of_the_register_is_saved_and_returned(): void
     {
-        $results = DB::table('lab_tests')->orderBy('sort_order')->get()
+        // كل تحليل متاح للإدخال الجديد. الموقوف بقرار المشفى (IgG الكلي) يرفض أي قيمة جديدة، وحالته التاريخية في LabManagementTest
+        $results = DB::table('lab_tests')->whereNotIn('code', LabTest::RETIRED)->orderBy('sort_order')->get()
             ->map(fn ($test) => ['code' => $test->code, 'value' => $test->result_type === 'numeric' ? 1.25 : 'negative'])->all();
         $treatment = $this->treatment();
         $panel = $this->labs([
@@ -40,7 +42,8 @@ class LabsVaccinesPregnancyTest extends TestCase
             'other_tests' => 'IgA طبيعي', 'interpretation' => 'يمكن البدء', 'results' => $results,
         ]);
 
-        $this->assertCount(21, $results);
+        $this->assertCount(20, $results);
+        $this->assertContains('VZV_IGG', array_column($results, 'code'));
         $this->assertEquals($results, $panel['results']);
         $this->assertSame([$treatment, true, 'التهاب بولي'], [$panel['treatment_id'], $panel['recent_infection'], $panel['recent_infection_details']]);
 
