@@ -8,8 +8,8 @@
 | `GET /labs/{id}` | `patients.view` | تحليل واحد مع `revision` |
 | `POST /labs`، `PUT /labs/{id}` | `care.manage` | إضافة، تعديل (`revision` في الجسم) |
 | `DELETE /labs/{id}?revision=…` | `patients.delete` | حذف ناعم |
-| `GET /vaccines` | `patients.view` | لقاحات المريض |
-| `PUT /vaccines` | `care.manage` | حفظ القائمة كاملة |
+| `GET /vaccines` | `patients.view` | لقاحات المريض مع `revision` |
+| `PUT /vaccines` | `care.manage` | حفظ القائمة كاملة (`revision` في الجسم) |
 | `GET /pregnancies`، `GET /pregnancies/{id}` | `patients.view` | سجلات الحمل، الأحدث أولاً |
 | `POST /pregnancies`، `PUT /pregnancies/{id}` | `clinical.manage` | إضافة، تعديل |
 | `DELETE /pregnancies/{id}` | `patients.delete` | حذف |
@@ -81,13 +81,24 @@
 
 ## اللقاحات (2.2)
 
-قائمة بما أخذه المريض. كل حفظ يستبدل القائمة، و`[]` تفرغها.
+قائمة بما أخذه المريض، اختيار متعدد من قائمة المشفى: الإنفلونزا، COVID-19، التهاب الكبد B، المكورات الرئوية، الحماق / الحزام الناري (VZV)، أخرى. كل حفظ يستبدل القائمة، و`[]` تفرغها.
+
+`GET` يعيد الأسطر بترتيب القائمة، وبصمة القائمة كلها:
 
 ```json
-{ "vaccines": [{ "vaccine": "influenza", "vaccine_other": null, "last_dose_date": "2025-10-01", "dose_number": 2, "reaction_notes": null }] }
+{ "data": [{ "vaccine": "influenza", "vaccine_other": null, "last_dose_date": "2025-10-01", "dose_number": 2, "reaction_notes": null }], "revision": "…64 حرفاً…" }
 ```
 
-`vaccine` من قائمة `vaccine`، مرة واحدة لكل لقاح. `vaccine_other` إلزامي مع `other` فقط.
+`PUT` يرسل الاختيار والبصمة التي رآها المستخدم:
+
+```json
+{ "revision": "…", "vaccines": [{ "vaccine": "influenza" }, { "vaccine": "other", "vaccine_other": "اسم اللقاح" }] }
+```
+
+- `vaccine` من قائمة `vaccine`، مرة واحدة لكل لقاح. `vaccine_other` إلزامي مع `other` فقط (حتى 100 حرف).
+- **التفاصيل التاريخية** (`last_dose_date` و`dose_number` و`reaction_notes`): للقاح محفوظ، ما لا يرسله الطلب يبقى كما حُفظ. الإرسال الصريح (ولو `null`) وحده يغيّره. الواجهة لا ترسلها أبداً. إزالة لقاح من القائمة تزيل سطره بتفاصيله، وتبقى القيم القديمة في سجل التدقيق.
+- **التزامن:** بصمة غير التي على الخادم = 409 `vaccines_changed` دون كتابة، إلا إن كان المحفوظ هو المطلوب نفسه (إعادة حفظ نجح قبل انقطاع الاتصال): عندها 200 دون كتابة.
+- اللقاح غير المختار = لم يُسجَّل، لا «لم يأخذه المريض». لا توصيات ولا جداول ولا مواعيد جرعات.
 
 ## الحمل (2.3)
 

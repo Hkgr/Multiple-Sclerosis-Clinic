@@ -207,6 +207,8 @@ const ROUTES = {
   'GET /api/patients/:id/labs/:lab': 'lab',
   'PUT /api/patients/:id/labs/:lab': 'updateLab',
   'DELETE /api/patients/:id/labs/:lab': 'deleteLab',
+  'GET /api/patients/:id/vaccines': 'vaccines',
+  'PUT /api/patients/:id/vaccines': 'saveVaccines',
 }
 
 function routeName(method, pathname) {
@@ -318,6 +320,8 @@ export async function pageFor({ api = {}, ...options } = {}) {
     lab: () => ({ status: 404, json: {} }),
     updateLab: () => ({ status: 404, json: {} }),
     deleteLab: () => ({ status: 404, json: {} }),
+    vaccines: () => ({ status: 200, json: { data: [], revision: '0'.repeat(64) } }),
+    saveVaccines: () => ({ status: 404, json: {} }),
     ...api,
   }
 
