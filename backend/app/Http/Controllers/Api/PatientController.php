@@ -23,6 +23,7 @@ use App\Support\Idempotency;
 use App\Support\PatientExport;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -182,8 +183,14 @@ class PatientController extends Controller
         $data = $request->validated();
 
         DB::transaction(function () use ($patient, $data) {
-            $patient->update(Arr::except($data, self::LISTS));
-            $this->saveLists($patient, $data);
+            $locked = Patient::lockForUpdate()->findOrFail($patient->id);
+            $this->guardReproductiveStatus($locked, $data);
+            // للإناث فقط: تصحيح الجنس إلى ذكر يمسحها (لا حمل مسجّل، وهذا يتحقق منه الطلب)
+            if ($data['sex'] !== 'female') {
+                $data['reproductive_status'] = null;
+            }
+            $locked->update(Arr::except($data, [...self::LISTS, 'reproductive_revision']));
+            $this->saveLists($locked, $data);
         });
         $this->alerts->refreshPatient($patient->id);
 
@@ -260,6 +267,25 @@ class PatientController extends Controller
         $this->alerts->refreshPatient($patient->id);
 
         return new PatientResource($patient->fresh());
+    }
+
+    /**
+     * الحالة الإنجابية يعدّلها تبويب الحمل أيضاً. نموذج البيانات الشخصية لا يكتب فوق حالة عدّلها غيره بعد أن فتحه:
+     * تغييرها (قيمة غير المحفوظة الآن) يحتاج بصمتها كما رآها (Patient::reproductiveRevision)، وإلا 409 دون أي كتابة.
+     * إرسال القيمة المحفوظة نفسها، أو عدم إرسالها، لا يغيّر شيئاً فلا يحتاج بصمة.
+     */
+    private function guardReproductiveStatus(Patient $locked, array $data): void
+    {
+        if (! array_key_exists('reproductive_status', $data) || $data['reproductive_status'] === $locked->reproductive_status) {
+            return;
+        }
+
+        if (! hash_equals($locked->reproductiveRevision(), (string) ($data['reproductive_revision'] ?? ''))) {
+            throw new HttpResponseException(response()->json([
+                'message' => __('validation.reproductive_status_changed'),
+                'reason' => 'reproductive_status_changed',
+            ], 409));
+        }
     }
 
     private function saveLists(Patient $patient, array $data): void

@@ -82,6 +82,12 @@ class PatientRequest extends FormRequest
             'medications.*.is_current' => ['sometimes', 'required', 'boolean'],
         ];
 
+        if ($isUpdate) {
+            // في التعديل: اختيارية، ومع تغييرها بصمتها كما رآها المستخدم (PatientController::guardReproductiveStatus)
+            $rules['reproductive_status'] = ['sometimes', 'nullable', 'prohibited_unless:sex,female', FormRules::lookup('reproductive_status')];
+            $rules['reproductive_revision'] = ['sometimes', 'nullable', 'string', 'size:64'];
+        }
+
         return $isUpdate ? $rules : $rules + [
             'diagnosis' => ['required', 'array'],
             ...FormRules::diagnosis('diagnosis.'),

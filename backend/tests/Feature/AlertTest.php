@@ -142,7 +142,9 @@ class AlertTest extends TestCase
     {
         $this->treatment('Teriflunomide');
         $form = Arr::except($this->getJson("/api/patients/$this->patient")->json('data'), ['id', 'history', 'diagnoses']);
-        $save = fn (?string $status) => $this->putJson("/api/patients/$this->patient", ['reproductive_status' => $status] + $form)->assertOk();
+        // كل حفظ من نموذج فُتح للتو: تغيير الحالة يرسل بصمتها كما هي الآن
+        $seen = fn () => $this->getJson("/api/patients/$this->patient")->json('data.reproductive_revision');
+        $save = fn (?string $status) => $this->putJson("/api/patients/$this->patient", ['reproductive_status' => $status, 'reproductive_revision' => $seen()] + $form)->assertOk();
 
         $save('planning');
         $alert = Alert::sole();

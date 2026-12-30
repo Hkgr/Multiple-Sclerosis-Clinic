@@ -145,9 +145,10 @@ class LabsVaccinesPregnancyTest extends TestCase
         $this->putJson($this->url("pregnancies/$pregnancy[id]"), $born)->assertOk()->assertJsonPath('data.outcome', 'live_birth');
         $this->assertSame(0, $critical());
 
-        $this->putJson($this->url('reproductive-status'), ['reproductive_status' => 'pregnant'])->assertOk();
+        $revision = $this->getJson("/api/patients/$this->patient")->json('data.reproductive_revision');
+        $revision = $this->putJson($this->url('reproductive-status'), ['reproductive_status' => 'pregnant', 'revision' => $revision])->assertOk()->json('data.reproductive_revision');
         $this->assertSame(1, $critical());
-        $this->putJson($this->url('reproductive-status'), ['reproductive_status' => null])->assertOk();
+        $this->putJson($this->url('reproductive-status'), ['reproductive_status' => null, 'revision' => $revision])->assertOk();
         $this->assertSame(0, $critical());
     }
 
