@@ -99,7 +99,7 @@ test('tabs: one route each, direct URLs, back and forward, lazy data per tab, ge
     assert.deepEqual((await tabsNav(page).getByRole('link').allInnerTexts()).map((text) => text.trim()), names)
     await currentTab(page, 'نظرة عامة').waitFor()
 
-    const paths = ['', '/personal', '/clinical-history', '/visits', '/treatments', '/infusions', '/labs', '/diagnostic-tests', '/assessments', '/attachments', '/appointments']
+    const paths = ['', '/personal', '/clinical-history', '/visits', '/treatments', '/infusions', '/labs', '/vaccinations', '/diagnostic-tests', '/assessments', '/attachments', '/appointments']
     for (const [index, name] of names.entries()) {
       await tab(page, name).click()
       await page.waitForURL(`${base}/patients/142${paths[index]}`)
