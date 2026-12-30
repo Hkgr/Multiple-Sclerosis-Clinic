@@ -12,6 +12,7 @@ use App\Http\Controllers\Api\LabPanelController;
 use App\Http\Controllers\Api\LookupController;
 use App\Http\Controllers\Api\PatientController;
 use App\Http\Controllers\Api\PregnancyController;
+use App\Http\Controllers\Api\RelapseController;
 use App\Http\Controllers\Api\TreatmentController;
 use App\Http\Controllers\Api\UserController;
 use App\Http\Controllers\Api\VaccineController;
@@ -59,13 +60,14 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
             'infusions' => [InfusionController::class, Permission::ManageCare],
             'labs' => [LabPanelController::class, Permission::ManageCare],
             'pregnancies' => [PregnancyController::class, Permission::ManageClinical],
+            'relapses' => [RelapseController::class, Permission::ManageClinical],
         ];
 
         // الإنشاء الذي قد يُعاد بعد انقطاع الاتصال يقبل Idempotency-Key
         $idempotent = [
             'assessments' => 'idempotent:assessments', 'labs' => 'idempotent:labs', 'pregnancies' => 'idempotent:pregnancies',
             'diagnostic-tests' => 'idempotent:diagnostic-tests', 'visits' => 'idempotent:visits', 'treatments' => 'idempotent:treatments',
-            'infusions' => 'idempotent:infusions',
+            'infusions' => 'idempotent:infusions', 'relapses' => 'idempotent:relapses',
         ];
 
         foreach ($sections as $name => [$controller, $manage]) {
