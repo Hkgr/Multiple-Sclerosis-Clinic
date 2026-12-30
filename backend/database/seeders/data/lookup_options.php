@@ -256,7 +256,7 @@ return [
         'covid19' => ['COVID-19', 'COVID-19', 2],
         'hepatitis_b' => ['التهاب الكبد B', 'Hepatitis B', 3],
         'pneumococcal' => ['المكورات الرئوية', 'Pneumococcal', 4],
-        'vzv' => ['الحماق / الحزام الناقل (VZV)', 'Varicella / zoster (VZV)', 5],
+        'vzv' => ['الحماق / الحزام الناري (VZV)', 'Varicella / zoster (VZV)', 5],
         'other' => ['أخرى', 'Other', 6],
     ],
     'pregnancy_outcome' => [

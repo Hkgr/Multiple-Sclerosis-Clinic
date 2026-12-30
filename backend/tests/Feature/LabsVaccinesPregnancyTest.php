@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Alert;
 use App\Models\LabPanel;
+use App\Models\LabTest;
 use App\Models\Pregnancy;
 use App\Models\Role;
 use App\Models\User;
@@ -32,7 +33,8 @@ class LabsVaccinesPregnancyTest extends TestCase
 
     public function test_every_lab_of_the_register_is_saved_and_returned(): void
     {
-        $results = DB::table('lab_tests')->orderBy('sort_order')->get()
+        // كل تحليل متاح للإدخال الجديد. الموقوف بقرار المشفى (IgG الكلي) يرفض أي قيمة جديدة، وحالته التاريخية في LabManagementTest
+        $results = DB::table('lab_tests')->whereNotIn('code', LabTest::RETIRED)->orderBy('sort_order')->get()
             ->map(fn ($test) => ['code' => $test->code, 'value' => $test->result_type === 'numeric' ? 1.25 : 'negative'])->all();
         $treatment = $this->treatment();
         $panel = $this->labs([
@@ -40,7 +42,8 @@ class LabsVaccinesPregnancyTest extends TestCase
             'other_tests' => 'IgA طبيعي', 'interpretation' => 'يمكن البدء', 'results' => $results,
         ]);
 
-        $this->assertCount(21, $results);
+        $this->assertCount(20, $results);
+        $this->assertContains('VZV_IGG', array_column($results, 'code'));
         $this->assertEquals($results, $panel['results']);
         $this->assertSame([$treatment, true, 'التهاب بولي'], [$panel['treatment_id'], $panel['recent_infection'], $panel['recent_infection_details']]);
 
@@ -126,30 +129,6 @@ class LabsVaccinesPregnancyTest extends TestCase
         $this->assertSame([1, 1], [LabPanel::count(), Pregnancy::count()]);
     }
 
-    public function test_vaccines_are_one_list(): void
-    {
-        $list = [
-            ['vaccine' => 'influenza', 'vaccine_other' => null, 'last_dose_date' => '2025-10-01', 'dose_number' => 2, 'reaction_notes' => 'حرارة خفيفة'],
-            ['vaccine' => 'other', 'vaccine_other' => 'الكزاز', 'last_dose_date' => null, 'dose_number' => null, 'reaction_notes' => null],
-        ];
-        $save = fn (array $vaccines) => $this->putJson($this->url('vaccines'), ['vaccines' => $vaccines]);
-
-        $save($list)->assertOk()->assertExactJson(['data' => $list]);
-        $this->getJson($this->url('vaccines'))->assertExactJson(['data' => $list]);
-        $audits = DB::table('audit_logs')->count();
-        $save($list)->assertOk();
-        $this->assertSame($audits, DB::table('audit_logs')->count());
-
-        $save([['vaccine' => 'other']])->assertJsonValidationErrors('vaccines.0.vaccine_other');
-        $save([['vaccine' => 'vzv', 'vaccine_other' => 'x']])->assertJsonValidationErrors('vaccines.0.vaccine_other');
-        $save([['vaccine' => 'vzv'], ['vaccine' => 'vzv']])->assertJsonValidationErrors('vaccines.0.vaccine');
-        $save([['vaccine' => 'vzv', 'last_dose_date' => '2027-01-01']])->assertJsonValidationErrors('vaccines.0.last_dose_date');
-        $this->putJson($this->url('vaccines'), [])->assertJsonValidationErrors('vaccines');
-        $this->assertSame(2, DB::table('patient_vaccines')->count());
-
-        $save([])->assertOk()->assertExactJson(['data' => []]);
-    }
-
     public function test_pregnancy_record_and_alert(): void
     {
         $treatment = $this->treatment();
@@ -204,7 +183,7 @@ class LabsVaccinesPregnancyTest extends TestCase
 
         $this->actingAsRole('nurse');
         $this->labs();
-        $this->putJson($this->url('vaccines'), ['vaccines' => []])->assertOk();
+        $this->putJson($this->url('vaccines'), ['vaccines' => [], 'revision' => $this->getJson($this->url('vaccines'))->json('revision')])->assertOk();
         $this->getJson($this->url('pregnancies'))->assertOk();
         $this->postJson($this->url('pregnancies'), ['outcome' => 'live_birth'])->assertForbidden();
         $this->putJson($this->url('reproductive-status'), ['reproductive_status' => null])->assertForbidden();

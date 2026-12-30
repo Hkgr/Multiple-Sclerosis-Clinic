@@ -8,8 +8,8 @@
 | `GET /labs/{id}` | `patients.view` | تحليل واحد مع `revision` |
 | `POST /labs`، `PUT /labs/{id}` | `care.manage` | إضافة، تعديل (`revision` في الجسم) |
 | `DELETE /labs/{id}?revision=…` | `patients.delete` | حذف ناعم |
-| `GET /vaccines` | `patients.view` | لقاحات المريض |
-| `PUT /vaccines` | `care.manage` | حفظ القائمة كاملة |
+| `GET /vaccines` | `patients.view` | لقاحات المريض مع `revision` |
+| `PUT /vaccines` | `care.manage` | حفظ القائمة كاملة (`revision` في الجسم، و`Idempotency-Key`) |
 | `GET /pregnancies`، `GET /pregnancies/{id}` | `patients.view` | سجلات الحمل، الأحدث أولاً |
 | `POST /pregnancies`، `PUT /pregnancies/{id}` | `clinical.manage` | إضافة، تعديل |
 | `DELETE /pregnancies/{id}` | `patients.delete` | حذف |
@@ -81,13 +81,42 @@
 
 ## اللقاحات (2.2)
 
-قائمة بما أخذه المريض. كل حفظ يستبدل القائمة، و`[]` تفرغها.
+قائمة بما أخذه المريض، اختيار متعدد من قائمة المشفى: الإنفلونزا، COVID-19، التهاب الكبد B، المكورات الرئوية، الحماق / الحزام الناري (VZV)، أخرى. كل حفظ يستبدل القائمة، و`[]` تفرغها.
+
+`GET` يعيد الأسطر بترتيب القائمة، وبصمة القائمة كلها:
 
 ```json
-{ "vaccines": [{ "vaccine": "influenza", "vaccine_other": null, "last_dose_date": "2025-10-01", "dose_number": 2, "reaction_notes": null }] }
+{ "data": [{ "vaccine": "influenza", "vaccine_other": null, "last_dose_date": "2025-10-01", "dose_number": 2, "reaction_notes": null }], "revision": "…64 حرفاً…" }
 ```
 
-`vaccine` من قائمة `vaccine`، مرة واحدة لكل لقاح. `vaccine_other` إلزامي مع `other` فقط.
+`PUT` يرسل الاختيار والبصمة التي رآها المستخدم، والقرارات الصريحة عند الحاجة:
+
+```json
+{
+  "revision": "…",
+  "vaccines": [{ "vaccine": "influenza" }, { "vaccine": "other", "vaccine_other": "اسم جديد", "other_change": "rename" }],
+  "confirm_removals": ["covid19"]
+}
+```
+
+- `vaccine` من قائمة `vaccine`، مرة واحدة لكل لقاح. `vaccine_other` إلزامي مع `other` فقط (حتى 100 حرف).
+- **التفاصيل التاريخية** (`last_dose_date` و`dose_number` و`reaction_notes`): للقاح محفوظ، ما لا يرسله الطلب يبقى كما حُفظ. الإرسال الصريح (ولو `null`) وحده يغيّره. الواجهة لا ترسلها أبداً. القيم السابقة تبقى في سجل التدقيق.
+- **تغيير اسم «أخرى»** المحفوظة بتفاصيل: `other_change` إلزامي، وإلا 422 على `vaccines.{n}.other_change`.
+  - `rename`: تصحيح الاسم، والتفاصيل باقية.
+  - `replace`: لقاح مختلف، تُزال تفاصيل السابق ولا تنتقل إليه.
+  - إرسال تفاصيلها الثلاثة صراحة (ولو `null`) قرار أيضاً: تُحفظ كما أُرسلت. هذا ما تفعله الواجهة بعد اختيار في مراجعة التعارض.
+  - «أخرى» بلا تفاصيل لا تحتاج قراراً. القرار مرفوض مع غير `other`.
+- **إزالة لقاح له تفاصيل:** رمزه في `confirm_removals`، وإلا 422 على `confirm_removals` دون كتابة. التحقق على القائمة المحفوظة بعد القفل.
+- **التزامن:** بصمة غير التي على الخادم = 409 `vaccines_changed` دون كتابة، دائماً. تطابق المحفوظ مع المطلوب لا يُقبل بديلاً، لأنه لا يثبت أن الطلب نُفّذ بمقصده (الاسم نفسه بقرارين مختلفين للتفاصيل مثلاً).
+- **إعادة المحاولة بعد انقطاع:** `Idempotency-Key` (16 إلى 100 حرف من `A-Za-z0-9_-`) يُحفظ مع الكتابة في المعاملة نفسها.
+  - المحاولة نفسها (المستخدم والمريض والمفتاح، والجسم ذاته) تُؤكَّد 200 مع `Idempotent-Replayed: true`، دون كتابة ثانية، ولو تغيّرت البصمة بعدها.
+  - المفتاح نفسه لجسم مختلف = 422 `idempotency_key`.
+  - دون مفتاح لا تُعرف الإعادة: بصمة قديمة = 409.
+- اللقاح غير المختار = لم يُسجَّل، لا «لم يأخذه المريض». لا توصيات ولا جداول ولا مواعيد جرعات.
+- تسمية VZV («الحماق / الحزام الناري») في `lookup_options`، وتصل إلى قاعدة قائمة بتشغيل `php artisan db:seed --class=ReferenceDataSeeder --force`. هذا الأمر:
+  - في `lookup_options`: يضيف الخيارات الناقصة، ويحدّث التسميات (`label_ar` و`label_en`) والترتيب (`sort_order`) للموجودة.
+  - في الأدوار والمستشفيات والأدوية والتحاليل: يضيف الناقص فقط، ولا يعدّل الموجود.
+  - لا يحذف شيئاً.
 
 ## الحمل (2.3)
 
