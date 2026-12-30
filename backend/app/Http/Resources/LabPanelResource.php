@@ -44,7 +44,7 @@ class LabPanelResource extends JsonResource
             ...Arr::except($panel->attributesToArray(), ['patient_id', 'created_by', 'deleted_at']),
             'results' => $panel->results->sortBy('test.sort_order')->map(fn (LabResult $result) => [
                 'code' => $result->test->code,
-                'value' => $result->{$result->test->valueColumn()},
+                'value' => $result->value(),
             ])->values(),
             // للعرض والرابط فقط: الارتباط نفسه في treatment_id وinfusion_id. «محذوف» = سجل تاريخي
             'treatment' => $treatment ? [

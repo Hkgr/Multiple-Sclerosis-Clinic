@@ -54,12 +54,25 @@ class LabPanelRequest extends FormRequest
 
             // سجل جديد يحتاج نتيجة أو تحاليل أخرى أو قيمة للعدوى الحديثة (التفسير وحده لا يكفي).
             // سجل قائم بقي فيه التفسير وحده (بعد إفراغ CBC من جلسة التسريب مثلاً) يبقى قابلاً للتعديل دون فقدان محتواه
-            $existing = $this->route('lab') instanceof LabPanel && $this->filled('interpretation');
+            // ونتيجة تاريخية لتحليل موقوف تبقى في السجل ولو لم تُرسل (LabPanelController::save)، فلا يكون السجل فارغاً
+            $current = $this->route('lab') instanceof LabPanel ? $this->route('lab') : null;
+            $existing = $current !== null && ($this->filled('interpretation') || $this->retiredResults($current)->isNotEmpty());
             if ($results->isEmpty() && ! $this->filled('other_tests') && $this->input('recent_infection') === null && ! $existing) {
                 $validator->errors()->add('results', __('validation.empty_labs'));
             }
 
             LabValues::check($results, $this->tests(), fn ($i, string $message) => $validator->errors()->add("results.$i.value", $message));
+
+            // تحليل موقوف (LabTest::RETIRED): لا قيمة جديدة. المحفوظ في هذا السجل يُقبل كما هو فقط، فيبقى عند تعديل غيره
+            if ($validator->errors()->isEmpty()) {
+                foreach ($results as $i => $result) {
+                    $test = $this->tests()[$result['code']];
+                    $stored = $current ? $this->retiredResults($current)->firstWhere('test_id', $test->id) : null;
+                    if ($test->isRetired() && ($stored === null || ! LabValues::sameAsStored(LabValues::rows([$result], $this->tests())[0], $stored))) {
+                        $validator->errors()->add("results.$i.value", __('labs.test_retired', ['test' => $test->name_en]));
+                    }
+                }
+            }
         }];
     }
 
@@ -67,6 +80,14 @@ class LabPanelRequest extends FormRequest
     public function results(): array
     {
         return LabValues::rows($this->validated('results') ?? [], $this->tests());
+    }
+
+    /** نتائج السجل القائم لتحاليل موقوفة (IgG الكلي): تاريخية تُحفظ كما هي */
+    public function retiredResults(LabPanel $panel): \Illuminate\Support\Collection
+    {
+        $ids = $this->tests()->filter(fn (LabTest $test) => $test->isRetired())->pluck('id');
+
+        return $panel->results()->whereIn('test_id', $ids)->get();
     }
 
     /** @return Collection<string, LabTest> */

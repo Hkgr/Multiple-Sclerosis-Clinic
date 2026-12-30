@@ -103,7 +103,17 @@ class LabPanelController extends Controller
         $data = Arr::except($request->validated(), ['results', 'revision']);
         $this->ensureLinks($panel, $data);
         $panel->fill($data)->save();
-        $panel->replaceList('results', $request->results());
+        $results = $request->results();
+        // نتيجة تاريخية لتحليل موقوف لم تُرسل تبقى كما هي (بعد القفل): لا تُحذف بقرار إيقاف الإدخال
+        if ($panel->exists) {
+            $sent = array_map('intval', array_column($results, 'test_id'));
+            foreach ($request->retiredResults($panel) as $kept) {
+                if (! in_array((int) $kept->test_id, $sent, true)) {
+                    $results[] = $kept->only(['test_id', 'numeric_value', 'qualitative_result', 'text_value']);
+                }
+            }
+        }
+        $panel->replaceList('results', $results);
 
         return $panel;
     }

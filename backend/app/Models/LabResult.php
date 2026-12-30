@@ -21,6 +21,12 @@ class LabResult extends Model
         return ['numeric_value' => 'float'];
     }
 
+    /** القيمة كما تُعرض وتُرسل: من عمود نوع التحليل، أو not_done لتحليل رقمي يقبل «لم يُجرَ» (LabTest::NOT_DONE) */
+    public function value(): float|string|null
+    {
+        return $this->{$this->test->valueColumn()} ?? $this->qualitative_result;
+    }
+
     public function test(): BelongsTo
     {
         return $this->belongsTo(LabTest::class);

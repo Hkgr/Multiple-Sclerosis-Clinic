@@ -198,7 +198,8 @@ class LabManagementTest extends TestCase
     {
         $tests = collect($this->getJson('/api/lookups')->assertOk()->json('data.lab_tests'))->keyBy('code');
         $this->assertSame(['blood', 'organs', 'infection'], [$tests['ANC']['group'], $tests['TSH']['group'], $tests['TB_CHEST_XRAY']['group']]);
-        $this->assertSame(21, $tests->count());
+        $this->assertSame(21, $tests->count(), 'the retired IgG row stays for historic results');
+        $this->assertSame(20, $tests->where('retired', false)->count(), 'tests open for new entry');
 
         config(['alerts.lab_limits' => [['test' => 'ALC', 'below' => 0.5, 'level' => 'warning']]]); // رقم للاختبار فقط
         $panel = $this->labs(['results' => [['code' => 'WBC', 'value' => 4], ['code' => 'ALC', 'value' => 0.2]]]);
@@ -206,6 +207,77 @@ class LabManagementTest extends TestCase
         Cache::forget('alerts-fresh');
         $alert = collect($this->getJson('/api/alerts')->assertOk()->json('data'))->firstWhere('rule', 'lab_limit');
         $this->assertSame($panel['id'], $alert['lab_panel_id']);
+    }
+
+    public function test_total_igg_is_retired_new_values_are_refused_a_historic_value_is_kept_and_vzv_igg_stays_available(): void
+    {
+        $tests = collect($this->getJson('/api/lookups')->json('data.lab_tests'))->keyBy('code');
+        $this->assertSame([true, false, 'blood'], [$tests['IGG']['retired'], $tests['VZV_IGG']['retired'], $tests['IGG']['group']]);
+
+        $this->postJson($this->url('labs'), ['panel_date' => '2026-06-15', 'context' => 'routine', 'results' => [['code' => 'WBC', 'value' => 5], ['code' => 'IGG', 'value' => 9]]])
+            ->assertJsonValidationErrors('results.1.value');
+        $this->labs(['results' => [['code' => 'VZV_IGG', 'value' => 'positive']]]);
+
+        // سجل قديم فيه IgG الكلي (أُدخل قبل قرار الإيقاف)
+        $panel = $this->labs();
+        DB::table('lab_results')->insert(['panel_id' => $panel['id'], 'test_id' => $this->labTestId('IGG'), 'numeric_value' => 9.5]);
+        $panel = $this->getJson($this->url("labs/$panel[id]"))->assertOk()->json('data');
+        $this->assertEquals([['code' => 'WBC', 'value' => 5.4], ['code' => 'IGG', 'value' => 9.5]], $panel['results']);
+
+        $edited = $this->putJson($this->url("labs/$panel[id]"), ['interpretation' => 'تفسير اصطناعي'] + $this->form($panel))->assertOk()->json('data');
+        $this->assertEquals($panel['results'], $edited['results'], 'the historic value is resent unchanged and kept');
+
+        $changed = $this->form($edited);
+        $changed['results'][1]['value'] = 10;
+        $this->putJson($this->url("labs/$panel[id]"), $changed)->assertJsonValidationErrors('results.1.value');
+
+        $omitted = $this->form($edited);
+        $omitted['results'] = [['code' => 'WBC', 'value' => 6]];
+        $this->putJson($this->url("labs/$panel[id]"), $omitted)->assertOk();
+        $this->assertEquals(['WBC' => 6.0, 'IGG' => 9.5], $this->resultsOf($panel['id']), 'never deleted by leaving it out');
+
+        $this->seed(ReferenceDataSeeder::class);
+        $this->assertTrue(collect($this->getJson('/api/lookups')->json('data.lab_tests'))->firstWhere('code', 'IGG')['retired']);
+        $this->postJson($this->url('labs'), ['panel_date' => '2026-06-15', 'context' => 'routine', 'results' => [['code' => 'IGG', 'value' => 9]]])->assertJsonValidationErrors('results.0.value');
+        $this->assertSame(1, DB::table('lab_results')->where('test_id', $this->labTestId('IGG'))->count());
+    }
+
+    public function test_vitamin_d_is_a_number_zero_not_done_or_not_recorded_and_moves_between_them(): void
+    {
+        $stored = function (int $panel) {
+            $row = DB::table('lab_results')->where('panel_id', $panel)->where('test_id', $this->labTestId('VIT_D'))->first(['numeric_value', 'qualitative_result']);
+
+            return $row ? [$row->numeric_value === null ? null : (float) $row->numeric_value, $row->qualitative_result] : [];
+        };
+        $vitD = fn (array $record) => collect($record['results'])->firstWhere('code', 'VIT_D')['value'] ?? 'absent';
+
+        $panel = $this->labs(['results' => [['code' => 'VIT_D', 'value' => 0]]]);
+        $this->assertEquals(0, $vitD($panel));
+        $this->assertSame([0.0, null], $stored($panel['id']));
+
+        $states = [['value' => 'not_done', 'db' => [null, 'not_done']], ['value' => 31.5, 'db' => [31.5, null]], ['value' => 'not_done', 'db' => [null, 'not_done']]];
+        foreach ($states as $state) {
+            $form = $this->form($panel);
+            $form['results'] = [['code' => 'WBC', 'value' => 5], ['code' => 'VIT_D', 'value' => $state['value']]];
+            $panel = $this->putJson($this->url("labs/$panel[id]"), $form)->assertOk()->json('data');
+            $this->assertEquals($state['value'], $vitD($panel));
+            $this->assertSame($state['db'], $stored($panel['id']));
+        }
+
+        $panel = $this->putJson($this->url("labs/$panel[id]"), ['interpretation' => 'تفسير اصطناعي'] + $this->form($panel))->assertOk()->json('data');
+        $this->assertSame('not_done', $vitD($panel), 'an interpretation-only edit keeps not done');
+        $this->assertNull(DB::table('v_latest_labs')->where('patient_id', $this->patient)->where('test_code', 'VIT_D')->first(), 'not done is never a latest value');
+
+        $form = $this->form($panel);
+        $form['results'] = [['code' => 'WBC', 'value' => 5]];
+        $panel = $this->putJson($this->url("labs/$panel[id]"), $form)->assertOk()->json('data');
+        $this->assertSame('absent', $vitD($panel));
+        $this->assertSame([], $stored($panel['id']));
+
+        foreach ([['VIT_B12', 'not_done'], ['VIT_D', 'negative'], ['VIT_D', -1], ['VIT_D', 'لم يُجرَ']] as [$code, $value]) {
+            $this->postJson($this->url('labs'), ['panel_date' => '2026-06-15', 'context' => 'routine', 'results' => [['code' => $code, 'value' => $value]]])->assertJsonValidationErrors('results.0.value');
+        }
+        $this->assertTrue(collect($this->getJson('/api/lookups')->json('data.lab_tests'))->firstWhere('code', 'VIT_D')['allows_not_done']);
     }
 
     /* ───────────── أدوات ───────────── */
