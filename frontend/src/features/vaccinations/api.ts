@@ -31,15 +31,18 @@ export async function fetchVaccines(patientId: number): Promise<VaccineList> {
   return getParsed(`/patients/${patientId}/vaccines`, listSchema)
 }
 
-/** القائمة كاملة على البصمة التي رآها المستخدم. إعادة الطلب نفسه بعد انقطاع آمنة: الخادم يقبله إن كان المحفوظ هو المطلوب */
-export async function saveVaccines(patientId: number, body: Readonly<VaccinesBody>): Promise<VaccineList> {
+/**
+ * القائمة كاملة على البصمة التي رآها المستخدم، بمفتاح المحاولة (Idempotency-Key). إعادة المحاولة نفسها بعد انقطاع
+ * (المفتاح والجسم نفساهما) يؤكدها الخادم إن كان قد نفّذها، ولا يكتب مرة ثانية. غير ذلك على بصمة قديمة = 409.
+ */
+export async function saveVaccines(patientId: number, body: Readonly<VaccinesBody>, key: string): Promise<VaccineList> {
   try {
     // الجسم كاملاً: الاختيار وقرار تغيير اسم «أخرى» في الأسطر، وتأكيد الإزالة إن وُجد
     const { data } = await api.put<unknown>(`/patients/${patientId}/vaccines`, {
       revision: body.revision,
       vaccines: body.vaccines.map((row) => ({ ...row })),
       ...(body.confirm_removals ? { confirm_removals: [...body.confirm_removals] } : {}),
-    })
+    }, { headers: { 'Idempotency-Key': key } })
     const parsed = listSchema.safeParse(data)
     if (!parsed.success) throw new ApiError('invalid-response')
     return parsed.data

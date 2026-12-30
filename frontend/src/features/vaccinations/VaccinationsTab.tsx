@@ -11,24 +11,30 @@ import { useWorkGuard, type Work } from '../../lib/useWorkGuard'
 import { usePermissions } from '../auth/hooks'
 import type { LookupOption } from '../lookups/api'
 import { lookupOptions, useLookupLabel, useLookups } from '../lookups/hooks'
-import { isUncertain } from '../patients/api'
+import { isUncertain, newAttemptKey } from '../patients/api'
 import { Panel } from '../patients/records/PatientSheet'
 import { useWorkspacePatient } from '../patients/workspace/hooks'
 import { primaryAction, quietAction, smallAction } from '../patients/workspace/styles'
 import { fetchVaccines, isVaccinesChanged, saveVaccines, vaccineKeys, type SavedVaccine, type VaccineList } from './api'
 import {
   choicesFrom,
+  decideOther,
+  decisionPending,
   hasDetails,
   mergeChoices,
+  outcome,
   OTHER,
   OTHER_MAX,
   otherNameError,
   removedWithDetails,
+  renameOther,
   renamedOther,
   resolveMerge,
   sameChoices,
   toBody,
   toggle,
+  undoRename,
+  type Details,
   type Merge,
   type OtherChange,
   type VaccineChoices,
@@ -138,7 +144,7 @@ function useVaccineName() {
 }
 
 /** التفاصيل التاريخية كما حُفظت، للقراءة فقط */
-function detailsText(row: SavedVaccine): string {
+function detailsText(row: Details): string {
   return [
     row.last_dose_date && `آخر جرعة: ${formatPartialDate(row.last_dose_date)}`,
     row.dose_number !== null && `رقم الجرعة: ${row.dose_number}`,
@@ -207,13 +213,14 @@ function VaccinesForm({ patientId, saved, onDone, onCancel, onWorkChange, onRead
   const [pendingRemoval, setPendingRemoval] = useState<PendingRemoval | null>(null)
   const [showErrors, setShowErrors] = useState(false)
   const sending = useRef(false)
-  const attempt = useRef<VaccinesBody | null>(null)
+  // المحاولة مجمّدة بمفتاحها وجسمها حتى يتأكد الحفظ: إعادة الحفظ غير المؤكد ترسلهما كما هما
+  const attempt = useRef<{ key: string; body: VaccinesBody } | null>(null)
   const reviewToken = useRef(0)
   const otherInput = useRef<HTMLInputElement>(null)
   const options = lookupOptions(lookups.data, 'vaccine')
   const order = useMemo(() => options.map((option) => option.code), [options])
 
-  const mutation = useMutation({ retry: false, mutationFn: (body: VaccinesBody) => saveVaccines(patientId, body) })
+  const mutation = useMutation({ retry: false, mutationFn: ({ key, body }: { key: string; body: VaccinesBody }) => saveVaccines(patientId, body, key) })
 
   const dirty = !sameChoices(choices, choicesFrom(base))
   const uncertain = status.kind === 'uncertain'
@@ -224,7 +231,7 @@ function VaccinesForm({ patientId, saved, onDone, onCancel, onWorkChange, onRead
 
   const nameError = otherNameError(choices)
   const renamed = renamedOther(base, choices)
-  const decisionError = renamed && !choices.otherChange ? 'اختر: تصحيح الاسم أو لقاح مختلف.' : null
+  const decisionError = decisionPending(base, choices) ? 'اختر: تصحيح الاسم أو لقاح مختلف.' : null
   const removed = removedWithDetails(base, choices)
   const merge = review?.status === 'ready' ? mergeChoices(base, choices, review.latest, order) : null
 
@@ -281,11 +288,12 @@ function VaccinesForm({ patientId, saved, onDone, onCancel, onWorkChange, onRead
     setStatus({ kind: 'error', message: `لم تُحفظ اللقاحات. ${error.message}` })
   }
 
-  function send(body: VaccinesBody) {
+  /** key: مفتاح المحاولة (Idempotency-Key). محاولة جديدة = مفتاح جديد، وإعادة الحفظ غير المؤكد بالمفتاح نفسه */
+  function send(body: VaccinesBody, key: string = newAttemptKey()) {
     if (sending.current) return
     sending.current = true
-    attempt.current = body
-    mutation.mutate(body, {
+    attempt.current = { key, body }
+    mutation.mutate(attempt.current, {
       onSettled: () => {
         sending.current = false
       },
@@ -301,7 +309,8 @@ function VaccinesForm({ patientId, saved, onDone, onCancel, onWorkChange, onRead
 
   /** التحقق، ثم تأكيد إزالة ما له تفاصيل إن وُجد، ثم الإرسال على النسخة المعطاة */
   function save(next: VaccineChoices, on: VaccineList) {
-    if (otherNameError(next) || (renamedOther(on, next) && !next.otherChange)) {
+    // لا يُرسل شيء قبل القرار المطلوب على النسخة التي يُحفظ عليها
+    if (otherNameError(next) || decisionPending(on, next)) {
       setShowErrors(true)
       otherInput.current?.focus()
       return
@@ -348,10 +357,14 @@ function VaccinesForm({ patientId, saved, onDone, onCancel, onWorkChange, onRead
     setShowErrors(false)
   }
 
-  const describe = (code: string, state: VaccineState) =>
-    state.selected
-      ? `${name({ vaccine: code, vaccine_other: state.name || null })}${state.row && hasDetails(state.row) ? ` (${detailsText(state.row)})` : ''}`
-      : `${name({ vaccine: code, vaccine_other: null })}: غير مختار`
+  /** الحالة كما ستكون: «أخرى» بنتيجة تفاصيل محددة تذكرها صراحة، لأنها جزء مما يُختار */
+  const describe = (code: string, state: VaccineState) => {
+    const label = name({ vaccine: code, vaccine_other: state.selected ? state.name || null : null })
+    if (!state.selected) return `${name({ vaccine: code, vaccine_other: null })}: غير مختار`
+    if (state.details === 'any') return code === OTHER ? `${label} (تفاصيله تُقرَّر بعد الدمج)` : label
+    if (hasDetails(state.details)) return `${label} (${detailsText(state.details)})`
+    return code === OTHER ? `${label} (دون تفاصيل)` : label
+  }
 
   return (
     <form
@@ -472,7 +485,7 @@ function VaccinesForm({ patientId, saved, onDone, onCancel, onWorkChange, onRead
               {status.again && <p className="font-medium">ما زال الاتصال متعذراً. أعد المحاولة بعد قليل.</p>}
             </div>
           </div>
-          <button type="button" disabled={mutation.isPending} onClick={() => attempt.current && send(attempt.current)} className={primaryAction}>
+          <button type="button" disabled={mutation.isPending} onClick={() => attempt.current && send(attempt.current.body, attempt.current.key)} className={primaryAction}>
             {mutation.isPending ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <RotateCcw className="size-4" aria-hidden="true" />}
             {mutation.isPending ? 'جارٍ التحقق…' : 'التحقق وإكمال الحفظ'}
           </button>
@@ -496,7 +509,7 @@ function VaccinesForm({ patientId, saved, onDone, onCancel, onWorkChange, onRead
               checked={choices.selected.includes(option.code)}
               stored={base.data.find((row) => row.vaccine === option.code) ?? null}
               removing={removed.some((row) => row.vaccine === option.code)}
-              renamed={option.code === OTHER && renamed !== null}
+              renamed={option.code === OTHER && (renamed !== null || choices.otherDetails !== null)}
               onToggle={(on) => setChoices((current) => toggle(current, option.code, on))}
             >
               {option.code === OTHER && choices.selected.includes(OTHER) && (
@@ -515,7 +528,7 @@ function VaccinesForm({ patientId, saved, onDone, onCancel, onWorkChange, onRead
                       aria-required="true"
                       aria-invalid={showErrors && nameError !== null}
                       aria-describedby={showErrors && nameError ? 'vaccine-other-error' : undefined}
-                      onChange={(event) => setChoices((current) => ({ ...current, otherName: event.target.value }))}
+                      onChange={(event) => setChoices((current) => renameOther(current, event.target.value))}
                       className="mt-1 block min-h-10 w-full max-w-sm rounded-lg border border-navy-800/20 bg-white px-3 text-sm focus-visible:outline-2 focus-visible:outline-myelin-500 aria-[invalid=true]:border-crimson-500"
                     />
                     {showErrors && nameError && (
@@ -524,6 +537,12 @@ function VaccinesForm({ patientId, saved, onDone, onCancel, onWorkChange, onRead
                       </p>
                     )}
                   </div>
+                  {choices.otherDetails && (
+                    <p className="text-xs font-medium text-navy-800/75">
+                      من قرارك في مراجعة التعارض:{' '}
+                      {hasDetails(choices.otherDetails) ? `تُحفظ التفاصيل: ${detailsText(choices.otherDetails)}` : 'تُحفظ دون تفاصيل'}. تغيير الاسم يلغي هذا القرار.
+                    </p>
+                  )}
                   {renamed && (
                     <fieldset className="space-y-1.5 rounded-lg bg-gold-400/10 p-3 ring-1 ring-gold-500/30" aria-describedby={showErrors && decisionError ? 'vaccine-other-decision-error' : undefined}>
                       <legend className="text-xs font-semibold text-[#6b480c]">
@@ -535,7 +554,7 @@ function VaccinesForm({ patientId, saved, onDone, onCancel, onWorkChange, onRead
                             type="radio"
                             name="vaccine-other-change"
                             checked={choices.otherChange === change}
-                            onChange={() => setChoices((current) => ({ ...current, otherChange: change }))}
+                            onChange={() => setChoices((current) => decideOther(current, change))}
                             className="size-4 accent-navy-800"
                           />
                           {RENAME_LABELS[change]}
@@ -543,7 +562,7 @@ function VaccinesForm({ patientId, saved, onDone, onCancel, onWorkChange, onRead
                       ))}
                       <button
                         type="button"
-                        onClick={() => setChoices((current) => ({ ...current, otherName: renamed.vaccine_other ?? '', otherChange: null }))}
+                        onClick={() => setChoices((current) => undoRename(current, base))}
                         className={`${smallAction} mt-1`}
                       >
                         <Undo2 className="size-4" aria-hidden="true" />
@@ -608,7 +627,7 @@ function VaccineLines({ rows, empty }: { rows: SavedVaccine[]; empty: string }) 
   )
 }
 
-/** نتيجة الدمج كما ستُحفظ (التعارض غير المحسوم يظهر بانتظار القرار)، بتفاصيل آخر نسخة */
+/** نتيجة الدمج كما سيحفظها الخادم فوق آخر نسخة (outcome)، والتعارض غير المحسوم بانتظار القرار */
 function MergedLines({ merge, local, decisions, latest, order }: {
   merge: Merge
   local: VaccineChoices
@@ -617,22 +636,26 @@ function MergedLines({ merge, local, decisions, latest, order }: {
   order: readonly string[]
 }) {
   const name = useVaccineName()
-  const result = resolveMerge(merge, local, decisions)
-  const open = new Set(merge.conflicts.filter((conflict) => !decisions[conflict.code]).map((conflict) => conflict.code))
-  const codes = [...new Set([...result.selected, ...open])].sort((a, b) => order.indexOf(a) - order.indexOf(b))
+  const rows = outcome(resolveMerge(merge, local, decisions), latest, order)
+  const open = merge.conflicts.filter((conflict) => !decisions[conflict.code]).map((conflict) => conflict.code)
+  const codes = [...new Set([...rows.map((row) => row.code), ...open])].sort((a, b) => order.indexOf(a) - order.indexOf(b))
   if (codes.length === 0) return <p className="text-sm text-navy-800/65">لا لقاحات.</p>
   return (
     <ul aria-label="نتيجة الدمج" className="list-inside list-disc space-y-1 text-sm">
       {codes.map((code) => {
-        const row = latest.data.find((item) => item.vaccine === code)
+        const row = rows.find((item) => item.code === code)
         return (
           <li key={code}>
-            {open.has(code) ? (
+            {open.includes(code) || !row ? (
               <span className="font-medium text-[#6b480c]">{name({ vaccine: code, vaccine_other: null })}: بانتظار قرارك</span>
             ) : (
               <>
-                {name({ vaccine: code, vaccine_other: code === OTHER ? result.otherName : null })}
-                {row && hasDetails(row) && (code !== OTHER || row.vaccine_other === result.otherName) && <span className="text-navy-800/60"> ({detailsText(row)})</span>}
+                {name({ vaccine: code, vaccine_other: row.name })}
+                {row.pending ? (
+                  <span className="font-medium text-[#6b480c]"> (يُطلب قرار التفاصيل قبل الحفظ)</span>
+                ) : (
+                  hasDetails(row.details) && <span className="text-navy-800/60"> ({detailsText(row.details)})</span>
+                )}
               </>
             )}
           </li>

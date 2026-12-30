@@ -19,7 +19,7 @@ const sameRows = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 const hasDetails = (item) => DETAILS.some((key) => item[key] !== null)
 
 function vaccineServer({ permissions = ADMIN, rows = [], listPlan = [] } = {}) {
-  const state = { rows, revision: stamp(), putPlan: [], listPlan, denyRead: false, denyWrite: false }
+  const state = { rows, revision: stamp(), putPlan: [], listPlan, denyRead: false, denyWrite: false, keys: new Set() }
   const listed = () => ({ status: 200, json: { data: state.rows, revision: state.revision } })
   return {
     state,
@@ -43,19 +43,22 @@ function vaccineServer({ permissions = ADMIN, rows = [], listPlan = [] } = {}) {
             return { ...row(item.vaccine), ...Object.fromEntries(DETAILS.map((key) => [key, keep ? saved[key] : null])), ...item }
           })
           .sort((a, b) => ORDER.indexOf(a.vaccine) - ORDER.indexOf(b.vaccine))
-        // المحفوظ هو المطلوب: لا كتابة (إعادة طلب نجح)
-        if (sameRows(next, state.rows)) return listed()
+        // المحاولة نفسها (المفتاح) نُفّذت: تُؤكَّد دون كتابة. غير ذلك على بصمة قديمة = 409 دائماً
+        const key = route.request().headers()['idempotency-key']
+        if (key && state.keys.has(key)) return { ...listed(), headers: { 'idempotent-replayed': 'true' } }
         if (body.revision !== state.revision) return { status: 409, json: { message: 'تغيّر.', reason: 'vaccines_changed' } }
         const errors = {}
         body.vaccines.forEach((item, index) => {
-          if (renamed(item) && hasDetails(stored.get('other')) && !['rename', 'replace'].includes(item.other_change)) errors[`vaccines.${index}.other_change`] = ['قرار مطلوب.']
+          const explicit = DETAILS.every((detail) => detail in item)
+          if (renamed(item) && hasDetails(stored.get('other')) && !explicit && !['rename', 'replace'].includes(item.other_change)) errors[`vaccines.${index}.other_change`] = ['قرار مطلوب.']
         })
         const kept = body.vaccines.map((item) => item.vaccine)
         if (state.rows.some((item) => hasDetails(item) && !kept.includes(item.vaccine) && !(body.confirm_removals ?? []).includes(item.vaccine))) errors.confirm_removals = ['تأكيد مطلوب.']
         if (Object.keys(errors).length > 0) return { status: 422, json: { message: 'غير صالح.', errors } }
         const planned = state.putPlan.shift()
         if (planned && typeof planned === 'object') return planned
-        ;[state.rows, state.revision] = [next, stamp()]
+        if (!sameRows(next, state.rows)) [state.rows, state.revision] = [next, stamp()]
+        if (key) state.keys.add(key)
         if (planned === 'saved-abort') return 'abort'
         return listed()
       },
@@ -290,6 +293,8 @@ test('failures: a failed load offers a retry; a save lost in transit is verified
     const sent = puts(calls)
     assert.equal(sent.length, 2)
     assert.deepEqual(sent[1], sent[0], 'the same request, on the same revision')
+    const keys = calls.requests.filter((request) => request.name === 'saveVaccines').map((request) => request.headers['idempotency-key'])
+    assert.ok(keys[0] && keys[0] === keys[1], 'the retry is the same attempt (same Idempotency-Key)')
     assert.deepEqual(server.state.rows.map((item) => item.vaccine), ['hepatitis_b'])
 
     await page.getByRole('button', { name: 'تعديل اللقاحات' }).click()
