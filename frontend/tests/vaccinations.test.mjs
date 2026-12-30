@@ -16,6 +16,7 @@ let revisions = 0
 const stamp = () => String(++revisions).padStart(64, '0')
 const row = (vaccine, overrides = {}) => ({ vaccine, vaccine_other: null, last_dose_date: null, dose_number: null, reaction_notes: null, ...overrides })
 const sameRows = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+const hasDetails = (item) => DETAILS.some((key) => item[key] !== null)
 
 function vaccineServer({ permissions = ADMIN, rows = [], listPlan = [] } = {}) {
   const state = { rows, revision: stamp(), putPlan: [], listPlan, denyRead: false, denyWrite: false }
@@ -34,13 +35,27 @@ function vaccineServer({ permissions = ADMIN, rows = [], listPlan = [] } = {}) {
         if (state.denyWrite) return { status: 403, json: { message: 'غير مسموح.' } }
         const body = route.request().postDataJSON()
         const stored = new Map(state.rows.map((item) => [item.vaccine, item]))
+        const renamed = (item) => item.vaccine === 'other' && stored.has('other') && stored.get('other').vaccine_other !== item.vaccine_other
         const next = body.vaccines
-          .map((item) => ({ ...row(item.vaccine), ...Object.fromEntries(DETAILS.map((key) => [key, stored.get(item.vaccine)?.[key] ?? null])), ...item }))
+          .map(({ other_change: change, ...item }) => {
+            const saved = stored.get(item.vaccine)
+            const keep = saved && !(renamed(item) && change === 'replace')
+            return { ...row(item.vaccine), ...Object.fromEntries(DETAILS.map((key) => [key, keep ? saved[key] : null])), ...item }
+          })
           .sort((a, b) => ORDER.indexOf(a.vaccine) - ORDER.indexOf(b.vaccine))
-        if (body.revision !== state.revision && !sameRows(next, state.rows)) return { status: 409, json: { message: 'تغيّر.', reason: 'vaccines_changed' } }
+        // المحفوظ هو المطلوب: لا كتابة (إعادة طلب نجح)
+        if (sameRows(next, state.rows)) return listed()
+        if (body.revision !== state.revision) return { status: 409, json: { message: 'تغيّر.', reason: 'vaccines_changed' } }
+        const errors = {}
+        body.vaccines.forEach((item, index) => {
+          if (renamed(item) && hasDetails(stored.get('other')) && !['rename', 'replace'].includes(item.other_change)) errors[`vaccines.${index}.other_change`] = ['قرار مطلوب.']
+        })
+        const kept = body.vaccines.map((item) => item.vaccine)
+        if (state.rows.some((item) => hasDetails(item) && !kept.includes(item.vaccine) && !(body.confirm_removals ?? []).includes(item.vaccine))) errors.confirm_removals = ['تأكيد مطلوب.']
+        if (Object.keys(errors).length > 0) return { status: 422, json: { message: 'غير صالح.', errors } }
         const planned = state.putPlan.shift()
         if (planned && typeof planned === 'object') return planned
-        if (!sameRows(next, state.rows)) [state.rows, state.revision] = [next, stamp()]
+        ;[state.rows, state.revision] = [next, stamp()]
         if (planned === 'saved-abort') return 'abort'
         return listed()
       },
@@ -121,26 +136,121 @@ test('load, choose several with «أخرى» and its name, save and show them; s
   }
 })
 
-test('a list changed by another user: the save is refused (409), the latest is shown, and «حفظ اختياري» saves on the latest revision', async () => {
+test('two doctors: independent changes are merged three-way, the other doctor\'s addition and dose stay', async () => {
   const server = vaccineServer({ rows: [row('influenza')] })
   const { context, page, calls, errors } = await pageFor({ api: server.api })
   try {
     await openTab(page)
     await page.getByRole('button', { name: 'تعديل اللقاحات' }).click()
+    // الطبيب الأول يضيف المكورات الرئوية، والثاني أضاف COVID-19 بجرعتها الثالثة بعد فتح النموذج
     await box(page, 'المكورات الرئوية').check()
     server.change([row('influenza'), row('covid19', { dose_number: 3 })])
     await saveButton(page).click()
     const conflict = page.getByRole('alert').filter({ hasText: 'عدّل مستخدم آخر لقاحات المريض' })
-    await conflict.getByText('COVID-19 (رقم الجرعة: 3)').waitFor()
+    const merged = conflict.getByRole('list', { name: 'نتيجة الدمج' })
+    await merged.getByText('COVID-19 (رقم الجرعة: 3)').waitFor()
+    assert.deepEqual((await merged.getByRole('listitem').allInnerTexts()).map((text) => text.trim()), ['الإنفلونزا', 'COVID-19 (رقم الجرعة: 3)', 'المكورات الرئوية'])
+    assert.equal(await conflict.getByRole('radio').count(), 0, 'no conflict to decide')
     assert.deepEqual(server.state.rows.map((item) => item.vaccine), ['influenza', 'covid19'], 'nothing written by the stale save')
-    assert.equal(await saveButton(page).isDisabled(), true)
 
-    await conflict.getByRole('button', { name: 'حفظ اختياري فوق آخر نسخة' }).click()
+    await conflict.getByRole('button', { name: 'حفظ بعد الدمج' }).click()
     await page.getByText('حُفظت لقاحات المريض.').waitFor()
     const sent = puts(calls)
     assert.equal(sent.length, 2)
     assert.notEqual(sent[0].revision, sent[1].revision)
-    assert.deepEqual(sent[1].vaccines, [{ vaccine: 'influenza' }, { vaccine: 'pneumococcal' }])
+    assert.deepEqual(sent[1].vaccines, [{ vaccine: 'influenza' }, { vaccine: 'covid19' }, { vaccine: 'pneumococcal' }])
+    assert.deepEqual(server.state.rows.map((item) => [item.vaccine, item.dose_number]), [['influenza', null], ['covid19', 3], ['pneumococcal', null]])
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('a real conflict is decided by the user, and removing a vaccine with details needs a confirmation that lists them', async () => {
+  const server = vaccineServer({ rows: [row('influenza', { dose_number: 2 }), row('vzv')] })
+  const { context, page, calls, errors } = await pageFor({ api: server.api })
+  const dialog = page.locator('dialog[open]')
+  try {
+    await openTab(page)
+    await page.getByRole('button', { name: 'تعديل اللقاحات' }).click()
+    await box(page, 'الإنفلونزا').uncheck()
+    // التأكيد يعرض ما سيُزال، والإلغاء لا يرسل شيئاً
+    await saveButton(page).click()
+    await dialog.getByText('الإنفلونزا: رقم الجرعة: 2').waitFor()
+    await dialog.getByRole('button', { name: 'إلغاء' }).click()
+    assert.equal(puts(calls).length, 0)
+
+    // الطبيب الآخر عدّل جرعة الإنفلونزا: إزالتها الآن تعارض فعلي
+    server.change([row('influenza', { dose_number: 3 }), row('vzv'), row('hepatitis_b')])
+    await saveButton(page).click()
+    await dialog.getByRole('button', { name: 'إزالة وحفظ' }).click()
+    const conflict = page.getByRole('alert').filter({ hasText: 'عدّل مستخدم آخر لقاحات المريض' })
+    const decide = conflict.getByRole('group', { name: 'الإنفلونزا' })
+    await decide.getByText('نسخة المستخدم الآخر: الإنفلونزا (رقم الجرعة: 3)').waitFor()
+    await decide.getByText('اختياري: الإنفلونزا: غير مختار').waitFor()
+    await conflict.getByText('الإنفلونزا: بانتظار قرارك').waitFor()
+    assert.equal(await conflict.getByRole('button', { name: 'حفظ بعد الدمج' }).isDisabled(), true, 'a conflict must be decided first')
+    assert.equal(await conflict.getByRole('radio').count(), 2, 'only the real conflict is asked')
+
+    await decide.getByRole('radio', { name: /^اختياري/ }).check()
+    await conflict.getByRole('button', { name: 'حفظ بعد الدمج' }).click()
+    // التأكيد على آخر نسخة: الجرعة 3 التي لم يرها من قبل
+    await dialog.getByText('الإنفلونزا: رقم الجرعة: 3').waitFor()
+    await dialog.getByRole('button', { name: 'إزالة وحفظ' }).click()
+    await page.getByText('حُفظت لقاحات المريض.').waitFor()
+    const sent = puts(calls)
+    assert.equal(sent.length, 2)
+    assert.deepEqual(sent[1].vaccines, [{ vaccine: 'hepatitis_b' }, { vaccine: 'vzv' }])
+    assert.deepEqual(sent[1].confirm_removals, ['influenza'])
+    assert.deepEqual(server.state.rows.map((item) => item.vaccine), ['hepatitis_b', 'vzv'])
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('renaming «أخرى» with saved details: an explicit choice to correct the name (details kept) or replace the vaccine (details removed), or undo', async () => {
+  const server = vaccineServer({ rows: [row('other', { vaccine_other: 'لقاح أ', last_dose_date: '2024-03-01', dose_number: 1 })] })
+  const { context, page, calls, errors } = await pageFor({ api: server.api })
+  const nameField = () => page.getByLabel(/^اسم اللقاح/)
+  const decision = page.getByRole('group', { name: /^تغيّر الاسم/ })
+  try {
+    await openTab(page)
+    await page.getByRole('button', { name: 'تعديل اللقاحات' }).click()
+    await nameField().fill('لقاح ب')
+    await decision.getByText(/ولـ«لقاح أ» تفاصيل مسجّلة \(آخر جرعة: .* · رقم الجرعة: 1\)/).waitFor()
+    await saveButton(page).click()
+    await page.getByText('اختر: تصحيح الاسم أو لقاح مختلف.').waitFor()
+    assert.equal(puts(calls).length, 0)
+
+    // إلغاء تغيير الاسم، ثم إزالة الاختيار وإعادته: الاسم الأصلي ولا قرار مطلوب
+    await decision.getByRole('button', { name: 'إلغاء تغيير الاسم' }).click()
+    assert.equal(await nameField().inputValue(), 'لقاح أ')
+    assert.equal(await decision.count(), 0)
+    await box(page, 'أخرى').uncheck()
+    await page.getByText(/عند الحفظ يُزال هذا اللقاح مع ما سُجّل له/).waitFor()
+    await box(page, 'أخرى').check()
+    assert.equal(await nameField().inputValue(), 'لقاح أ')
+    assert.equal(await decision.count(), 0)
+
+    // تصحيح الاسم: التفاصيل باقية
+    await nameField().fill('لقاح أ (تصحيح)')
+    await decision.getByRole('radio', { name: 'تصحيح الاسم والاحتفاظ بالتفاصيل' }).check()
+    await saveButton(page).click()
+    await page.getByText('حُفظت لقاحات المريض.').waitFor()
+    assert.deepEqual(puts(calls)[0].vaccines, [{ vaccine: 'other', vaccine_other: 'لقاح أ (تصحيح)', other_change: 'rename' }])
+    assert.deepEqual([server.state.rows[0].vaccine_other, server.state.rows[0].dose_number], ['لقاح أ (تصحيح)', 1])
+
+    // لقاح مختلف: التفاصيل القديمة لا تنتقل إليه
+    await page.getByRole('button', { name: 'تعديل اللقاحات' }).click()
+    await nameField().fill('لقاح ج')
+    await decision.getByRole('radio', { name: 'لقاح مختلف: تُزال التفاصيل القديمة' }).check()
+    await saveButton(page).click()
+    await page.getByText('حُفظت لقاحات المريض.').last().waitFor()
+    assert.deepEqual(puts(calls)[1].vaccines, [{ vaccine: 'other', vaccine_other: 'لقاح ج', other_change: 'replace' }])
+    assert.deepEqual(server.state.rows, [row('other', { vaccine_other: 'لقاح ج' })])
+    await tab(page).getByText('أخرى: لقاح ج').waitFor()
+    assert.equal(await tab(page).getByText(/رقم الجرعة/).count(), 0)
     assert.deepEqual(errors, [])
   } finally {
     await context.close()
@@ -173,7 +283,7 @@ test('failures: a failed load offers a retry; a save lost in transit is verified
     await box(page, 'COVID-19').check()
     server.state.putPlan.push({ status: 422, json: { message: 'غير صالح.', errors: { 'vaccines.1.vaccine': ['غير صالح.'] } } })
     await saveButton(page).click()
-    await page.getByText('لم تُحفظ اللقاحات. راجع الاختيار: قيمة غير معتمدة أو اسم «أخرى» غير صالح.').waitFor()
+    await page.getByText(/^لم تُحفظ اللقاحات\. راجع الاختيار: قيمة غير معتمدة/).waitFor()
     assert.deepEqual(server.state.rows.map((item) => item.vaccine), ['hepatitis_b'])
     assert.deepEqual(errors, [])
   } finally {
@@ -211,7 +321,7 @@ test('permissions: a viewer reads without editing; refused reading shows nothing
   }
 })
 
-test('live vaccinations: choose from the UI, saved dose details kept, a stale save refused then saved over the latest', { skip: process.env.PATIENT_LIVE_TEST !== '1' }, async () => {
+test('live vaccinations: choose from the UI, saved dose details kept, a stale save refused then merged with the latest', { skip: process.env.PATIENT_LIVE_TEST !== '1' }, async () => {
   const { TEST_EMAIL: email, TEST_PASSWORD: password, LIVE_PATIENT: patientId } = process.env
   assert.ok(email && password && patientId, 'TEST_EMAIL, TEST_PASSWORD and LIVE_PATIENT are required')
   const context = await getBrowser().newContext({ viewport: { width: 1440, height: 900 } })
@@ -234,7 +344,8 @@ test('live vaccinations: choose from the UI, saved dose details kept, a stale sa
     await page.waitForURL(`${base}/dashboard`)
 
     // البداية: سطر تاريخي اصطناعي بتفاصيله
-    assert.equal(await put({ revision: (await read()).revision, vaccines: [{ vaccine: 'influenza', last_dose_date: '2025-10-01', dose_number: 2, reaction_notes: 'ملاحظة اصطناعية' }] }), 200)
+    const start = await read()
+    assert.equal(await put({ revision: start.revision, vaccines: [{ vaccine: 'influenza', last_dose_date: '2025-10-01', dose_number: 2, reaction_notes: 'ملاحظة اصطناعية' }], confirm_removals: start.data.map((item) => item.vaccine) }), 200)
 
     // 1. اختيار عدة لقاحات من الواجهة
     await page.goto(`${base}/patients/${patientId}/vaccinations`)
@@ -259,14 +370,15 @@ test('live vaccinations: choose from the UI, saved dose details kept, a stale sa
     await saveButton(page).click()
     assert.equal((await conflictPut).status(), 409)
     const conflict = page.getByRole('alert').filter({ hasText: 'عدّل مستخدم آخر لقاحات المريض' })
-    await conflict.getByText('التهاب الكبد B').waitFor()
+    await conflict.getByRole('list', { name: 'نتيجة الدمج' }).getByText('التهاب الكبد B').waitFor()
     assert.equal((await read()).data.length, 5, 'nothing written by the stale save')
 
-    // 3. حفظ اختياري فوق آخر نسخة: VZV والتهاب الكبد B يُزالان، وتفاصيل الإنفلونزا باقية
-    await conflict.getByRole('button', { name: 'حفظ اختياري فوق آخر نسخة' }).click()
+    // 3. الدمج الثلاثي: إزالة VZV (تعديل المستخدم) وإضافة التهاب الكبد B (تعديل المحطة الأخرى) معاً، وتفاصيل الإنفلونزا باقية
+    await conflict.getByRole('list', { name: 'نتيجة الدمج' }).getByText('التهاب الكبد B').waitFor()
+    await conflict.getByRole('button', { name: 'حفظ بعد الدمج' }).click()
     await page.getByText('حُفظت لقاحات المريض.').waitFor()
     saved = await read()
-    assert.deepEqual(saved.data.map((item) => item.vaccine), ['influenza', 'covid19', 'other'])
+    assert.deepEqual(saved.data.map((item) => item.vaccine), ['influenza', 'covid19', 'hepatitis_b', 'other'])
     assert.deepEqual([saved.data[0].last_dose_date, saved.data[0].dose_number, saved.data[0].reaction_notes], ['2025-10-01', 2, 'ملاحظة اصطناعية'])
     assert.deepEqual(errors, [])
   } finally {
