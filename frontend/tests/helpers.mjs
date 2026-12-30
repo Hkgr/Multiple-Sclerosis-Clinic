@@ -81,6 +81,7 @@ export function patientRecord(overrides = {}) {
     no_comorbidities: true,
     no_known_allergies: null,
     reproductive_status: null,
+    reproductive_revision: 's'.repeat(64),
     follow_up_status: 'active',
     follow_up_status_date: null,
     notes: null,
@@ -209,6 +210,12 @@ const ROUTES = {
   'DELETE /api/patients/:id/labs/:lab': 'deleteLab',
   'GET /api/patients/:id/vaccines': 'vaccines',
   'PUT /api/patients/:id/vaccines': 'saveVaccines',
+  'GET /api/patients/:id/pregnancies': 'pregnancies',
+  'POST /api/patients/:id/pregnancies': 'createPregnancy',
+  'GET /api/patients/:id/pregnancies/:pregnancy': 'pregnancy',
+  'PUT /api/patients/:id/pregnancies/:pregnancy': 'updatePregnancy',
+  'DELETE /api/patients/:id/pregnancies/:pregnancy': 'deletePregnancy',
+  'PUT /api/patients/:id/reproductive-status': 'saveStatus',
 }
 
 function routeName(method, pathname) {
@@ -224,6 +231,7 @@ function routeName(method, pathname) {
     .replace(/^(\/api\/patients\/:id\/treatments\/)\d+$/, '$1:treatment')
     .replace(/^(\/api\/patients\/:id\/infusions\/)\d+$/, '$1:infusion')
     .replace(/^(\/api\/patients\/:id\/labs\/)\d+$/, '$1:lab')
+    .replace(/^(\/api\/patients\/:id\/pregnancies\/)\d+$/, '$1:pregnancy')
   return ROUTES[`${method} ${path}`]
 }
 
@@ -322,6 +330,12 @@ export async function pageFor({ api = {}, ...options } = {}) {
     deleteLab: () => ({ status: 404, json: {} }),
     vaccines: () => ({ status: 200, json: { data: [], revision: '0'.repeat(64) } }),
     saveVaccines: () => ({ status: 404, json: {} }),
+    pregnancies: () => ({ status: 200, json: { data: [] } }),
+    createPregnancy: () => ({ status: 404, json: {} }),
+    pregnancy: () => ({ status: 404, json: {} }),
+    updatePregnancy: () => ({ status: 404, json: {} }),
+    deletePregnancy: () => ({ status: 404, json: {} }),
+    saveStatus: () => ({ status: 404, json: {} }),
     ...api,
   }
 

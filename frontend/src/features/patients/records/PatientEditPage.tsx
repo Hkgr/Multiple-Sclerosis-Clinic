@@ -14,7 +14,7 @@ import { localizeServerMessage } from '../../../lib/serverMessages'
 import { usePageTitle } from '../../../lib/usePageTitle'
 import { useWorkGuard } from '../../../lib/useWorkGuard'
 import type { Lookups } from '../../lookups/api'
-import { useLookups } from '../../lookups/hooks'
+import { useLookupLabel, useLookups } from '../../lookups/hooks'
 import { patientKeys } from '../api'
 import { usePermissions } from '../../auth/hooks'
 import {
@@ -27,9 +27,10 @@ import {
   toUpdatePayload,
   type PatientFormValues,
   type SectionId,
+  type UpdateBody,
 } from '../registration/patientValues'
 import { BasisSection, ConsentSection, CoreFields, DiagnosisSection, HistorySection, ListsSection, PersonalSection } from '../registration/sections'
-import { diagnosisTarget, isDiagnosisChanged, recordKeys, saveDiagnosis, updateHistory, updatePatient, type DiagnosisTarget, type PatientRecord } from './api'
+import { diagnosisTarget, fetchPatient, isDiagnosisChanged, recordKeys, saveDiagnosis, updateHistory, updatePatient, type DiagnosisTarget, type PatientRecord } from './api'
 import { DiagnosisConflict } from './DiagnosisConflict'
 import { useDiagnosisConflict } from './useDiagnosisConflict'
 import { backLink, currentDiagnosis, parseId } from './display'
@@ -196,6 +197,38 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
   const dirtyRoots = Object.keys(formState.dirtyFields)
   // القيم المحفوظة التي يُقاس عليها «المعدَّل»: تتقدّم بعد كل جزء يحفظه الخادم
   const baseline = useRef<PatientFormValues>(defaults)
+  // بصمة الحالة الإنجابية كما فُتحت: تبويب الحمل يعدّلها أيضاً، فلا يكتب هذا النموذج فوق ما حفظه غيره
+  const statusRevision = useRef(record.reproductive_revision)
+  const label = useLookupLabel()
+
+  /**
+   * الحالة الإنجابية تُرسل فقط إن غيّرها المستخدم هنا، ومعها بصمتها. لم تتغير: لا تُرسل، فيبقى ما حفظه غيره.
+   * تصحيح الجنس إلى ذكر: الخادم يمسحها.
+   */
+  function guardStatus(body: UpdateBody, values: PatientFormValues): UpdateBody {
+    const { reproductive_status: status, ...rest } = body
+    const changed = values.sex === 'female' && values.reproductive_status !== baseline.current.reproductive_status
+    return changed ? { ...rest, reproductive_status: status ?? null, reproductive_revision: statusRevision.current } : rest
+  }
+
+  /** 409 reproductive_status_changed: لم يُكتب شيء. تُعرض الحالة المحفوظة الآن في الحقل، ويقرر المستخدم ثم يعيد الحفظ */
+  async function adoptLatestStatus(mine: string, prefix: string) {
+    const statusName = (value: string | null | undefined) => (value ? (label('reproductive_status', value) ?? value) : 'غير مسجّلة')
+    try {
+      const latest = await fetchPatient(record.id)
+      statusRevision.current = latest.reproductive_revision
+      const value = latest.reproductive_status ?? ''
+      baseline.current = { ...baseline.current, reproductive_status: value }
+      setValues({ reproductive_status: value })
+      resetDefaultValues(baseline.current)
+      setBanner(
+        `${prefix}عدّل مستخدم آخر الحالة الإنجابية إلى «${statusName(latest.reproductive_status)}» بعد أن فتحت النموذج، فلم يُحفظ شيء من «البيانات الأساسية». ` +
+          `الحقل يعرض الحالة المحفوظة الآن (كان اختيارك «${statusName(mine)}»). راجعها ثم أعد الحفظ.`,
+      )
+    } catch {
+      setBanner(`${prefix}عدّل مستخدم آخر الحالة الإنجابية بعد أن فتحت النموذج، فلم يُحفظ شيء من «البيانات الأساسية»، وتعذّر جلب الحالة الحالية. أعد المحاولة بعد قليل.`)
+    }
+  }
 
   /**
    * يجعل أجزاءً من النموذج مطابقة لملف أعاده الخادم: قيمها (ومنها المخفية غير المسجّلة في النموذج مثل
@@ -217,7 +250,7 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
     const saved: Block[] = []
     for (const block of blocks) {
       try {
-        if (block === 'basic') latest = await updatePatient(record.id, toUpdatePayload(values))
+        if (block === 'basic') latest = await updatePatient(record.id, guardStatus(toUpdatePayload(values), values))
         else if (block === 'history') latest = await updateHistory(record.id, toHistoryPayload(values))
         else {
           latest = await saveDiagnosis(record.id, diagnosis.current, toDiagnosisPayload(values))
@@ -289,6 +322,10 @@ function EditForm({ record, lookups }: { record: PatientRecord; lookups: Lookups
             if (saved.length > 0) setBanner(`${done}${failed}.`)
             setRefused(diagnosis.current)
             void review()
+            return
+          }
+          if (block === 'basic' && apiError.kind === 'conflict' && apiError.reason === 'reproductive_status_changed') {
+            void adoptLatestStatus(values.reproductive_status, done)
             return
           }
           if (apiError.kind === 'validation') {

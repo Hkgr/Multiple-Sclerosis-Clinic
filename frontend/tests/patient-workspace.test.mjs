@@ -91,15 +91,15 @@ test('tabs: one route each, direct URLs, back and forward, lazy data per tab, ge
     assert.equal(await page.title(), 'ملف المريض | عيادة التصلب المتعدد')
     // النظرة العامة لا تطلب بيانات التبويبات الأخرى
     await panel(page, 'مؤشر الإعاقة EDSS').waitFor()
-    assert.equal(calls.assessments + calls.diagnosticTests + calls.attachments + calls.visits + calls.treatments + calls.infusions + calls.labs + calls.vaccines, 0, 'other tabs load only when opened')
+    assert.equal(calls.assessments + calls.diagnosticTests + calls.attachments + calls.visits + calls.treatments + calls.infusions + calls.labs + calls.vaccines + calls.pregnancies, 0, 'other tabs load only when opened')
     assert.equal(requestsTo(calls, 'alerts')[0].url.search, '?patient_id=142&status=open&per_page=100')
 
     // بترتيب WORKSPACE_TABS
-    const names = ['نظرة عامة', 'البيانات الشخصية', 'التاريخ المرضي والتشخيص', 'الزيارات الطبية', 'العلاجات الدوائية', 'جلسات التسريب', 'التحاليل المخبرية', 'اللقاحات', 'الفحوص التشخيصية', 'التقييم العصبي وEDSS', 'المرفقات', 'المواعيد']
+    const names = ['نظرة عامة', 'البيانات الشخصية', 'التاريخ المرضي والتشخيص', 'الزيارات الطبية', 'العلاجات الدوائية', 'جلسات التسريب', 'التحاليل المخبرية', 'اللقاحات', 'الحمل والصحة الإنجابية', 'الفحوص التشخيصية', 'التقييم العصبي وEDSS', 'المرفقات', 'المواعيد']
     assert.deepEqual((await tabsNav(page).getByRole('link').allInnerTexts()).map((text) => text.trim()), names)
     await currentTab(page, 'نظرة عامة').waitFor()
 
-    const paths = ['', '/personal', '/clinical-history', '/visits', '/treatments', '/infusions', '/labs', '/vaccinations', '/diagnostic-tests', '/assessments', '/attachments', '/appointments']
+    const paths = ['', '/personal', '/clinical-history', '/visits', '/treatments', '/infusions', '/labs', '/vaccinations', '/pregnancy', '/diagnostic-tests', '/assessments', '/attachments', '/appointments']
     for (const [index, name] of names.entries()) {
       await tab(page, name).click()
       await page.waitForURL(`${base}/patients/142${paths[index]}`)

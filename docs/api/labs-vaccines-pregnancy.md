@@ -120,21 +120,41 @@
 
 ## الحمل (2.3)
 
-للإناث فقط. لا حقل إلزامي، لكن السجل لا يكون فارغاً.
+للإناث فقط. عدد غير محدود من الأحمال، ومنها السابقة لتشخيص المرض. لا حقل إلزامي، لكن السجل لا يكون فارغاً.
 
 ```json
 {
   "pregnancy_start_date": "2025-06-01", "treatment_id": 5, "treatment_stop_date": "2025-07-01",
-  "exposure_trimester_1": true, "exposure_trimester_2": false, "exposure_trimester_3": false,
+  "exposure_trimester_1": true, "exposure_trimester_2": null, "exposure_trimester_3": true,
   "outcome": "live_birth", "relapse_12m_postpartum": "no", "treatment_resume_date": "2026-04-01", "notes": null
 }
 ```
 
-- الثلاثة `false` = «لا تعرض». `null` = غير مسجّل.
+- **التعرض:** يمكن أكثر من ثلث. الثلاثة `false` = «لا يوجد تعرض». `null` = غير مسجّل، ولا يُعدّ «لا».
 - `outcome` من `pregnancy_outcome`، و`relapse_12m_postpartum` من `yes_no_unknown`.
-- `relapse_12m_postpartum` و`treatment_resume_date` لا يُقبلان مع `ongoing`. ولا يُقبل حملان مستمران.
-- الجواب يضيف `treatment_name` للعرض، ولا يُرسل.
+- **التواريخ:** القواعد الموجودة فقط: كل تاريخ ماضٍ، والاستئناف لا يسبق بدء الحمل ولا الإيقاف. لا تاريخ ولادة ولا انتهاء حمل.
+- `relapse_12m_postpartum` و`treatment_resume_date` لا يُقبلان مع `ongoing` (422). لا يُمسحان تلقائياً.
+- **حمل مستمر واحد:** يُتحقق منه في الطلب، ثم مرة ثانية بعد قفل المريضة داخل المعاملة. طلبان متزامنان لا يُنشئان حملين مستمرين (422 على `outcome`).
+- **العلاج وقت الحمل** من علاجات المريضة. الارتباط المحفوظ يبقى ولو حُذف العلاج لاحقاً (`treatment_deleted: true` مع `treatment_name`). الارتباط الجديد بعلاج محذوف مرفوض، ويُعاد التحقق منه بعد القفل (حذف العلاج يقفل المريضة أيضاً).
+- الجواب يضيف `treatment_name` و`treatment_deleted` للعرض، و`revision`. لا تُرسل إلا `revision`.
+- **الإنشاء:** `POST` بـ `Idempotency-Key`. إعادة المحاولة نفسها بعد انقطاع تعيد السجل نفسه (`Idempotent-Replayed: true`) ولا تكرره.
+- **التعديل:** `PUT` كامل (كل الحقول) مع `revision` كما رآها المستخدم. نسخة قديمة = 409 `pregnancy_changed` دون كتابة.
+- **الحذف:** مؤرشف (`deleted_at`) بـ `patients.delete`، مع `?revision=`. نسخة قديمة = 409.
+- الصلاحيات: القراءة `patients.view`، والإضافة والتعديل `clinical.manage`، والحذف `patients.delete`. سجل مريضة أخرى من مسار هذه المريضة = 404. كل كتابة في سجل التدقيق.
 
-`PUT /reproductive-status` يأخذ `{ "reproductive_status": "pregnant" }` من قائمة `reproductive_status`، أو `null`.
+### الحالة الإنجابية
 
-**التنبيه:** حمل `ongoing` أو حالة `pregnant` مع علاج حالي = تنبيه حرج. عند تسجيل نتيجة الحمل، اطلب من المستخدم تحديث الحالة الإنجابية أيضاً: لا تتغير وحدها، ويبقى التنبيه ما دامت `pregnant`.
+`PUT /reproductive-status` يأخذ الحالة وحدها، دون نموذج المريضة كله:
+
+```json
+{ "reproductive_status": "pregnant", "revision": "…64 حرفاً…" }
+```
+
+- القيمة من قائمة `reproductive_status`، أو `null` (غير مسجّلة). للإناث فقط.
+- `revision` هي `reproductive_revision` من ملف المريضة (`GET /patients/{id}`). بصمة قديمة = 409 `reproductive_status_changed` دون كتابة.
+- الجواب: `{ "data": { "reproductive_status": …, "reproductive_revision": … } }`.
+- **نموذج البيانات الشخصية** (`PUT /patients/{id}`): `reproductive_status` اختيارية في التعديل. إن أُرسلت بقيمة غير المحفوظة الآن، تلزم `reproductive_revision` المطابقة، وإلا 409 `reproductive_status_changed` ولا يُحفظ شيء من الطلب. الواجهة لا ترسلها إلا إن غيّرها المستخدم. تصحيح الجنس إلى ذكر يمسحها.
+
+**التنبيه:** حمل `ongoing` أو حالة `pregnant` مع علاج حالي = تنبيه حرج. التخطيط أو الرضاعة مع علاج حالي = تنبيه معلوماتي. يُعاد حسابه بعد كل حفظ وتعديل وحذف.
+
+**انتهاء الحمل لا يغيّر الحالة الإنجابية.** إن سُجّلت نتيجة حمل والحالة ما زالت `pregnant`، تطلب الواجهة مراجعتها، ويبقى التنبيه ما دامت `pregnant`. لا توصيات علاجية.
