@@ -18,6 +18,7 @@ type Banner =
   | { kind: 'error'; message: string }
   | { kind: 'uncertain'; checking: boolean }
   | { kind: 'changed'; latest: string | null; mine: string | null }
+  | { kind: 'fetching' }
 
 /**
  * أولاً: الحالة الإنجابية الحالية، تُعدَّل وحدها دون نموذج المريضة كله، وبالبصمة التي رآها المستخدم.
@@ -47,17 +48,22 @@ export function ReproductiveStatus({
   const sending = useRef(false)
   // ما أُرسل في آخر محاولة، للتحقق بعد نتيجة غير مؤكدة
   const sent = useRef<Seen | null>(null)
+  // جلسة التعديل الحالية: تتغير عند الفتح والإلغاء، فرد قراءة يخص جلسة سابقة يُتجاهل
+  const session = useRef(0)
   const firstChoice = useRef<HTMLInputElement>(null)
   const mutation = useMutation({ retry: false, mutationFn: ({ status, revision }: Seen) => saveReproductiveStatus(patient.id, status, revision) })
 
   const name = (status: string | null) => (status ? (label('reproductive_status', status) ?? status) : 'غير مسجّلة')
   const uncertain = banner?.kind === 'uncertain'
+  const fetching = banner?.kind === 'fetching'
   const dirty = editing && (choice !== seen.status || banner?.kind === 'changed')
   const work: Work = mutation.isPending || (uncertain && banner.checking) ? 'pending' : uncertain ? 'uncertain' : dirty ? 'dirty' : 'clean'
   useEffect(() => onWorkChange(work), [work, onWorkChange])
   useEffect(() => () => onWorkChange('clean'), [onWorkChange])
 
   function open() {
+    session.current += 1
+    sent.current = null
     // يبدأ من الحالة كما هي الآن في ملف المريضة وبصمتها
     setSeen({ status: patient.reproductive_status ?? null, revision: patient.reproductive_revision })
     setChoice(patient.reproductive_status ?? null)
@@ -100,9 +106,14 @@ export function ReproductiveStatus({
   }
 
   async function loadLatest(mine: string | null) {
+    const current = session.current
+    setBanner({ kind: 'fetching' })
     try {
-      showLatest(await fetchPatient(patient.id), mine)
+      const latest = await fetchPatient(patient.id)
+      if (current !== session.current) return
+      showLatest(latest, mine)
     } catch (error) {
+      if (current !== session.current) return
       if (toApiError(error).status === 403) {
         readDenied()
         return
@@ -125,7 +136,7 @@ export function ReproductiveStatus({
   }
 
   function save() {
-    if (sending.current || uncertain) return
+    if (sending.current || uncertain || fetching) return
     sending.current = true
     const attempt = { status: choice, revision: seen.revision }
     sent.current = attempt
@@ -143,9 +154,11 @@ export function ReproductiveStatus({
   async function verify() {
     const attempt = sent.current
     if (!attempt) return
+    const current = session.current
     setBanner({ kind: 'uncertain', checking: true })
     try {
       const latest = await fetchPatient(patient.id)
+      if (current !== session.current) return
       if (latest.reproductive_revision === attempt.revision) {
         sent.current = null
         setBanner({ kind: 'error', message: 'تبيّن بعد التحقق أن الحالة لم تُحفظ. اختيارك كما هو، ويمكنك الحفظ مجدداً.' })
@@ -153,6 +166,7 @@ export function ReproductiveStatus({
       }
       showLatest(latest, attempt.status)
     } catch (error) {
+      if (current !== session.current) return
       if (toApiError(error).status === 403) readDenied()
       else setBanner({ kind: 'uncertain', checking: false })
     }
@@ -221,6 +235,12 @@ export function ReproductiveStatus({
               الحالة المحفوظة.
             </p>
           )}
+          {fetching && (
+            <p role="status" className="flex items-center gap-2 rounded-xl bg-gold-400/15 p-3 text-sm text-[#6b480c] ring-1 ring-gold-500/40">
+              <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+              عدّل مستخدم آخر الحالة الإنجابية بعد أن فتحتها، فلم يُحفظ اختيارك. جارٍ جلب الحالة المحفوظة الآن…
+            </p>
+          )}
           {uncertain && (
             <div role="alert" className="space-y-2 rounded-xl bg-gold-400/15 p-3 text-sm text-[#6b480c] ring-1 ring-gold-500/40">
               <p className="font-semibold">لم يتأكد حفظ الحالة الإنجابية.</p>
@@ -253,7 +273,7 @@ export function ReproductiveStatus({
             </div>
           </fieldset>
           <div className="flex flex-wrap gap-2">
-            <button type="submit" className={primaryAction} disabled={mutation.isPending || uncertain || (choice === seen.status && banner?.kind !== 'changed')}>
+            <button type="submit" className={primaryAction} disabled={mutation.isPending || uncertain || fetching || (choice === seen.status && banner?.kind !== 'changed')}>
               {mutation.isPending && <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />}
               حفظ الحالة
             </button>
@@ -262,6 +282,8 @@ export function ReproductiveStatus({
               className={quietAction}
               disabled={mutation.isPending || uncertain}
               onClick={() => {
+                session.current += 1
+                sent.current = null
                 setEditing(false)
                 setBanner(null)
               }}
