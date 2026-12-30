@@ -88,23 +88,57 @@ class VaccinationsTest extends TestCase
         $this->assertStringContainsString('2024-03-01', $log);
     }
 
-    public function test_a_list_changed_by_someone_else_is_refused_without_writing_and_a_repeated_save_is_accepted(): void
+    public function test_a_stale_revision_is_always_refused_and_only_the_same_attempt_is_confirmed_again(): void
     {
         $seen = $this->revision();
-        $this->save([['vaccine' => 'covid19', 'dose_number' => 3]], $seen)->assertOk();
+        $this->save([['vaccine' => 'covid19', 'dose_number' => 3]], $seen, 'attempt-first-000001')->assertOk()->assertHeaderMissing('Idempotent-Replayed');
         $count = DB::table('audit_logs')->count();
 
         // طبيب آخر فتح القائمة الفارغة نفسها
         $this->save([['vaccine' => 'influenza']], $seen)->assertStatus(409)->assertJsonPath('reason', 'vaccines_changed');
+        // تطابق المحفوظ مع المطلوب لا يكفي: دون المحاولة نفسها = 409
+        $this->save([['vaccine' => 'covid19', 'dose_number' => 3]], $seen)->assertStatus(409);
+        $this->save([['vaccine' => 'covid19', 'dose_number' => 3]], $seen, 'attempt-other-000002')->assertStatus(409);
         $this->assertSame([['covid19', 3]], DB::table('patient_vaccines')->get(['vaccine', 'dose_number'])->map(fn ($row) => [$row->vaccine, $row->dose_number])->all());
-        $this->assertSame($count, DB::table('audit_logs')->count());
 
-        // إعادة الطلب نفسه بعد انقطاع (البصمة القديمة، والمحفوظ هو المطلوب) لا تُرفض ولا تكتب
-        $this->save([['vaccine' => 'covid19']], $seen)->assertOk()->assertJsonPath('data.0.dose_number', 3);
+        // المحاولة نفسها بعد انقطاع: تُؤكَّد دون كتابة ثانية، والمفتاح نفسه لجسم آخر يُرفض
+        $this->save([['vaccine' => 'covid19', 'dose_number' => 3]], $seen, 'attempt-first-000001')->assertOk()->assertHeader('Idempotent-Replayed', 'true');
+        $this->save([['vaccine' => 'influenza']], $seen, 'attempt-first-000001')->assertJsonValidationErrors('idempotency_key');
+        $this->save([['vaccine' => 'influenza']], $this->revision(), 'short')->assertJsonValidationErrors('idempotency_key');
         $this->assertSame($count, DB::table('audit_logs')->count());
+    }
 
-        $this->save([['vaccine' => 'covid19']], str_repeat('0', 64))->assertOk();
-        $this->save([['vaccine' => 'influenza']], str_repeat('0', 64))->assertStatus(409);
+    /** الأصل: «لقاح أ» بجرعته الثانية وملاحظة. الطبيبان يسمّيانها «لقاح ب» بقرارين مختلفين للتفاصيل */
+    #[DataProvider('sameNameDifferentDecisions')]
+    public function test_the_same_new_name_with_a_different_decision_is_refused_and_the_first_result_stays(string $first, string $second, ?int $dose): void
+    {
+        $base = $this->save([['vaccine' => 'other', 'vaccine_other' => 'لقاح أ', 'dose_number' => 2, 'reaction_notes' => 'ملاحظة اصطناعية']], $this->revision())->json('revision');
+        $rename = fn (string $change, string $key) => $this->save([['vaccine' => 'other', 'vaccine_other' => 'لقاح ب', 'other_change' => $change]], $base, $key);
+
+        $rename($first, 'attempt-doctor-one-01')->assertOk();
+        // الثاني على الأصل نفسه: الاسم نفسه لا يثبت أن مقصده (الاحتفاظ أو الإزالة) تحقق
+        $rename($second, 'attempt-doctor-two-02')->assertStatus(409)->assertJsonPath('reason', 'vaccines_changed');
+        $this->assertSame([['لقاح ب', $dose]], DB::table('patient_vaccines')->get(['vaccine_other', 'dose_number'])->map(fn ($row) => [$row->vaccine_other, $row->dose_number])->all());
+
+        // إعادة محاولة الأول الناجحة تُؤكَّد كما هي
+        $rename($first, 'attempt-doctor-one-01')->assertOk()->assertHeader('Idempotent-Replayed', 'true')->assertJsonPath('data.0.dose_number', $dose);
+    }
+
+    public static function sameNameDifferentDecisions(): array
+    {
+        return [
+            'rename first, then replace' => ['rename', 'replace', 2],
+            'replace first, then rename' => ['replace', 'rename', null],
+        ];
+    }
+
+    public function test_details_sent_explicitly_for_a_renamed_other_are_its_decision(): void
+    {
+        $this->save([['vaccine' => 'other', 'vaccine_other' => 'لقاح أ', 'dose_number' => 2]], $this->revision())->assertOk();
+        $this->save([['vaccine' => 'other', 'vaccine_other' => 'لقاح ب', 'last_dose_date' => null, 'dose_number' => 2, 'reaction_notes' => null]], $this->revision())
+            ->assertOk()->assertJsonPath('data.0.dose_number', 2);
+        // تفصيل واحد صريح لا يكفي: القرار مطلوب
+        $this->save([['vaccine' => 'other', 'vaccine_other' => 'لقاح ج', 'dose_number' => 2]], $this->revision())->assertJsonValidationErrors('vaccines.0.other_change');
     }
 
     public function test_a_merged_list_saved_on_the_latest_revision_keeps_the_other_doctors_dose(): void
@@ -195,9 +229,9 @@ class VaccinationsTest extends TestCase
         $this->assertSame(['vzv'], DB::table('patient_vaccines')->pluck('vaccine')->all());
     }
 
-    private function save(array $vaccines, string $revision): TestResponse
+    private function save(array $vaccines, string $revision, ?string $key = null): TestResponse
     {
-        return $this->putJson($this->url(), ['vaccines' => $vaccines, 'revision' => $revision]);
+        return $this->putJson($this->url(), ['vaccines' => $vaccines, 'revision' => $revision], $key ? ['Idempotency-Key' => $key] : []);
     }
 
     private function revision(): string
