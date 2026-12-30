@@ -111,7 +111,7 @@ class LabsVaccinesPregnancyTest extends TestCase
         $this->assertSame(0, $open());
 
         $this->actingAsRole('admin');
-        $this->deleteJson($this->url("labs/$panel[id]"))->assertNoContent();
+        $this->deleteJson($this->url("labs/$panel[id]?revision=$panel[revision]"))->assertNoContent();
         $this->assertSame(1, $open());
     }
 
@@ -257,6 +257,6 @@ class LabsVaccinesPregnancyTest extends TestCase
     /** ما ترسله الواجهة عند الحفظ */
     private function form(array $record): array
     {
-        return Arr::except($record, ['id', 'treatment_name', 'created_at', 'updated_at']);
+        return Arr::except($record, ['id', 'treatment', 'infusion', 'created_at', 'updated_at']);
     }
 }

@@ -1,5 +1,5 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from 'react'
-import { Activity, CalendarClock, ClipboardList, Droplets, FlaskConical, IdCard, LayoutDashboard, Paperclip, Pill, Stethoscope, type LucideIcon } from 'lucide-react'
+import { Activity, CalendarClock, ClipboardList, Droplets, FlaskConical, IdCard, LayoutDashboard, Paperclip, Pill, Stethoscope, TestTubes, type LucideIcon } from 'lucide-react'
 
 /**
  * تبويبات ملف المريض: مصدر واحد للمسارات (App.tsx) ولشريط التنقل.
@@ -23,6 +23,7 @@ export const WORKSPACE_TABS: WorkspaceTab[] = [
   { path: 'visits', label: 'الزيارات الطبية', icon: ClipboardList, Component: lazy(() => import('./tabs/VisitsTab')) },
   { path: 'treatments', label: 'العلاجات الدوائية', icon: Pill, Component: lazy(() => import('../../treatments/TreatmentsTab')) },
   { path: 'infusions', label: 'جلسات التسريب', icon: Droplets, Component: lazy(() => import('../../infusions/InfusionsTab')) },
+  { path: 'labs', label: 'التحاليل المخبرية', icon: TestTubes, Component: lazy(() => import('../../labs/LabsTab')) },
   { path: 'diagnostic-tests', label: 'الفحوص التشخيصية', icon: FlaskConical, Component: lazy(() => import('./tabs/DiagnosticTestsTab')) },
   { path: 'assessments', label: 'التقييم العصبي وEDSS', icon: Activity, Component: lazy(() => import('./tabs/AssessmentsTab')) },
   { path: 'attachments', label: 'المرفقات', icon: Paperclip, Component: lazy(() => import('./tabs/AttachmentsTab')) },

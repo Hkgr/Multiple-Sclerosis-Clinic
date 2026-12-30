@@ -176,7 +176,8 @@ class InfusionManagementTest extends TestCase
         $this->assertNotSame($opened['revision'], Infusion::find($infusion['id'])->revision());
         $opened = $this->getJson($this->url("infusions/$infusion[id]"))->json('data');
         $this->putJson($this->url("labs/$opened[lab_panel_id]"), ['panel_date' => '2026-06-15', 'context' => 'infusion', 'infusion_id' => $infusion['id'], 'treatment_id' => null,
-            'recent_infection' => null, 'recent_infection_details' => null, 'other_tests' => null, 'interpretation' => null, 'results' => [['code' => 'WBC', 'value' => 5]]])->assertOk();
+            'recent_infection' => null, 'recent_infection_details' => null, 'other_tests' => null, 'interpretation' => null, 'results' => [['code' => 'WBC', 'value' => 5]],
+            'revision' => $this->getJson($this->url("labs/$opened[lab_panel_id]"))->json('data.revision')])->assertOk();
         $this->assertNotSame($opened['revision'], Infusion::find($infusion['id'])->revision());
     }
 
@@ -413,7 +414,7 @@ class InfusionManagementTest extends TestCase
     /** ما ترسله الواجهة عند التعديل: كل الحقول، والتقييم بحقوله فقط، والموعد القادم بتاريخه ووقته */
     private function form(array $record): array
     {
-        $form = Arr::except($record, ['id', 'created_at', 'updated_at', 'appointment', 'treatment', 'lab_panel_id', 'day_labs_ambiguous']);
+        $form = Arr::except($record, ['id', 'created_at', 'updated_at', 'appointment', 'treatment', 'lab_panel_id', 'day_labs_ambiguous', 'linked_labs']);
         $form['assessment'] = $record['assessment'] ? Arr::except($record['assessment'], ['id', 'infusion_id', 'visit_id', 'relapse_id', 'context', 'assessment_date', 'assessed_by', 'assessor', 'source_locked', 'created_at', 'updated_at']) : null;
         $form['next_appointment'] = $record['next_appointment'] ? Arr::only($record['next_appointment'], ['appointment_date', 'appointment_time']) : null;
 

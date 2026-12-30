@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeftRight, ArrowRight, CircleCheck, Droplets, List, Lock, OctagonPause, Pencil, Trash2 } from 'lucide-react'
+import { ArrowLeftRight, ArrowRight, CircleCheck, Droplets, FlaskConical, List, Lock, OctagonPause, Pencil, Trash2 } from 'lucide-react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { Card, InlineError, Skeleton } from '../../components/ui/PageState'
 import { toApiError } from '../../lib/apiError'
@@ -15,6 +15,7 @@ import { usePatientAlerts } from '../patients/workspace/hooks'
 import { ALERT_STYLE } from '../patients/workspace/styles'
 import { Badge, NotRecorded } from '../patients/workspace/ui'
 import { fetchInfusions, infusionKeys } from '../infusions/api'
+import { usePatientLabs } from '../labs/hooks'
 import { fetchTreatment, treatmentKeys, type Treatment } from './api'
 import { StopTreatmentDialog } from './components/StopTreatmentDialog'
 import { TreatmentDeleteDialog } from './components/TreatmentDeleteDialog'
@@ -141,6 +142,7 @@ export default function TreatmentDetailsPage() {
           </div>
           {patientId !== null && <InfusionAlerts patientId={patientId} />}
           {patientId !== null && isRituximab(shown) && <TreatmentInfusions patientId={patientId} treatment={shown} canRecord={can('patients.view') && can('care.manage')} />}
+          {patientId !== null && <TreatmentLabs patientId={patientId} treatment={shown} canRecord={can('patients.view') && can('care.manage')} />}
           <TreatmentDetails treatment={shown} />
         </>
       )}
@@ -160,6 +162,53 @@ export default function TreatmentDetailsPage() {
         <TreatmentDeleteDialog key={`delete:${patientId}:${treatmentId}`} treatment={deleting} patient={identity} onClose={() => setDeleting(null)} onReadDenied={denyRead} />
       )}
     </div>
+  )
+}
+
+/** تحاليل ما قبل هذا العلاج (2.1): المرتبطة به صراحة، وإضافة تحليل قبل العلاج مرتبط به. لا يُربط تحليل بعلاج تلقائياً */
+function TreatmentLabs({ patientId, treatment, canRecord }: { patientId: number; treatment: Treatment; canRecord: boolean }) {
+  const list = usePatientLabs(patientId)
+  // رفض قراءة التحاليل (ولو في تحديث خلفي): لا عدد ولا روابط ولا تواريخ من نسخة قديمة، ولا إضافة. بقية العلاج تبقى
+  const denied = list.isError && toApiError(list.error).status === 403
+  const rows = denied ? [] : (list.data ?? []).filter((row) => row.treatment_id === treatment.id)
+  return (
+    <Card className="space-y-3 p-5" aria-labelledby="treatment-labs">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+        <div className="min-w-0 flex-1">
+          <h2 id="treatment-labs" className="font-display text-base font-semibold">
+            تحاليل ما قبل العلاج
+          </h2>
+          <p className="mt-1 text-sm text-navy-800/75">
+            {denied ? 'لا تملك صلاحية الاطلاع على تحاليل هذا المريض.' : list.isPending ? 'جارٍ التحميل…' : list.isError && !list.data ? 'تعذّر تحميل التحاليل.' : rows.length === 0 ? 'لا تحاليل مرتبطة بهذا العلاج.' : `${formatCount(rows.length)} تحليل مرتبط بهذا العلاج.`}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {canRecord && !denied && (
+            <Link to={`/patients/${patientId}/labs/new?treatment=${treatment.id}`} state={{ from: 'treatment' }} className={action}>
+              <FlaskConical className="size-4" aria-hidden="true" />
+              إضافة تحاليل قبل العلاج
+            </Link>
+          )}
+          {!denied && (
+            <Link to={`/patients/${patientId}/labs`} className={action}>
+              <List className="size-4" aria-hidden="true" />
+              كل التحاليل
+            </Link>
+          )}
+        </div>
+      </div>
+      {rows.length > 0 && (
+        <ul className="flex flex-wrap gap-2 text-sm">
+          {rows.map((row) => (
+            <li key={row.id}>
+              <Link to={`/patients/${patientId}/labs/${row.id}`} className="font-medium text-myelin-600 underline-offset-2 hover:underline">
+                تحليل {formatDay(row.panel_date, { weekday: false })} · {formatCount(row.results.length)} نتيجة
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
   )
 }
 

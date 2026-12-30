@@ -23,12 +23,13 @@
   "id": 7, "level": "warning", "rule": "relapse_unassessed",
   "message": "انتكاسة بدأت 2026-06-01 ولم تُقيَّم بعد.",
   "details": { "date": "2026-06-01" },
+  "lab_panel_id": null,
   "patient": { "id": 142, "code": "MS-0142", "full_name": "…" },
   "is_read": false, "raised_at": "…", "resolved_at": null, "handled": null
 }
 ```
 
-اعرض `message` كما هو. أما `details` فلمن يريد القيم منفصلة.
+اعرض `message` كما هو. أما `details` فلمن يريد القيم منفصلة. `lab_panel_id` رقم التحليل الذي أطلق تنبيه `lab_limit`، و`null` لغيره.
 
 `GET /alerts/summary` يرجع:
 
@@ -59,7 +60,7 @@
 | `relapse_unassessed` | انتكاسة خلال 90 يوماً بلا تاريخ تقييم | `warning` |
 | `pregnancy_treatment` | تخطيط للحمل أو إرضاع (`info`) أو حمل (`critical`، من الحالة الإنجابية أو سجل حمل مستمر) مع علاج حالي | |
 
-الأرقام في `backend/config/alerts.php`. **`lab_limits` فارغة عمداً**: لا تنبيه على ALC أو IgG حتى تحدد العيادة الحدود.
+الأرقام في `backend/config/alerts.php`. **`lab_limits` فارغة عمداً**: لا تنبيه على ALC حتى تحدد العيادة الحدود. IgG الكلي أُوقف إدخاله بقرار المشفى. القيم تُقرأ من `numeric_value` وحده، فـ«لم يُجرَ» (فيتامين D) لا تطلق تنبيهاً.
 
 ## للـ Backend
 

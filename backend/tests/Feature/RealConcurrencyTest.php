@@ -561,6 +561,29 @@ class RealConcurrencyTest extends TestCase
         $this->assertSame(1, DB::table('lab_panels')->where('infusion_id', $infusion['id'])->count(), 'the lab panel is kept and never duplicated');
     }
 
+    public function test_simultaneous_lab_and_session_edits_of_one_opened_cbc_let_exactly_one_through(): void
+    {
+        [$patient, $body] = $this->infusionForAppointment();
+        $infusion = $this->actingAs($this->doctor)->postJson("/api/patients/$patient/infusions", $body)->assertCreated()->json('data');
+        $panel = $this->getJson("/api/patients/$patient/labs/$infusion[lab_panel_id]")->assertOk()->json('data');
+        $labForm = Arr::except($panel, ['id', 'treatment', 'infusion', 'created_at', 'updated_at']);
+        $form = Arr::except($infusion, ['id', 'created_at', 'updated_at', 'appointment', 'treatment', 'lab_panel_id', 'day_labs_ambiguous', 'linked_labs']);
+        $form['assessment'] = Arr::except($infusion['assessment'], ['id', 'infusion_id', 'visit_id', 'relapse_id', 'context', 'assessment_date', 'assessed_by', 'assessor', 'source_locked', 'created_at', 'updated_at']);
+        $form['next_appointment'] = Arr::only($infusion['next_appointment'], ['appointment_date']);
+
+        // نصف المحطات تعدّل WBC من التحاليل، ونصفها من الجلسة، كلها من النسخة نفسها التي فُتحت
+        $results = $this->race(fn (int $worker) => $worker % 2 === 0
+            ? ['method' => 'PUT', 'uri' => "/api/patients/$patient/labs/$panel[id]", 'body' => ['results' => [['code' => 'WBC', 'value' => 6 + $worker / 10], ['code' => 'ALC', 'value' => 1.1]]] + $labForm]
+            : ['method' => 'PUT', 'uri' => "/api/patients/$patient/infusions/$infusion[id]", 'body' => ['lab_results' => [['code' => 'WBC', 'value' => 6 + $worker / 10], ['code' => 'ALC', 'value' => 1.1]]] + $form]);
+
+        $this->assertSame([200 => 1, 409 => self::WORKERS - 1], $this->statusCounts($results), 'one write wins');
+        $won = collect($results)->firstWhere('status', 200);
+        $wbc = collect($won['body']['data']['results'] ?? $won['body']['data']['lab_results'])->firstWhere('code', 'WBC')['value'];
+        $saved = DB::table('lab_results')->where('panel_id', $panel['id'])->where('test_id', DB::table('lab_tests')->where('code', 'WBC')->value('id'))->value('numeric_value');
+        $this->assertEquals($wbc, (float) $saved, 'the stored WBC is the winner\'s');
+        $this->assertSame(1, DB::table('lab_panels')->where('infusion_id', $infusion['id'])->whereNull('deleted_at')->count(), 'one panel, never duplicated');
+    }
+
     public function test_booking_the_next_infusion_day_while_a_session_sets_it_keeps_one_active_appointment(): void
     {
         [$patient, $body] = $this->infusionForAppointment();

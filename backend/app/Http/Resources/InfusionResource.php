@@ -55,6 +55,8 @@ class InfusionResource extends JsonResource
                 'lab_results' => $panel ? $panel->results->filter(fn (LabResult $result) => in_array($result->test->code, Infusion::LAB_CODES, true))
                     ->sortBy('test.sort_order')->map(fn (LabResult $result) => ['code' => $result->test->code, 'value' => $result->numeric_value])->values() : [],
                 'day_labs_ambiguous' => $day->count() > 1,
+                // كل التحاليل المرتبطة بالجلسة (في يومها أو غيره) للانتقال إليها في سجل التحاليل. لا قيم هنا
+                'linked_labs' => $infusion->labPanels->map(fn ($panel) => ['id' => $panel->id, 'panel_date' => $panel->panel_date?->toDateString()])->values(),
                 // يُرسل مع التعديل والحذف (Infusion::revision)
                 'revision' => $infusion->revision(),
             ];
