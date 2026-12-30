@@ -168,7 +168,9 @@ export default function TreatmentDetailsPage() {
 /** تحاليل ما قبل هذا العلاج (2.1): المرتبطة به صراحة، وإضافة تحليل قبل العلاج مرتبط به. لا يُربط تحليل بعلاج تلقائياً */
 function TreatmentLabs({ patientId, treatment, canRecord }: { patientId: number; treatment: Treatment; canRecord: boolean }) {
   const list = usePatientLabs(patientId)
-  const rows = (list.data ?? []).filter((row) => row.treatment_id === treatment.id)
+  // رفض قراءة التحاليل (ولو في تحديث خلفي): لا عدد ولا روابط ولا تواريخ من نسخة قديمة، ولا إضافة. بقية العلاج تبقى
+  const denied = list.isError && toApiError(list.error).status === 403
+  const rows = denied ? [] : (list.data ?? []).filter((row) => row.treatment_id === treatment.id)
   return (
     <Card className="space-y-3 p-5" aria-labelledby="treatment-labs">
       <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
@@ -177,20 +179,22 @@ function TreatmentLabs({ patientId, treatment, canRecord }: { patientId: number;
             تحاليل ما قبل العلاج
           </h2>
           <p className="mt-1 text-sm text-navy-800/75">
-            {list.isPending ? 'جارٍ التحميل…' : list.isError ? 'تعذّر تحميل التحاليل.' : rows.length === 0 ? 'لا تحاليل مرتبطة بهذا العلاج.' : `${formatCount(rows.length)} تحليل مرتبط بهذا العلاج.`}
+            {denied ? 'لا تملك صلاحية الاطلاع على تحاليل هذا المريض.' : list.isPending ? 'جارٍ التحميل…' : list.isError && !list.data ? 'تعذّر تحميل التحاليل.' : rows.length === 0 ? 'لا تحاليل مرتبطة بهذا العلاج.' : `${formatCount(rows.length)} تحليل مرتبط بهذا العلاج.`}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {canRecord && (
+          {canRecord && !denied && (
             <Link to={`/patients/${patientId}/labs/new?treatment=${treatment.id}`} state={{ from: 'treatment' }} className={action}>
               <FlaskConical className="size-4" aria-hidden="true" />
               إضافة تحاليل قبل العلاج
             </Link>
           )}
-          <Link to={`/patients/${patientId}/labs`} className={action}>
-            <List className="size-4" aria-hidden="true" />
-            كل التحاليل
-          </Link>
+          {!denied && (
+            <Link to={`/patients/${patientId}/labs`} className={action}>
+              <List className="size-4" aria-hidden="true" />
+              كل التحاليل
+            </Link>
+          )}
         </div>
       </div>
       {rows.length > 0 && (

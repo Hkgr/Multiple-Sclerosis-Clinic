@@ -29,7 +29,8 @@ export default function LabComparePage() {
   const list = usePatientLabs(patientId ?? 0, patientId !== null)
   const { tests } = useLabTests()
   const contextLabel = useContextLabel()
-  const rows = newestFirst(list.data ?? [])
+  const listDenied = list.isError && toApiError(list.error).status === 403
+  const rows = listDenied ? [] : newestFirst(list.data ?? [])
   const sameDay = sameDayIndex(rows)
   const pick = (key: 'a' | 'b', fallback: LabListRow | undefined) => {
     const raw = search.get(key)
@@ -40,7 +41,7 @@ export default function LabComparePage() {
   const second = pick('b', rows[0])
   const pair = first && second && first.id !== second.id ? chronological([first, second]) : null
   const backHref = patientId ? `/patients/${patientId}/labs` : '/patients'
-  const forbidden = (list.isError && toApiError(list.error).status === 403) || (patient.isError && toApiError(patient.error).status === 403)
+  const forbidden = listDenied || (patient.isError && toApiError(patient.error).status === 403)
   const missing = (search.get('a') !== null && !first) || (search.get('b') !== null && !second)
 
   function choose(key: 'a' | 'b', value: string) {

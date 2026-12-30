@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, Equal, FlaskConical, GitCompare, Plus, SearchX } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -17,7 +17,7 @@ import { LabDeleteDialog } from './components/LabDeleteDialog'
 import { LabList } from './components/LabList'
 import { LabTimeline } from './components/LabTimeline'
 import { useContextLabel, useLabTests, usePatientLabs } from './hooks'
-import { CARD_CODES, filterLabs, hasListFilters, labSummary, latestByTest, NO_LIST_FILTERS, numberText, type LabTestDef, type LatestCard, type ListFilters } from './labValues'
+import { CARD_CODES, filterLabs, hasListFilters, labSummary, latestByTest, NO_LIST_FILTERS, numberText, testsInUse, type LabTestDef, type LatestCard, type ListFilters } from './labValues'
 
 const field =
   'min-h-11 w-full rounded-xl border border-navy-800/15 bg-white px-3 text-sm text-navy-800 focus-visible:border-myelin-500 focus-visible:outline-2 focus-visible:outline-myelin-500/40'
@@ -43,7 +43,9 @@ export default function LabsTab() {
   const queryClient = useQueryClient()
   const lookups = useLookups()
   const { tests } = useLabTests()
-  const labs = usePatientLabs(patient.id)
+  const [readDenied, setReadDenied] = useState(false)
+  // بعد رفض القراءة لا يُعاد الطلب تلقائياً ولا يُعرض شيء من الذاكرة حتى قراءة ناجحة (إعادة فتح التبويب)
+  const labs = usePatientLabs(patient.id, !readDenied)
   const alerts = usePatientAlerts(patient.id)
   const contextLabel = useContextLabel()
   const [search, setSearch] = useSearchParams()
@@ -52,13 +54,16 @@ export default function LabsTab() {
   const [deleting, setDeleting] = useState<Lab | null>(null)
   const [opening, setOpening] = useState<number | null>(null)
   const [openError, setOpenError] = useState<string | null>(null)
-  const [readDenied, setReadDenied] = useState(false)
+  // التحليل المختار للمخطط في ذاكرة الصفحة فقط: لا رمز تحليل في العنوان
+  const [chartCode, setChartCode] = useState('WBC')
+  const listDenied = labs.isError && toApiError(labs.error).status === 403
   const manage = can('patients.view') && can('care.manage')
   const deletable = can('patients.view') && can('patients.delete')
-  const forbidden = readDenied || (labs.isError && toApiError(labs.error).status === 403)
+  const forbidden = readDenied || listDenied
   const rawView = search.get('view')
   const view: View = VIEWS.some((item) => item.value === rawView) ? (rawView as View) : 'list'
-  const rows = labs.data ?? []
+  const rows = forbidden ? [] : (labs.data ?? [])
+  const inUse = testsInUse(tests, rows)
   const shown = filterLabs(rows, filters)
   const { count, last } = labSummary(rows)
   const labAlerts = (alerts.data ?? []).filter((alert) => LAB_RULES.includes(alert.rule))
@@ -67,6 +72,24 @@ export default function LabsTab() {
   const compare = selected.length === 2 ? `/patients/${patient.id}/labs/compare?a=${selected[0]}&b=${selected[1]}` : `/patients/${patient.id}/labs/compare`
   const set = (key: keyof ListFilters) => (value: string) => setFilters((all) => ({ ...all, [key]: value }))
   const contexts = lookups.data?.options.lab_context ?? []
+
+  // 403 ولو في تحديث خلفي وفي الذاكرة نسخة: تُمحى بيانات التحاليل وتُغلق نافذة الحذف
+  useEffect(() => {
+    if (listDenied) denyRead()
+  })
+
+  // رابط قديم فيه ?test=: يُتجاهل ويُنظَّف العنوان دون تعطيل الصفحة
+  useEffect(() => {
+    if (search.has('test'))
+      setSearch(
+        (params) => {
+          const copy = new URLSearchParams(params)
+          copy.delete('test')
+          return copy
+        },
+        { replace: true },
+      )
+  }, [search, setSearch])
 
   function setView(next: View) {
     setSearch(
@@ -105,7 +128,9 @@ export default function LabsTab() {
   }
 
   function denyRead() {
+    if (readDenied) return
     setDeleting(null)
+    setSelected([])
     setReadDenied(true)
     queryClient.removeQueries({ queryKey: labKeys.all(patient.id) })
   }
@@ -215,20 +240,11 @@ export default function LabsTab() {
                     ) : view === 'chart' ? (
                       <LabChartView
                         panels={rows}
-                        tests={tests}
+                        tests={inUse}
                         patientId={patient.id}
                         contextLabel={contextLabel}
-                        code={search.get('test') ?? 'WBC'}
-                        onCode={(code) =>
-                          setSearch(
-                            (params) => {
-                              const copy = new URLSearchParams(params)
-                              copy.set('test', code)
-                              return copy
-                            },
-                            { replace: true },
-                          )
-                        }
+                        code={chartCode}
+                        onCode={setChartCode}
                       />
                     ) : (
                       <section aria-labelledby="lab-history" className="space-y-3">
@@ -260,7 +276,7 @@ export default function LabsTab() {
                             فيه التحليل
                             <select className={`${field} mt-1`} value={filters.test} onChange={(event) => set('test')(event.target.value)}>
                               <option value="">أي تحليل</option>
-                              {tests.map((test) => (
+                              {inUse.map((test) => (
                                 <option key={test.code} value={test.code}>
                                   {test.name_ar} ({test.code})
                                 </option>

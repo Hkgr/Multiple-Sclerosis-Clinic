@@ -125,7 +125,15 @@ export function LabDeleteDialog({ lab, patient, leaveTo, onClose, onReadDenied }
       if (apiError.kind === 'forbidden') {
         setStale(true)
         setError('لم يُحذف التحليل: حسابك لا يملك صلاحية الحذف.')
-        void queryClient.invalidateQueries({ queryKey: labKeys.one(patient.id, target.id) })
+        // رفض الحذف: يُعاد فحص القراءة نفسها. إن رُفضت أيضاً تُغلق النافذة وتُخفى بيانات التحاليل
+        try {
+          await fetchLab(patient.id, target.id)
+        } catch (check) {
+          if (toApiError(check).status === 403) {
+            setError(null)
+            onReadDenied()
+          }
+        }
         return
       }
       if (apiError.kind === 'unauthenticated') {

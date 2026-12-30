@@ -5,7 +5,7 @@ import { localizeServerMessage } from '../../../lib/serverMessages'
 import { formatDay } from '../../appointments/dates'
 import type { InfusionListRow } from '../../infusions/api'
 import type { Treatment } from '../../treatments/api'
-import { asciiDigits, fieldLabel, formPathForServerKey, QUALITATIVE_LABELS, type LabBody, type LabFormValues, type LabTestDef } from '../labValues'
+import { asciiDigits, fieldLabel, formPathForServerKey, NOT_DONE, QUALITATIVE_LABELS, type LabBody, type LabFormValues, type LabTestDef } from '../labValues'
 
 export type Banner = { kind: 'error'; title: string; message?: string; final?: boolean }
 export type LinkChoice = { id: number; label: string; date: string | null; deleted: boolean }
@@ -90,7 +90,7 @@ export function describeLabUnit(
     const raw = typeof value === 'string' ? value : ''
     if (raw === '') return 'لم يُسجّل (فارغ)'
     const def = tests.find((test) => test.code === code)
-    if (def?.result_type === 'numeric') return `${asciiDigits(raw)}${def.unit ? ` ${def.unit}` : ''}`
+    if (def?.result_type === 'numeric' && raw !== NOT_DONE) return `${asciiDigits(raw)}${def.unit ? ` ${def.unit}` : ''}`
     return QUALITATIVE_LABELS[raw] ?? raw
   }
   const unit = (value ?? {}) as Record<string, string>

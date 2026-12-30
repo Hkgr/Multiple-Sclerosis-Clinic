@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { useController, useFormContext } from 'react-hook-form'
 import { RadioChips, SelectField, TextField } from '../../../components/form/fields'
 import { inputClass } from '../../../components/form/formUtils'
@@ -6,14 +6,98 @@ import { useFieldError } from '../../../components/form/useFieldError'
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog'
 import type { LookupOption } from '../../lookups/api'
 import { clinicToday } from '../../../lib/format'
-import { DETAILS_MAX, LINK_CONTEXT, MIN_DATE, sectionOfGroup, TEXT_MAX, type LabFormValues, type LabTestDef, type SectionId } from '../labValues'
+import { DETAILS_MAX, displayValue, LINK_CONTEXT, MIN_DATE, NOT_DONE, sectionOfGroup, TEXT_MAX, type LabFormValues, type LabTestDef, type SectionId } from '../labValues'
 import { QUALITATIVE_OPTIONS, TRI } from './labSections'
 import type { LinkChoice } from './labFormSupport'
+
+/**
+ * رقم يقبل «لم يُجرَ» (فيتامين D، قرار المشفى): ثلاث حالات مستقلة. رقم (والصفر رقم)، أو «لم يُجرَ» (القيمة 'not_done')،
+ * أو فارغ = لم يُسجّل فلا يُرسل. «لم يُجرَ» لا يصير صفراً ولا فراغاً.
+ */
+function NotDoneNumberField({ test }: { test: LabTestDef }) {
+  const form = useFormContext<LabFormValues>()
+  const name = `results.${test.code}` as const
+  const {
+    field: { value, onChange, onBlur, ref },
+  } = useController({ name, control: form.control })
+  const error = useFieldError(name)
+  const id = useId()
+  const notDone = value === NOT_DONE
+  const label = `${test.name_ar} (${test.code})`
+  return (
+    <div>
+      <label htmlFor={id} className="mb-1.5 block text-sm font-medium text-navy-800/85">
+        {label}
+      </label>
+      <div className="relative">
+        <input
+          id={id}
+          ref={ref}
+          name={name}
+          dir="ltr"
+          inputMode="decimal"
+          autoComplete="off"
+          spellCheck={false}
+          disabled={notDone}
+          value={notDone ? '' : (value ?? '')}
+          placeholder={notDone ? 'لم يُجرَ' : 'لم يُسجّل'}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={`${id}-hint${error ? ` ${id}-error` : ''}`}
+          onChange={(event) => onChange(event.target.value)}
+          onBlur={onBlur}
+          className={`${inputClass} text-left tabular-nums ${test.unit ? 'pe-12' : ''}`}
+        />
+        {test.unit && (
+          <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 end-3 grid place-items-center text-xs text-navy-800/50">
+            {test.unit}
+          </span>
+        )}
+      </div>
+      <label className="mt-1.5 inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm text-navy-800/85">
+        <input type="checkbox" className="size-4 accent-myelin-500" checked={notDone} aria-label={`«لم يُجرَ» لـ ${test.code}`} onChange={(event) => onChange(event.target.checked ? NOT_DONE : '')} />
+        لم يُجرَ
+      </label>
+      <p id={`${id}-hint`} className="text-xs leading-relaxed text-navy-800/55">
+        {test.name_en}. «لم يُجرَ» تُحفظ كما هي، والفارغ «لم يُسجّل» ولا يُرسل.
+      </p>
+      {error && (
+        <p id={`${id}-error`} className="mt-1.5 text-xs text-crimson-600">
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** تحليل أوقفت العيادة إدخاله (IgG الكلي): قيمته المحفوظة للقراءة فقط، وتُرسل كما هي فلا تضيع */
+function RetiredField({ test }: { test: LabTestDef }) {
+  const form = useFormContext<LabFormValues>()
+  const value = form.watch(`results.${test.code}`)
+  const error = useFieldError(`results.${test.code}`)
+  const shown = displayValue(test.result_type === 'numeric' && value !== NOT_DONE && value !== '' ? Number(value) : value)
+  return (
+    <div role="group" aria-label={`${test.name_ar} (${test.code}): قيمة تاريخية`} className="rounded-xl bg-mist-50 px-3 py-2.5 text-sm ring-1 ring-navy-800/10">
+      <p className="font-medium text-navy-800/85">
+        {test.name_ar} ({test.code})
+      </p>
+      <p className="mt-1">
+        <bdi dir="ltr" className="tabular-nums">
+          {shown}
+          {test.unit && value !== NOT_DONE ? ` ${test.unit}` : ''}
+        </bdi>
+      </p>
+      <p className="mt-1 text-xs leading-relaxed text-navy-800/60">قيمة تاريخية. أوقفت العيادة إدخال هذا التحليل، فتبقى كما حُفظت ولا تُعدَّل.</p>
+      {error && <p className="mt-1.5 text-xs text-crimson-600">{error}</p>}
+    </div>
+  )
+}
 
 /** حقل نتيجة واحد حسب نوعه في القوائم: رقم بوحدته، أو سلبي/إيجابي/لم يُجرَ، أو نص. تحليل لا تعرفه القوائم: نص كما حُفظ */
 function ResultField({ test }: { test: LabTestDef }) {
   const name = `results.${test.code}`
   const label = `${test.name_ar} (${test.code})`
+  if (test.retired) return <RetiredField test={test} />
+  if (test.result_type === 'numeric' && test.allows_not_done) return <NotDoneNumberField test={test} />
   if (test.result_type === 'numeric')
     return <TextField name={name} label={label} ltr inputMode="decimal" unit={test.unit ?? undefined} placeholder="لم يُسجّل" hint={test.name_en} />
   if (test.result_type === 'qualitative') return <SelectField name={name} label={label} options={QUALITATIVE_OPTIONS} placeholder="لم يُسجّل (لا يُرسل)" hint={test.name_en} />
@@ -166,7 +250,9 @@ export function LabSectionBody({ id, tests, info, emptyError }: BodyProps) {
   const extra: LabTestDef[] = Object.keys(form.getValues('results'))
     .filter((code) => !known.has(code))
     .map((code) => ({ code, name_ar: code, name_en: code, result_type: 'unknown', group: 'other' }))
-  const inSection = (section: SectionId) => tests.filter((test) => sectionOfGroup(test.group) === section)
+  const current = form.getValues('results')
+  // الموقوف (IgG الكلي) لا حقل له إلا إن كانت له قيمة محفوظة في هذا التحليل
+  const inSection = (section: SectionId) => tests.filter((test) => sectionOfGroup(test.group) === section && (!test.retired || (current[test.code] ?? '') !== ''))
   switch (id) {
     case 'info':
       return <InfoSection {...info} />

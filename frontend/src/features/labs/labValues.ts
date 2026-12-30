@@ -20,6 +20,10 @@ export type LabTestDef = {
   sort_order?: Maybe<number>
   max?: Maybe<number>
   group?: Maybe<string>
+  /** أوقفت العيادة إدخاله (IgG الكلي): لا قيمة جديدة، والمحفوظ يُعرض ويبقى كما هو */
+  retired?: Maybe<boolean>
+  /** تحليل رقمي يقبل «لم يُجرَ» (فيتامين D): القيمة 'not_done' لا صفر ولا فراغ */
+  allows_not_done?: Maybe<boolean>
 }
 
 export type LabValue = number | string | null
@@ -75,7 +79,9 @@ export const MIN_DATE = '1950-01-01'
 export const QUALITATIVE = ['negative', 'positive', 'not_done'] as const
 export const QUALITATIVE_LABELS: Record<string, string> = { negative: 'سلبي', positive: 'إيجابي', not_done: 'لم يُجرَ' }
 /** بطاقات آخر النتائج في صفحة التحاليل (ترتيب العرض فقط، والتعريفات من القوائم) */
-export const CARD_CODES = ['WBC', 'HB', 'PLT', 'ANC', 'ALC', 'IGG'] as const
+export const CARD_CODES = ['WBC', 'HB', 'PLT', 'ANC', 'ALC'] as const
+/** «لم يُجرَ»: قيمة محفوظة، وليست صفراً ولا «لم يُسجّل» */
+export const NOT_DONE = 'not_done'
 /** أعمدة سجل التحاليل */
 export const LIST_CODES = ['WBC', 'HB', 'PLT', 'ANC', 'ALC'] as const
 /** السياقات التي يرتبط بها كل نوع ربط، كما في LabPanelRequest (prohibited_unless) */
@@ -108,6 +114,13 @@ export const sortTests = <T extends Pick<LabTestDef, 'code' | 'sort_order'>>(tes
   [...tests].sort((a, b) => (a.sort_order ?? 999) - (b.sort_order ?? 999) || a.code.localeCompare(b.code))
 
 const defOf = (tests: readonly LabTestDef[], code: string) => tests.find((test) => test.code === code)
+
+const hasValue = (value: LabValue | undefined) => value !== undefined && value !== null && value !== ''
+
+/** التحاليل المعروضة لتحاليل المريض: المعتمدة للإدخال، والموقوفة فقط إن كان لها قيمة محفوظة (تاريخية) */
+export function testsInUse<T extends Pick<LabRecord, 'results'>>(tests: readonly LabTestDef[], panels: readonly T[]): LabTestDef[] {
+  return tests.filter((test) => !test.retired || panels.some((panel) => panel.results.some((row) => row.code === test.code && hasValue(row.value))))
+}
 
 /** القيمة المحفوظة كما تُكتب في النموذج: الرقمية بلا أصفار زائدة، والوصفية كما هي */
 function valueText(def: LabTestDef | undefined, value: LabValue): string {
@@ -150,6 +163,9 @@ export function labToForm(record: LabRecord, tests: readonly LabTestDef[]): LabF
 /** قيمة النتيجة في الجسم حسب نوعها في القوائم. تحليل لا تعرفه القوائم يُرسل كما حُفظ (رقماً إن كان رقماً) */
 function resultValue(def: LabTestDef | undefined, raw: string, original: LabValue | undefined): LabValue {
   const trimmed = raw.trim()
+  // الموقوف يُرسل كما حُفظ تماماً (الخادم يقبله كما هو فقط)
+  if (def?.retired && original !== undefined && original !== null && valueText(def, original) === trimmed) return original
+  if (def?.result_type === 'numeric' && trimmed === NOT_DONE && def.allows_not_done) return NOT_DONE
   if (def?.result_type === 'numeric') return Number(asciiDigits(trimmed))
   if (def) return trimmed
   if (typeof original === 'number' && valueText(undefined, original) === trimmed) return original
@@ -196,6 +212,8 @@ export type ValidationContext = {
   contexts: readonly string[]
   /** تعديل سجل قائم: التفسير وحده يكفي ليبقى السجل قابلاً للتعديل (كما في الخادم) */
   existing: boolean
+  /** نتائج النسخة المحفوظة: قيمة تحليل موقوف تُقبل كما حُفظت فقط */
+  saved?: readonly LabResultRow[]
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
@@ -223,6 +241,15 @@ export function validateLab(values: LabFormValues, context: ValidationContext): 
     const def = defOf(context.tests, code)
     const name = def?.name_en ?? code
     if (!def) continue // محفوظ ولا تعرفه القوائم: يُرسل كما هو ويحكم الخادم
+    if (def.retired) {
+      const stored = context.saved?.find((row) => row.code === code)?.value
+      if (stored === undefined || stored === null || valueText(def, stored) !== value) errors[`results.${code}`] = `أوقفت العيادة إدخال ${name}، فلا تُقبل له قيمة جديدة. القيمة المحفوظة سابقاً تبقى كما هي.`
+      continue
+    }
+    if (def.result_type === 'numeric' && value === NOT_DONE) {
+      if (!def.allows_not_done) errors[`results.${code}`] = `قيمة ${name} رقم لا يقل عن صفر.`
+      continue
+    }
     if (def.result_type === 'numeric') {
       const ascii = asciiDigits(value)
       if (LONG_NUMBER.test(ascii)) errors[`results.${code}`] = `${name}: ثلاث منازل عشرية على الأكثر.`
@@ -458,7 +485,8 @@ export function timeline<T extends Dated>(panels: readonly T[], tests: readonly 
   const rows = defs
     .filter((def) => options.group === '' || sectionOfGroup(def.group) === options.group)
     .map((def) => ({ def, values: columns.map((panel) => resultOf(panel, def.code)) }))
-    .filter((row) => !options.recordedOnly || row.values.some((value) => value !== undefined && value !== null))
+    // الموقوف (IgG الكلي) صفاً فقط حين له قيمة تاريخية في المدى
+    .filter((row) => (!options.recordedOnly && !row.def.retired) || row.values.some(hasValue))
   return { columns, rows }
 }
 
@@ -485,14 +513,15 @@ export function compareLabs(first: Pick<LabRecord, 'results'>, second: Pick<LabR
     const numeric = def?.result_type === 'numeric'
     const x = numeric ? numericValue(a) : null
     const y = numeric ? numericValue(b) : null
-    const present = (value: LabValue | undefined) => value !== undefined && value !== null && value !== ''
+    // «لم يُجرَ» في تحليل رقمي ليس رقماً: لا فرق عددي معه، بل «تغيّرت» أو «دون تغيير» نصاً
+    const textual = !numeric || x === null || y === null
     return {
       code,
       def,
       first: a,
       second: b,
       difference: x !== null && y !== null ? Math.round((y - x) * 1000) / 1000 : null,
-      changed: !numeric && present(a) && present(b) ? a !== b : null,
+      changed: textual && hasValue(a) && hasValue(b) ? a !== b : null,
     }
   })
 }

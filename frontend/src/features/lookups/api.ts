@@ -30,6 +30,10 @@ const labTestSchema = z.object({
   max: z.number().nullish(),
   /** قسم التحليل في النموذج والجدول (LabTest::GROUPS): blood | organs | infection | other */
   group: z.string().nullish(),
+  /** أوقفت العيادة إدخاله (LabTest::RETIRED، IgG الكلي): يُعرض المحفوظ فقط */
+  retired: z.boolean().default(false),
+  /** تحليل رقمي يقبل «لم يُجرَ» (LabTest::NOT_DONE، فيتامين D) */
+  allows_not_done: z.boolean().default(false),
 })
 /** manage: صلاحية رفع كل نوع مرفق وحذفه، من الخادم (Attachment::MANAGE) */
 const attachmentLimitsSchema = z.object({ max_kb: z.number(), types: z.array(z.string()), manage: z.record(z.string(), z.string()).default({}) })

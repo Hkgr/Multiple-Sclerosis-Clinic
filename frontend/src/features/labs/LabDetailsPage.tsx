@@ -41,13 +41,15 @@ export default function LabDetailsPage() {
   const alerts = usePatientAlerts(id)
   const status = lab.isError ? toApiError(lab.error).status : null
   const notFound = patientId === null || labId === null || status === 404
-  const forbidden = readDenied || status === 403 || (patient.isError && toApiError(patient.error).status === 403)
+  // التحليل وقائمة التحاليل قراءة واحدة: رفض أيهما (ولو في تحديث خلفي) يخفي التحليل والتنقل بين التحاليل ونافذة الحذف
+  const listDenied = list.isError && toApiError(list.error).status === 403
+  const forbidden = readDenied || status === 403 || listDenied || (patient.isError && toApiError(patient.error).status === 403)
   const manage = can('patients.view') && can('care.manage')
   const deletable = can('patients.view') && can('patients.delete')
   const shown = forbidden ? null : (lab.data ?? null)
   const identity = patient.data ? { id: patient.data.id, full_name: patient.data.full_name, code: patient.data.code } : null
   // القائمة بترتيب الخادم (الأحدث أولاً): «السابق» أقدم و«التالي» أحدث
-  const rows = list.data ?? []
+  const rows = forbidden ? [] : (list.data ?? [])
   const index = rows.findIndex((row) => row.id === labId)
   const older = index >= 0 ? rows[index + 1] : undefined
   const newer = index > 0 ? rows[index - 1] : undefined
@@ -215,7 +217,7 @@ function LabDetails({ lab, patientId, sameDay }: { lab: Lab; patientId: number; 
           .map((group) => (
             <Block key={group} title={GROUP_TITLES[group]}>
               {(groups.get(group) ?? []).map(({ def, code, value }) => (
-                <Item key={code} label={def ? `${def.name_ar} (${code})` : code}>
+                <Item key={code} label={def ? `${def.name_ar} (${code})${def.retired ? ' · قيمة تاريخية' : ''}` : code}>
                   {displayValue(value) === null ? null : (
                     <bdi dir={typeof value === 'number' ? 'ltr' : 'auto'} className="tabular-nums">
                       {displayValue(value)}
