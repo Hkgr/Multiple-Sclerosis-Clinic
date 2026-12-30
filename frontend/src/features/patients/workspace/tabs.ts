@@ -1,5 +1,5 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from 'react'
-import { Activity, Baby, CalendarClock, ClipboardList, Droplets, FlaskConical, IdCard, LayoutDashboard, Paperclip, Pill, Stethoscope, Syringe, TestTubes, type LucideIcon } from 'lucide-react'
+import { Activity, Baby, CalendarClock, ClipboardList, Droplets, FlaskConical, IdCard, LayoutDashboard, Paperclip, Pill, Stethoscope, Syringe, TestTubes, Zap, type LucideIcon } from 'lucide-react'
 import type { PatientRecord } from '../records/api'
 
 /**
@@ -35,6 +35,7 @@ export const WORKSPACE_TABS: WorkspaceTab[] = [
     Component: lazy(() => import('../../pregnancy/PregnancyTab')),
     visibleFor: (patient) => patient.sex === 'female',
   },
+  { path: 'relapses', label: 'الانتكاسات', icon: Zap, Component: lazy(() => import('../../relapses/RelapsesTab')) },
   { path: 'diagnostic-tests', label: 'الفحوص التشخيصية', icon: FlaskConical, Component: lazy(() => import('./tabs/DiagnosticTestsTab')) },
   { path: 'assessments', label: 'التقييم العصبي وEDSS', icon: Activity, Component: lazy(() => import('./tabs/AssessmentsTab')) },
   { path: 'attachments', label: 'المرفقات', icon: Paperclip, Component: lazy(() => import('./tabs/AttachmentsTab')) },

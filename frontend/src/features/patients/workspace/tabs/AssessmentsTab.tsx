@@ -255,6 +255,11 @@ export default function AssessmentsTab() {
                                 فتح جلسة التسريب
                               </Link>
                             )}
+                            {present(assessment.relapse_id) && (
+                              <Link to={`/patients/${patient.id}/relapses#relapse-${assessment.relapse_id}`} className="text-xs font-medium text-myelin-600 underline-offset-2 hover:underline">
+                                فتح سجل الانتكاسة
+                              </Link>
+                            )}
                           </div>
                           <p className="text-xs text-navy-800/60">الفاحص: {assessment.assessor?.name ?? 'لم يُسجَّل'}</p>
                         </div>

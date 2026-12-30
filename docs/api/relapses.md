@@ -1,0 +1,112 @@
+# API: الانتكاسات (5.1)
+
+سجل لكل انتكاسة، بلا حد لعددها، ويُسمح بأكثر من انتكاسة في اليوم نفسه. الجداول موجودة منذ المرحلة الأولى (`relapses`, `relapse_systems`, `relapse_triggers`, `relapse_treatments`)، ولا migration جديدة.
+
+| المسار | الصلاحية | الوصف |
+|---|---|---|
+| `GET /api/patients/{patient}/relapses` | `patients.view` | القائمة: الأحدث بدءاً (`onset_date`) ثم الأحدث تسجيلاً (`id`) |
+| `GET /api/patients/{patient}/relapses/{relapse}` | `patients.view` | سجل واحد |
+| `POST /api/patients/{patient}/relapses` | `clinical.manage` | تسجيل. يقبل `Idempotency-Key` |
+| `PUT /api/patients/{patient}/relapses/{relapse}` | `clinical.manage` | تعديل كامل، مع `revision` |
+| `DELETE /api/patients/{patient}/relapses/{relapse}?revision=…` | `patients.delete` | حذف مؤرشف (soft delete) مع تقييمه المرتبط |
+
+- المسارات بـ `scopeBindings`: انتكاسة مريض آخر = 404.
+- الصلاحيات من الخادم وحده، وتوزيع الأدوار لم يتغير: الطبيب ومدخل البيانات يسجّلان ويعدّلان، والمدير وحده يحذف، والممرض يقرأ فقط، والباحث لا يقرأ.
+
+## السجل
+
+```json
+{
+  "id": 12, "onset_date": "2026-06-01", "assessment_date": "2026-06-03",
+  "new_symptoms": "…", "objective_signs": "…", "lasted_24h": "yes",
+  "pseudo_relapse": "unclear", "severity": "moderate",
+  "affected_daily_activities": true, "hospitalized": false,
+  "treatment_id": 5, "treatment_name": "Ocrelizumab", "treatment_start_date": "2024-01-01", "treatment_stop_date": null, "treatment_deleted": false,
+  "treatment_response": "partial", "sequelae_3m": "unknown", "improvement_date": "2026-06-10", "recovery_date": null,
+  "edss_before": 2.0, "edss_during": 3.5, "mri_done": null, "notes": null,
+  "systems": [{ "neuro_system": "visual", "details": null }, { "neuro_system": "other", "details": "…" }],
+  "triggers": [{ "trigger_factor": "infection_fever", "details": null }],
+  "therapies": [{ "therapy": "iv_methylprednisolone", "dose_mg_per_day": 1000.0, "duration_days": 5, "details": null }],
+  "assessment_id": 340, "assessment_has_other_findings": false,
+  "revision": "64 حرفاً"
+}
+```
+
+| الحقل | النوع والقاعدة |
+|---|---|
+| `onset_date` | مطلوب. تاريخ ماضٍ (قواعد التواريخ القائمة) |
+| `assessment_date` | اختياري، ماضٍ. لازم مع `edss_during`. لا يُملأ تلقائياً. لا قاعدة جديدة بينه وبين `onset_date` |
+| `new_symptoms`, `objective_signs`, `notes` | نص حتى 5000 |
+| `lasted_24h`, `sequelae_3m` | `yes_no_unknown` |
+| `pseudo_relapse` | `yes_no_unclear`. لا يُستنتج |
+| `severity` | `severity` (خفيف/متوسط/شديد) |
+| `affected_daily_activities`, `hospitalized`, `mri_done` | `true` / `false` / `null` (غير مسجّل، لا يُحوَّل إلى `false`) |
+| `treatment_id` | علاج من علاجات المريض نفسه (`treatments`). اختياري. انظر «العلاج وقت الانتكاسة» |
+| `treatment_response` | `relapse_response` |
+| `improvement_date`, `recovery_date` | ماضيان، ولا يسبقان `onset_date` (422 `improvement_before_onset` / `recovery_before_onset`) |
+| `edss_before` | 0، أو 1.0 إلى 10.0 بخطوة 0.5 (`FormRules::edss`). 0.5 مرفوض |
+| `edss_during` | القاعدة نفسها. يُحفظ في التقييم العصبي المرتبط |
+| `systems[]` | `neuro_system` من `neuro_system`، و`details` حتى 255 |
+| `triggers[]` | `trigger_factor` من `relapse_trigger`، و`details` حتى 255 |
+| `therapies[]` | `therapy` من `relapse_therapy`، و`dose_mg_per_day` (0 إلى 9999999.9، منزلة عشرية واحدة)، و`duration_days` (0 إلى 65535)، و`details` حتى 255. كلها اختيارية |
+| `treatment_name`, `treatment_*_date`, `treatment_deleted`, `assessment_id`, `assessment_has_other_findings`, `revision` | للعرض، لا تُرسل (عدا `revision` في التعديل) |
+
+### الاختيار المتعدد
+
+- كل قائمة تُرسل كاملة، ولا تكرار فيها (`distinct`). قائمة غير مرسلة في الإنشاء = فارغة. القائمة الفارغة = غير مسجّل.
+- `none` («لا يوجد») في `triggers` و`therapies` لا يُجمع مع خيار آخر: 422 `relapse_none_exclusive`. ولا يحمل جرعة أو مدة أو تفاصيل: 422 `relapse_none_details`.
+- `details` اختيارية لكل خيار، ومنها «آخر».
+- الجرعة والمدة لكل علاج على حدة. لا قيم افتراضية، ولا توصيات، ولا حساب بالوزن، ولا تُنسخ قيمة بين علاجين.
+- `plex` و`ivig`: لا تقبل جرعة جديدة بوحدة ملغ/يوم (422 `relapse_dose_unit`). قيمة محفوظة سابقاً تُقبل كما هي، فلا يضيع شيء تاريخي.
+- الوريدي هو ميثيل بريدنيزولون وحده (`iv_methylprednisolone`). لم تُضف خيارات وريدية جديدة.
+- تغيير القوائم يُكتب في سجل التدقيق مع قيمها السابقة (`Audited::replaceList`).
+
+### العلاج وقت الانتكاسة (`treatment_id`)
+
+- ربط جديد يلزمه علاج غير محذوف للمريض نفسه، وإلا 422 `relapse_treatment_unavailable`. يُعاد التحقق بعد قفل المريض، فعلاج حُذف أثناء الطلب لا يُربط.
+- الارتباط المحفوظ يبقى إن حُذف العلاج لاحقاً: `treatment_deleted: true` مع اسمه وتواريخه.
+- لا يُفترض العلاج الحالي، ولا يتغير سجل العلاجات.
+
+## EDSS والتقييم المرتبط
+
+- `edss_before`: قيمة على السجل نفسه (`relapses.edss_before`)، لا تقييم مستقل.
+- `edss_during`: في `neuro_assessments` بسياق `relapse` و`relapse_id` و`patient_id`، وبتاريخ `assessment_date`. تقييم واحد لكل انتكاسة، ويُحدَّث عند التعديل ولا يُنشأ غيره.
+  - بلا EDSS ولا تقييم سابق: لا يُنشأ تقييم فارغ.
+  - مسح EDSS: تبقى بقية نتائج التقييم. صار التقييم فارغاً كله: يُؤرشف (آلية `Assessments` القائمة).
+  - للتقييم نتائج أخرى ومسح `assessment_date`: 422 `relapse_assessment_date_needed`.
+- يظهر في تبويب التقييمات ومنحنى EDSS (`v_edss_history`) والملخص.
+- مسارات التقييم المستقلة ترفض تعديله أو حذفه: 409 (يُعدَّل من الانتكاسة فقط).
+- حذف الانتكاسة يؤرشف تقييمها المرتبط وحده، ويبقى سجل التدقيق.
+
+## التزامن والإعادة
+
+- `revision`: بصمة SHA-256 للسجل وقوائمه الثلاث (بالجرعات والمدد والتفاصيل) وتقييمه المرتبط، بترتيب وتمثيل ثابتين (`null` و`false` و`0` مختلفة). تُحسب من النسخة المعروضة، وتُقارن بعد القفل.
+- التعديل والحذف ببصمة قديمة: 409 `{ "reason": "relapse_changed" }` ولا كتابة، ولو كان التغيير في قائمة أو في التقييم وحده.
+- الأقفال: المريض ثم الانتكاسة، وإعادة القراءة بعد القفل. كل الكتابة (السجل، القوائم، التقييم، التدقيق) في معاملة واحدة، وأي خطأ يلغيها كلها.
+- `created_by` لا يتغير عند التعديل.
+- `Idempotency-Key` في الإنشاء:
+  - المفتاح نفسه والجسم نفسه = الرد الأول مع `Idempotent-Replayed: true`، بلا انتكاسة أو تقييم أو تدقيق مكرر.
+  - المفتاح نفسه بجسم آخر = 422 (`idempotency_key`).
+  - سجل حُذف بعد إنشائه = 409 `deleted`.
+
+## الملخص والتنبيهات
+
+- `v_patient_summary` و`PatientSummary` لم تتغير: الانتكاسة الكاذبة (`pseudo_relapse = yes`) تظهر في السجل ولا تُحتسب في `recorded_last_12m` ولا في `last_onset_date`. `unclear` وغير المسجّل يُحتسبان، والمحذوف لا يُحتسب. «آخر 12 شهراً» بتوقيت العيادة.
+- `relapse_unassessed` (قائم): انتكاسة غير محذوفة، بلا `assessment_date`، ليست كاذبة، خلال `config('alerts.relapse_days')` (90). كل كتابة تستدعي `AlertService::refreshPatient`، فيتحدّث التنبيه عند: الإنشاء دون تقييم، وإضافة التاريخ أو مسحه، وتغيير `pseudo_relapse` أو `onset_date`، والحذف.
+
+## أمثلة
+
+```http
+POST /api/patients/41/relapses
+Idempotency-Key: 6f1c…
+{ "onset_date": "2026-06-01", "triggers": [{ "trigger_factor": "none", "details": null }] }
+```
+
+```http
+PUT /api/patients/41/relapses/12
+{ …كل الحقول…, "assessment_date": "2026-06-03", "edss_during": 3.5, "revision": "…" }
+```
+
+```http
+DELETE /api/patients/41/relapses/12?revision=…
+```
