@@ -12,7 +12,7 @@ const VIEWER = ['patients.view', 'reports.view']
 const PATIENT = 21
 const GROUPS = { WBC: 'blood', HB: 'blood', PLT: 'blood', ANC: 'blood', ALC: 'blood', IGG: 'blood', ALT: 'organs', AST: 'organs', CREATININE: 'organs', VIT_D: 'organs', VIT_B12: 'organs', TSH: 'organs' }
 const MAX = { WBC: 1000, ANC: 1000, ALC: 1000, HB: 30, PLT: 5000, IGG: 150, CREATININE: 40 }
-/** تعريفات التحاليل كما في reference_data وLookupController (21 تحليلاً، مع المجموعة وأكبر قيمة للوحدة) */
+/** تعريفات التحاليل كما في reference_data وLookupController (21 صفاً: 20 للإدخال، وIgG الكلي موقوف بقرار المشفى، وفيتامين D يقبل «لم يُجرَ») */
 const LAB_TESTS = [
   ['WBC', 'الكريات البيض', 'WBC', '×10³/µL', 1], ['HB', 'الخضاب', 'Hemoglobin', 'g/dL', 2], ['PLT', 'الصفيحات', 'Platelets', '×10³/µL', 3],
   ['ANC', 'العدلات', 'Absolute neutrophil count', '×10³/µL', 4], ['ALC', 'اللمفاويات', 'Absolute lymphocyte count', '×10³/µL', 5], ['IGG', 'الغلوبولين المناعي IgG', 'Immunoglobulin G', 'g/L', 6],
@@ -23,6 +23,7 @@ const LAB_TESTS = [
   ['TB_TUBERCULIN', 'فحص السل - توبركولين', 'TB - tuberculin test', null, 22], ['TB_CHEST_XRAY', 'فحص السل - صورة الصدر', 'TB - chest X-ray', null, 23], ['VZV_IGG', 'أضداد الحماق', 'VZV IgG', null, 24],
 ].map(([code, name_ar, name_en, unit, sort_order], index) => ({
   id: index + 1, code, name_ar, name_en, unit, sort_order, result_type: unit ? 'numeric' : 'qualitative', max: unit ? (MAX[code] ?? 100000) : null, group: GROUPS[code] ?? 'infection',
+  retired: code === 'IGG', allows_not_done: code === 'VIT_D',
 }))
 const ORDER = Object.fromEntries(LAB_TESTS.map((item) => [item.code, item.sort_order]))
 
@@ -163,9 +164,9 @@ test('add from the tab: numbers with zero, decimals and Arabic digits, qualitati
     await page.getByText('لا تحاليل مسجّلة لهذا المريض.').waitFor()
     await page.getByRole('link', { name: 'إضافة تحليل', exact: true }).click()
     await page.getByRole('heading', { level: 1, name: 'إضافة تحليل' }).waitFor()
-    // 21 تحليلاً من القوائم، بأنواعها
-    for (const item of LAB_TESTS) await result(page, item.code).waitFor()
-    assert.equal(await page.locator('input[name^="results."]').count(), 12)
+    // 20 تحليلاً للإدخال من القوائم، بأنواعها (IgG الكلي موقوف فلا حقل له)
+    for (const item of LAB_TESTS.filter((test) => !test.retired)) await result(page, item.code).waitFor()
+    assert.equal(await page.locator('input[name^="results."]').count(), 11)
     assert.equal(await page.locator('select[name^="results."]').count(), 9)
     await label(page, 'السياق').selectOption('routine')
     await result(page, 'WBC').fill('٥٫٢')
@@ -336,7 +337,7 @@ test('uncertain: a create is resent with the same key and body and returns the s
     assert.equal(server.state.rows.size, 3, 'saved once')
 
     await openForm(page, 'labs/401/edit')
-    await result(page, 'IGG').fill('9')
+    await result(page, 'TSH').fill('3')
     server.state.putPlan.push('saved-abort')
     await save(page, 'حفظ التعديلات').click()
     await page.getByText('حفظ التعديلات غير مؤكد.').waitFor()
@@ -478,6 +479,221 @@ test('infusion details: one linked lab opens or edits directly, several are list
     assert.equal(await label(page, 'تاريخ التحليل').inputValue(), addDays(today, -10))
     await page.getByText(/لهذه الجلسة تحليل مسجّل مرتبطة بها أو في يومها/).waitFor()
     assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+/* ───────────── جولة التصحيح: قرارات المشفى، والارتباط عند فشل التحميل، ورفض القراءة، والرابط ───────────── */
+
+test('hospital decisions: total IgG has no field for new labs and stays read-only and resent when historic; vitamin D takes a number or not done', async () => {
+  const historic = panel({ id: 420, context: 'routine', treatment_id: null, treatment: null, recent_infection: null, recent_infection_details: null, other_tests: null, results: [{ code: 'WBC', value: 5 }, { code: 'IGG', value: 9.5 }] })
+  const server = labServer({ rows: [historic] })
+  const { context, page, calls, errors } = await pageFor({ api: server.api })
+  try {
+    await openForm(page)
+    assert.equal(await result(page, 'IGG').count(), 0, 'no total IgG field for a new lab')
+    await result(page, 'VZV_IGG').waitFor()
+    await label(page, 'السياق').selectOption('routine')
+    await result(page, 'VIT_D').fill('0')
+    await page.getByLabel('«لم يُجرَ» لـ VIT_D').check()
+    assert.equal(await result(page, 'VIT_D').isDisabled(), true)
+    await save(page).click()
+    await page.waitForURL(new RegExp(`/patients/${PATIENT}/labs/500$`))
+    assert.deepEqual(results(requestsTo(calls, 'createLab')[0].json), [['VIT_D', 'not_done']], 'not done, never zero')
+    await save(page).waitFor({ state: 'detached' })
+    await page.getByText('لم يُجرَ', { exact: true }).waitFor()
+
+    await openForm(page, 'labs/420/edit')
+    const igg = page.getByRole('group', { name: /\(IGG\): قيمة تاريخية/ })
+    await igg.getByText('9.5 g/L').waitFor()
+    assert.equal(await igg.locator('input').count(), 0, 'read-only')
+    await page.getByLabel(/^التفسير والمراجعة/).fill('تفسير اصطناعي')
+    await save(page, 'حفظ التعديلات').click()
+    await page.waitForURL(new RegExp(`/patients/${PATIENT}/labs/420$`))
+    assert.deepEqual(results(requestsTo(calls, 'updateLab')[0].json), [['WBC', 5], ['IGG', 9.5]], 'the historic value is resent as saved')
+    await page.getByText(/\(IGG\) · قيمة تاريخية/).waitFor()
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('chart choice stays in page memory: no test name in the URL, and an old link with one is cleaned', async () => {
+  const server = labServer()
+  const { context, page, errors } = await pageFor({ api: server.api })
+  try {
+    await page.goto(`${base}/patients/${PATIENT}/labs?view=chart&test=HB`)
+    await page.waitForURL(new RegExp(`/labs\\?view=chart$`))
+    const choice = page.locator('section[aria-labelledby="lab-chart"] select').first()
+    assert.equal(await choice.inputValue(), 'WBC', 'the old test parameter is ignored')
+    await choice.selectOption('HB')
+    await page.locator('svg circle[role="img"]').first().waitFor()
+    assert.equal(new URL(page.url()).search, '?view=chart')
+    assert.equal(await choice.locator('option[value="IGG"]').count(), 0, 'no retired test without a historic value')
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('link loading: a failed session list blocks saving until a retry, then the session id and its date are sent', async () => {
+  const server = labServer()
+  let failing = true
+  const api = { ...server.api, infusions: () => (failing ? { status: 500, json: { message: 'عطل اصطناعي' } } : { status: 200, json: { data: INFUSIONS } }) }
+  const { context, page, calls, errors } = await pageFor({ api })
+  try {
+    await page.goto(`${base}/patients/${PATIENT}/labs/new?infusion=70`)
+    await page.getByText(/تعذّر تحميل جلسات التسريب اللازمة لربط التحليل/).waitFor()
+    assert.equal(await save(page).count(), 0, 'no form and no save before the session is known')
+    failing = false
+    await page.getByRole('button', { name: 'إعادة المحاولة' }).click()
+    await page.getByRole('heading', { level: 1, name: 'إضافة تحليل' }).waitFor()
+    assert.equal(await label(page, 'جلسة التسريب المرتبطة').inputValue(), '70')
+    assert.equal(await label(page, 'تاريخ التحليل').inputValue(), addDays(today, -10), 'the session date, not today')
+    await result(page, 'WBC').fill('5')
+    await save(page).click()
+    await page.waitForURL(new RegExp(`/patients/${PATIENT}/labs/500$`))
+    const posts = requestsTo(calls, 'createLab')
+    assert.equal(posts.length, 1)
+    assert.deepEqual([posts[0].json.context, posts[0].json.infusion_id, posts[0].json.panel_date], ['infusion', 70, addDays(today, -10)])
+    assert.deepEqual(errors.filter((text) => !/500|Failed/.test(text)), [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('link loading: a failed treatment list blocks saving until a retry, then that treatment is sent', async () => {
+  const server = labServer()
+  let failing = true
+  const api = { ...server.api, treatments: () => (failing ? { status: 500, json: { message: 'عطل اصطناعي' } } : { status: 200, json: { data: TREATMENTS } }) }
+  const { context, page, calls, errors } = await pageFor({ api })
+  try {
+    await page.goto(`${base}/patients/${PATIENT}/labs/new?treatment=40`)
+    await page.getByText(/تعذّر تحميل علاجات المريض اللازمة لربط التحليل/).waitFor()
+    assert.equal(await save(page).count(), 0)
+    failing = false
+    await page.getByRole('button', { name: 'إعادة المحاولة' }).click()
+    await page.getByRole('heading', { level: 1, name: 'إضافة تحليل' }).waitFor()
+    assert.equal(await label(page, 'العلاج المرتبط').inputValue(), '40')
+    await result(page, 'HB').fill('12')
+    await save(page).click()
+    await page.waitForURL(new RegExp(`/patients/${PATIENT}/labs/500$`))
+    const post = requestsTo(calls, 'createLab')[0].json
+    assert.deepEqual([post.context, post.treatment_id], ['pre_treatment', 40])
+    assert.deepEqual(errors.filter((text) => !/500|Failed/.test(text)), [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('link gone or conflicting: no save without an explicit choice, and a link naming both a treatment and a session is refused', async () => {
+  const server = labServer()
+  const { context, page, calls, errors } = await pageFor({ api: server.api })
+  try {
+    await page.goto(`${base}/patients/${PATIENT}/labs/new?treatment=40&infusion=70`)
+    await page.getByText('رابط الإضافة يحدد علاجاً وجلسة تسريب معاً.').waitFor()
+    assert.equal(await save(page).count(), 0)
+
+    await page.goto(`${base}/patients/${PATIENT}/labs/new?infusion=99`)
+    await page.getByText(/جلسة التسريب التي فُتح منها النموذج لم تعد متاحة/).waitFor()
+    await result(page, 'WBC').fill('5')
+    await save(page).click()
+    await page.getByText(/لا يُحفظ التحليل قبل ذلك/).waitFor()
+    await page.waitForTimeout(300)
+    assert.equal(requestsTo(calls, 'createLab').length, 0, 'no silent save without the link')
+    await page.getByRole('button', { name: 'متابعة دون ربط' }).click()
+    await save(page).click()
+    await page.waitForURL(new RegExp(`/patients/${PATIENT}/labs/500$`))
+    const post = requestsTo(calls, 'createLab')[0].json
+    assert.deepEqual([post.context, post.infusion_id], ['infusion', null], 'unlinked only after the explicit choice')
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('background refresh: retrying a failed list keeps every value already entered', async () => {
+  const server = labServer()
+  let failing = true
+  const api = { ...server.api, treatments: () => (failing ? { status: 500, json: { message: 'عطل اصطناعي' } } : { status: 200, json: { data: TREATMENTS } }) }
+  const { context, page, errors } = await pageFor({ api })
+  try {
+    await openForm(page)
+    await label(page, 'السياق').selectOption('routine')
+    await result(page, 'WBC').fill('5.5')
+    await result(page, 'HIV').selectOption('negative')
+    const banner = page.getByText(/تعذّر تحميل علاجات المريض، فلا يمكن اختيار ارتباط جديد بها الآن/)
+    await banner.waitFor()
+    failing = false
+    await page.getByRole('button', { name: 'إعادة المحاولة' }).click()
+    await banner.waitFor({ state: 'detached' })
+    await label(page, 'السياق').selectOption('pre_treatment')
+    await label(page, 'العلاج المرتبط').locator('option[value="40"]').waitFor({ state: 'attached' })
+    assert.deepEqual([await result(page, 'WBC').inputValue(), await result(page, 'HIV').inputValue()], ['5.5', 'negative'], 'nothing reset')
+    assert.deepEqual(errors.filter((text) => !/500|Failed/.test(text)), [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('read denied: a background 403 hides the list, the treatment labs and the delete dialog; a 403 while verifying an edit or a delete hides the data', async () => {
+  const server = labServer()
+  let denied = false
+  const deny = (handler) => (route) => (denied ? { status: 403, json: { message: 'غير مسموح.' } } : handler(route))
+  const api = { ...server.api, labs: deny(server.api.labs), lab: deny(server.api.lab) }
+  const { context, page, calls } = await pageFor({ api })
+  try {
+    // القائمة محمّلة، ثم 403 في تحديث خلفي (العودة إلى التبويب ونسختها في الذاكرة)
+    await page.goto(`${base}/patients/${PATIENT}/labs`)
+    await page.getByRole('link', { name: /^تعديل تحليل/ }).first().waitFor()
+    await page.getByRole('link', { name: 'نظرة عامة', exact: true }).first().click()
+    // التنقل انتقالي: ينتظر حتى يُزال التبويب فعلاً، فالعودة تنشئه من جديد بنسخة الذاكرة وتحديث خلفي
+    await page.locator('section[aria-labelledby="latest-labs"]').waitFor({ state: 'detached' })
+    denied = true
+    await page.getByRole('link', { name: 'التحاليل المخبرية', exact: true }).first().click()
+    await page.getByText('لا تملك صلاحية الاطلاع على تحاليل هذا المريض.').waitFor()
+    assert.equal(await page.getByRole('link', { name: /^تعديل تحليل/ }).count(), 0)
+    assert.equal(await page.locator('section[aria-labelledby="latest-labs"]').count(), 0)
+
+    // تحاليل العلاج محمّلة في الذاكرة، ثم 403
+    denied = false
+    await page.goto(`${base}/patients/${PATIENT}/treatments/40`)
+    const block = page.locator('[aria-labelledby="treatment-labs"]')
+    await block.getByText('1 تحليل مرتبط بهذا العلاج.').waitFor()
+    await page.getByRole('link', { name: 'العودة إلى العلاجات الدوائية' }).click()
+    await block.waitFor({ state: 'detached' })
+    denied = true
+    await page.goBack()
+    await block.getByText('لا تملك صلاحية الاطلاع على تحاليل هذا المريض.').waitFor()
+    assert.equal(await block.getByRole('link').count(), 0, 'no record links, dates or add from a cached copy')
+
+    // تحقق التعديل غير المؤكد يلقى 403
+    denied = false
+    await openForm(page, 'labs/401/edit')
+    await result(page, 'TSH').fill('3')
+    server.state.putPlan.push('abort')
+    await save(page, 'حفظ التعديلات').click()
+    await page.getByText('حفظ التعديلات غير مؤكد.').waitFor()
+    denied = true
+    await page.getByRole('button', { name: 'التحقق من النتيجة' }).click()
+    await page.getByRole('heading', { name: 'لا تملك صلاحية الاطلاع على تحاليل هذا المريض' }).waitFor()
+    assert.equal(await save(page, 'حفظ التعديلات').count(), 0)
+
+    // تحقق الحذف غير المؤكد يلقى 403: تُغلق النافذة وتُخفى البيانات
+    denied = false
+    await page.goto(`${base}/patients/${PATIENT}/labs/402`)
+    await page.getByRole('button', { name: 'حذف التحليل' }).click()
+    const dialog = page.locator('dialog[open]')
+    server.state.deletePlan.push('abort')
+    await dialog.getByRole('button', { name: 'حذف التحليل' }).click()
+    await dialog.getByText('لم يصل رد مؤكد من الخادم، وقد يكون التحليل حُذف.').waitFor()
+    denied = true
+    await dialog.getByRole('button', { name: 'التحقق من النتيجة' }).click()
+    await page.getByText('لا تملك صلاحية الاطلاع على هذا التحليل.').waitFor()
+    assert.equal(await page.locator('dialog[open]').count(), 0, 'the dialog closes')
+    assert.equal(await page.getByText('5.2').count(), 0, 'no lab values left on screen')
+    assert.equal(requestsTo(calls, 'deleteLab').length, 1, 'the verification never deletes')
   } finally {
     await context.close()
   }
@@ -663,7 +879,7 @@ test('live labs: create from the UI, the session CBC edited from labs and from t
     const sameDay = page.getByRole('alert').filter({ hasText: /^لهذه الجلسة / })
     await sameDay.waitFor()
     await sameDay.locator(`a[href$="/labs/${panelId}"]`).waitFor()
-    await result(page, 'IGG').fill('8.5')
+    await result(page, 'TSH').fill('2.5')
     await save(page).click()
     await page.getByText('حُفظ التحليل.').waitFor()
     const extraId = Number(page.url().split('/').pop())

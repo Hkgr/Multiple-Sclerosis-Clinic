@@ -33,9 +33,19 @@
 
 - `context` من `lab_context`. `treatment_id` مع `pre_treatment` فقط، و`infusion_id` مع `infusion` فقط.
 - `recent_infection_details` مع `recent_infection = true` فقط.
-- قائمة التحاليل من `data.lab_tests` في `/lookups`: لكل تحليل `code` و`unit` و`result_type` و`max` و`group` (`blood` أو `organs` أو `infection` أو `other`). المجموعة لترتيب الشاشة فقط، وليست تصنيفاً طبياً.
-  - `numeric`: `value` رقم من 0 إلى `max`.
+- قائمة التحاليل من `data.lab_tests` في `/lookups`: لكل تحليل `code` و`unit` و`result_type` و`max` و`group` (`blood` أو `organs` أو `infection` أو `other`) و`retired` و`allows_not_done`. المجموعة لترتيب الشاشة فقط، وليست تصنيفاً طبياً.
+  - `numeric`: `value` رقم من 0 إلى `max`. ومع `allows_not_done` تُقبل أيضاً `"not_done"`.
   - `qualitative`: `value` من `test_result` (`negative`, `positive`, `not_done`).
+- **قرارات المشفى** (رد المشفى على استفسارات السجل):
+  - حُذف من الإدخال CD19 وCD20 وIgM الكلي وIgG الكلي. الثلاثة الأولى لم تكن في القائمة أصلاً.
+  - **IgG الكلي (`IGG`)** `retired: true`: 422 `labs.test_retired` لأي قيمة جديدة. الصف المرجعي يبقى لنتائج تاريخية، فالقائمة 21 صفاً و20 منها للإدخال. الإيقاف في الكود (`LabTest::RETIRED`)، فإعادة تشغيل `ReferenceDataSeeder` لا تعيد إتاحته.
+  - القيمة التاريخية تُقبل في `PUT` كما حُفظت فقط، وإن لم تُرسل تبقى في السجل ولا تُحذف. تغييرها يُرفض بـ 422.
+  - `VZV_IGG` (أضداد الحماق) تحليل آخر، ويبقى متاحاً.
+  - **فيتامين D (`VIT_D`)** `allows_not_done: true`. للنتيجة ثلاث حالات:
+    - رقم (والصفر رقم) في `numeric_value`.
+    - `"not_done"` في `qualitative_result`، ويبقى `numeric_value` فارغاً. لا صفر ولا قيمة سالبة ولا نص في عمود رقمي، والقيود الحالية تسمح بذلك فلا هجرة.
+    - غياب النتيجة = لم يُسجّل.
+  - «لم يُجرَ» لا تدخل `v_latest_labs` ولا التنبيهات ولا المخطط ولا أي فرق عددي. تحليل رقمي آخر يرفض `"not_done"`.
 - أرسل التحاليل المملوءة فقط. التحليل غير المرسل = غير مسجّل، وفي `PUT` يُحذف إن كان موجوداً.
 - **فحص الوحدة:** `max` ليس حداً طبياً، بل يكشف خطأ الوحدة (خضاب 120 بدل 12). ومع WBC يُرفض ANC أو ALC أكبر منه (800 بدل 0.8). خطأ القيمة يرجع على `results.{رقم السطر}.value`.
 - إدخال WBC يُغلق تنبيه «بانتظار CBC» إذا كان خلال 30 يوماً قبل التسريب.

@@ -19,6 +19,7 @@ import {
   NO_LIST_FILTERS,
   sameDayIndex,
   sectionOf,
+  testsInUse,
   timeline,
   toLabPayload,
   validateLab,
@@ -208,4 +209,59 @@ test('chart: only recorded numbers in range, real dates, same-day points marked,
   const axis = axisFor([4.2, 5])
   assert.ok(axis.min <= 4.2 && axis.max >= 5 && axis.ticks.length >= 2)
   assert.deepEqual(axisFor([7]).ticks.includes(7) || axisFor([7]).min < 7, true)
+})
+
+/* ───────────── قرارات المشفى: إيقاف IgG الكلي، و«لم يُجرَ» لفيتامين D ───────────── */
+
+const HOSPITAL = [
+  ...TESTS,
+  { code: 'IGG', name_ar: 'IgG الكلي', name_en: 'Immunoglobulin G', unit: 'g/L', result_type: 'numeric', sort_order: 6, max: 150, group: 'blood', retired: true },
+  { code: 'VIT_D', name_ar: 'فيتامين D', name_en: 'Vitamin D 25-OH', unit: 'ng/mL', result_type: 'numeric', sort_order: 13, max: 100000, group: 'organs', allows_not_done: true },
+  { code: 'VZV_IGG', name_ar: 'أضداد الحماق', name_en: 'VZV IgG', unit: null, result_type: 'qualitative', sort_order: 24, max: null, group: 'infection' },
+]
+const HCONTEXT = { ...CONTEXT, tests: HOSPITAL }
+
+test('total IgG is retired: a new value is refused, a saved value is resent exactly and kept, it shows only where recorded, VZV_IGG stays open', () => {
+  const fresh = emptyLabForm({ panel_date: TODAY, context: 'routine', results: { IGG: '9', VZV_IGG: 'positive' } })
+  assert.match(validateLab(fresh, HCONTEXT)['results.IGG'], /أوقفت العيادة/)
+  assert.equal(validateLab({ ...fresh, results: { VZV_IGG: 'positive' } }, HCONTEXT)['results.VZV_IGG'], undefined)
+
+  const saved = record({ results: [{ code: 'WBC', value: 5 }, { code: 'IGG', value: 9.5 }] })
+  const values = { ...labToForm(saved, HOSPITAL), interpretation: 'تفسير اصطناعي' }
+  assert.deepEqual(validateLab(values, { ...HCONTEXT, existing: true, saved: saved.results }), {})
+  assert.deepEqual(toLabPayload(values, HOSPITAL, { revision: REV, saved: saved.results }).results, saved.results, 'the historic value is resent unchanged')
+  assert.match(validateLab({ ...values, results: { ...values.results, IGG: '10' } }, { ...HCONTEXT, existing: true, saved: saved.results })['results.IGG'], /أوقفت العيادة/)
+
+  assert.deepEqual(testsInUse(HOSPITAL, [record()]).map((test) => test.code).includes('IGG'), false, 'not offered for new entry or filters')
+  assert.equal(testsInUse(HOSPITAL, [saved]).some((test) => test.code === 'IGG'), true)
+  assert.equal(sectionOf('results.IGG', HOSPITAL), 'blood', 'never moved to other results')
+  const rows = (panels) => timeline(panels, HOSPITAL, { from: '', to: '', group: '', recordedOnly: false }).rows.map((row) => row.def.code)
+  assert.equal(rows([record()]).includes('IGG'), false)
+  assert.equal(rows([saved]).includes('IGG'), true)
+})
+
+test('vitamin D: a number, zero, not_done and not recorded stay distinct; not_done is never charted, a number difference or zero', () => {
+  const form = (value) => emptyLabForm({ panel_date: TODAY, context: 'routine', results: { VIT_D: value } })
+  assert.deepEqual(toLabPayload(form('31.5'), HOSPITAL).results, [{ code: 'VIT_D', value: 31.5 }])
+  assert.deepEqual(toLabPayload(form('0'), HOSPITAL).results, [{ code: 'VIT_D', value: 0 }])
+  assert.deepEqual(toLabPayload(form('not_done'), HOSPITAL).results, [{ code: 'VIT_D', value: 'not_done' }])
+  assert.deepEqual(toLabPayload({ ...form(''), other_tests: 'نص' }, HOSPITAL).results, [], 'not recorded is never sent')
+  for (const value of ['31.5', '0', 'not_done']) assert.deepEqual(validateLab(form(value), HCONTEXT), {}, value)
+  assert.ok(validateLab({ ...form(''), results: { TSH: 'not_done' } }, HCONTEXT)['results.TSH'], 'only vitamin D takes not_done')
+
+  const saved = record({ results: [{ code: 'VIT_D', value: 'not_done' }] })
+  const edited = { ...labToForm(saved, HOSPITAL), interpretation: 'تفسير اصطناعي' }
+  assert.deepEqual(toLabPayload(edited, HOSPITAL, { revision: REV, saved: saved.results }).results, [{ code: 'VIT_D', value: 'not_done' }], 'an interpretation-only edit keeps not_done')
+  const moves = planMerge(labUnits(labToForm(saved, HOSPITAL)), labUnits({ ...edited, results: { ...edited.results, VIT_D: '20' } }), labUnits(labToForm(saved, HOSPITAL)))
+  assert.deepEqual(formFromUnits(applyMerge(labUnits({ ...edited, results: { VIT_D: '20' } }), labUnits(labToForm(saved, HOSPITAL)), moves, {})).results.VIT_D, '20')
+
+  const series = [
+    { id: 1, panel_date: '2026-01-01', context: 'routine', treatment_id: null, infusion_id: null, results: [{ code: 'VIT_D', value: 20 }] },
+    { id: 2, panel_date: '2026-02-01', context: 'routine', treatment_id: null, infusion_id: null, results: [{ code: 'VIT_D', value: 'not_done' }] },
+    { id: 3, panel_date: '2026-03-01', context: 'routine', treatment_id: null, infusion_id: null, results: [{ code: 'VIT_D', value: 0 }] },
+  ]
+  assert.deepEqual(chartSeries(series, 'VIT_D', { from: '', to: '' }).map((point) => [point.panelId, point.value]), [[1, 20], [3, 0]])
+  const compared = compareLabs(series[0], series[1], HOSPITAL).find((row) => row.code === 'VIT_D')
+  assert.deepEqual([compared.difference, compared.changed], [null, true])
+  assert.deepEqual(latestByTest(series, ['VIT_D'])[0].previous?.value, 20, 'not_done is skipped, zero is the latest')
 })
