@@ -274,6 +274,8 @@ test('complete the assessment later: date and EDSS added, every other value sent
     ])
     assert.deepEqual(sent.triggers, [{ trigger_factor: 'other', details: 'سبب اصطناعي' }])
     assert.equal(await items(page).nth(0).getByText('بانتظار التقييم').count(), 0)
+    // رسالة الحفظ الثاني نصها نفسه: تُنتظر الأولى حتى تختفي كي يثبت ظهور الثانية
+    await page.getByText('حُفظت تعديلات سجل الانتكاسة.').waitFor({ state: 'hidden' })
 
     // إزالة علاج له جرعة وتفاصيل: تحذير قبل الحفظ، والإلغاء لا يرسل شيئاً
     await items(page).nth(0).getByRole('button', { name: 'تعديل' }).click()
