@@ -15,6 +15,7 @@ import { fetchTreatments, treatmentKeys } from '../treatments/api'
 import { applyMerge, planMerge, type Choice, type MergePlan } from '../visits/visitMerge'
 import { createRelapse, fetchRelapse, isRelapseChanged, relapseKeys, updateRelapse, type RelapseAttempt, type SavedRelapse } from './api'
 import {
+  assessmentDateMove,
   ASSESSMENT_UNIT,
   doseApplies,
   doseText,
@@ -124,7 +125,7 @@ export function RelapseForm({
   const [banner, setBanner] = useState<Banner | null>(null)
   const [conflict, setConflict] = useState<Conflict | null>(null)
   const [choices, setChoices] = useState<Record<string, Choice>>({})
-  const [removals, setRemovals] = useState<{ items: { list: ListName; code: string }[]; dateMove: boolean } | null>(null)
+  const [removals, setRemovals] = useState<{ items: { list: ListName; code: string }[]; dateMove: { from: string; to: string } | null } | null>(null)
   const sending = useRef(false)
   const attempt = useRef<RelapseAttempt | null>(null)
   const sent = useRef<UpdateBody | null>(null)
@@ -180,9 +181,8 @@ export function RelapseForm({
         : 'هذا العلاج غير متاح للربط. اختر من القائمة أو أفرغ الحقل.'
   const locked = busy || uncertain || conflict !== null || finalError || fetchingLatest
   const savedFacts = { therapies: base.form.therapies, triggers: base.form.triggers, otherFindings: base.record?.assessment_has_other_findings ?? false }
-  // تغيير تاريخ التقييم ينقل التقييم العصبي المرتبط كله (بنتائجه الأخرى) إلى التاريخ الجديد: تأكيد صريح، لا تغيير صامت
-  const movesAssessmentDate =
-    (base.record?.assessment_has_other_findings ?? false) && base.form.assessment_date !== '' && form.assessment_date !== '' && form.assessment_date !== base.form.assessment_date
+  // نقل التقييم العصبي المرتبط كله (بنتائجه الأخرى) إلى تاريخ آخر فعلاً: تأكيد صريح بتاريخه الفعلي القديم، من النسخة المعتمدة
+  const dateMove = assessmentDateMove(base.record, form)
 
   const set = <K extends keyof FormValues>(key: K, value: FormValues[K]) => setForm((current) => ({ ...current, [key]: value }))
   const setList = (list: ListName, rows: ChoiceRow[]) => setForm((current) => ({ ...current, [list]: rows }))
@@ -317,8 +317,8 @@ export function RelapseForm({
     }
     // إزالة خيار محفوظ بتفاصيله أو جرعته أو مدته، أو نقل تاريخ تقييم له نتائج أخرى: تأكيد صريح قبل الحفظ
     const removed = removedWithDetails(base.form, form)
-    if (removed.length > 0 || movesAssessmentDate) {
-      setRemovals({ items: removed, dateMove: movesAssessmentDate })
+    if (removed.length > 0 || dateMove) {
+      setRemovals({ items: removed, dateMove })
       return
     }
     send()
@@ -817,8 +817,8 @@ export function RelapseForm({
         )}
         {removals?.dateMove && (
           <p className={removals.items.length > 0 ? 'mt-3' : ''}>
-            للتقييم العصبي المرتبط نتائج أخرى غير EDSS. سيُنقل تاريخه كله من {formatPartialDate(base.form.assessment_date) ?? base.form.assessment_date} إلى{' '}
-            {formatPartialDate(form.assessment_date) ?? form.assessment_date}.
+            للتقييم العصبي المرتبط نتائج أخرى غير EDSS. سيُنقل تاريخه كله من {formatPartialDate(removals.dateMove.from) ?? removals.dateMove.from} إلى{' '}
+            {formatPartialDate(removals.dateMove.to) ?? removals.dateMove.to}.
           </p>
         )}
       </ConfirmDialog>

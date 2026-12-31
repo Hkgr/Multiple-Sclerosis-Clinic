@@ -273,7 +273,8 @@ test('complete the assessment later: date and EDSS added, every other value sent
       { therapy: 'ivig', dose_mg_per_day: 400, duration_days: 5, details: null },
     ])
     assert.deepEqual(sent.triggers, [{ trigger_factor: 'other', details: 'سبب اصطناعي' }])
-    assert.equal(await items(page).nth(0).getByText('بانتظار التقييم').count(), 0)
+    // الشارة تختفي بعد إعادة قراءة القائمة (لا لحظة ظهور رسالة الحفظ)
+    await items(page).nth(0).getByText('بانتظار التقييم').waitFor({ state: 'detached' })
     // رسالة الحفظ الثاني نصها نفسه: تُنتظر الأولى حتى تختفي كي يثبت ظهور الثانية
     await page.getByText('حُفظت تعديلات سجل الانتكاسة.').waitFor({ state: 'hidden' })
 
@@ -515,8 +516,17 @@ test('round 2: a treatment refused (403) while the confirmation is open is reche
     records: [
       relapse(20, { onset_date: '2026-05-01', therapies: [{ therapy: 'oral_steroid', dose_mg_per_day: null, duration_days: null, details: 'تفصيل اصطناعي' }] }),
       relapse(21, { onset_date: '2026-06-01', assessment_date: '2026-06-03', assessment_record_date: '2026-06-02', edss_during: 3, assessment_id: 921, assessment_has_other_findings: true }),
+      relapse(22, {
+        onset_date: '2026-04-01',
+        assessment_record_date: '2026-06-02',
+        assessment_id: 922,
+        assessment_has_other_findings: true,
+        therapies: [{ therapy: 'iv_methylprednisolone', dose_mg_per_day: null, duration_days: null, details: 'تفصيل ثانٍ اصطناعي' }],
+      }),
     ],
   })
+  const updates = () => requestsOf(calls, 'updateRelapse')
+  const formClosed = () => page.getByRole('heading', { name: 'تعديل سجل الانتكاسة' }).waitFor({ state: 'detached' })
   const api = { ...server.api, treatments: () => (deny ? { status: 403, json: { message: 'غير مسموح.' } } : { status: 200, json: { data: [ocrelizumab] } }) }
   const { context, page, calls, errors } = await pageFor({ api })
   const reconnect = async () => {
@@ -525,19 +535,35 @@ test('round 2: a treatment refused (403) while the confirmation is open is reche
   }
   try {
     await openTab(page)
-    // نقل تاريخ تقييم له نتائج أخرى: تأكيد صريح، والإلغاء لا يرسل شيئاً
+    // 1. تاريخ تقييم الانتكاسة 2026-06-03 والتقييم المرتبط 2026-06-02 (بيانات سابقة): النقل من تاريخه الفعلي، والإلغاء لا يرسل شيئاً
     await items(page).nth(0).getByRole('button', { name: 'تعديل' }).click()
     await page.getByText('تاريخ التقييم العصبي المرتبط المحفوظ', { exact: false }).waitFor()
     await page.getByLabel('تاريخ التقييم', { exact: true }).fill('2026-06-05')
     await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
     const dialog = page.getByRole('dialog')
-    await dialog.getByText('سيُنقل تاريخه كله', { exact: false }).waitFor()
+    await dialog.getByText('سيُنقل تاريخه كله من 2 حزيران 2026 إلى 5 حزيران 2026.').waitFor()
     await dialog.getByRole('button', { name: 'إلغاء' }).click()
-    assert.equal(requestsOf(calls, 'updateRelapse').length, 0)
+    assert.equal(updates().length, 0)
+    // 3. التاريخ المدخل هو تاريخ التقييم الفعلي: لا تحذير، وطلب واحد
+    await page.getByLabel('تاريخ التقييم', { exact: true }).fill('2026-06-02')
     await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
-    await page.getByRole('dialog').getByRole('button', { name: 'حفظ مع نقل التاريخ' }).click()
-    await page.getByText('حُفظت تعديلات سجل الانتكاسة.').waitFor()
-    assert.equal(requestsOf(calls, 'updateRelapse')[0].json.assessment_date, '2026-06-05')
+    await formClosed()
+    assert.deepEqual([updates().length, updates()[0].json.assessment_date], [1, '2026-06-02'])
+
+    // 2. تاريخ تقييم الانتكاسة فارغ والتقييم مؤرَّخ 2026-06-02: لا يُتجاوز التأكيد، ومعه إزالة تفاصيل محفوظة في النافذة نفسها
+    await items(page).nth(2).getByRole('button', { name: 'تعديل' }).click()
+    await page.getByLabel('تاريخ التقييم', { exact: true }).fill('2026-06-05')
+    await choice(page, 'علاج الانتكاسة', 'ميثيل بريدنيزولون وريدي').uncheck()
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await dialog.getByText('سيُنقل تاريخه كله من 2 حزيران 2026 إلى 5 حزيران 2026.').waitFor()
+    await dialog.getByText('تفصيل ثانٍ اصطناعي', { exact: false }).waitFor()
+    await dialog.getByRole('button', { name: 'إلغاء' }).click()
+    assert.equal(updates().length, 1, 'nothing sent before confirming')
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'حفظ مع الإزالة' }).click()
+    await formClosed()
+    assert.equal(updates().length, 2, 'confirming sends once')
+    assert.deepEqual([updates()[1].json.assessment_date, updates()[1].json.therapies], ['2026-06-05', []])
 
     // سجل حُذف (مؤرشفاً) من محطة أخرى أثناء فتحه: لا يُعرض نشطاً قابلاً للحفظ
     await items(page).nth(0).getByRole('button', { name: 'تعديل' }).click()
@@ -562,7 +588,39 @@ test('round 2: a treatment refused (403) while the confirmation is open is reche
     await page.getByText('لا تملك صلاحية الاطلاع على علاجات المريض. الارتباط المحفوظ باقٍ، ولا يمكن ربط علاج جديد.').waitFor()
     await page.getByRole('dialog').getByRole('button', { name: 'حفظ مع الإزالة' }).click()
     await page.getByText('لا تملك صلاحية الاطلاع على علاجات المريض، فلا يمكن ربط علاج جديد.', { exact: false }).waitFor()
-    assert.equal(requestsOf(calls, 'updateRelapse').length, 1, 'nothing sent with the refused link')
+    assert.equal(updates().length, 2, 'nothing sent with the refused link')
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('round 4: a refused delete (403) keeps a readable record and rechecks reading; with reading refused too the records go; no repeated reads', async () => {
+  const server = relapseServer({ records: [relapse(40, { onset_date: '2026-06-01' }), relapse(41, { onset_date: '2026-05-01' })] })
+  const api = { ...server.api, deleteRelapse: () => ({ status: 403, json: { message: 'غير مسموح.' } }) }
+  const { context, page, calls, errors } = await pageFor({ api })
+  const removeFirst = async () => {
+    await items(page).nth(0).getByRole('button', { name: 'حذف سجل الانتكاسة' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'حذف السجل' }).click()
+  }
+  try {
+    await openTab(page)
+    let reads = calls.relapses
+    await removeFirst()
+    await page.getByText('لا تملك صلاحية حذف سجل الانتكاسة.').waitFor()
+    await until(page, () => calls.relapses > reads)
+    assert.deepEqual([await items(page).count(), server.state.records.length], [2, 2], 'not removed locally or on the server')
+    await page.getByRole('dialog').getByRole('button', { name: 'إلغاء' }).click()
+
+    server.state.denyRead = true
+    reads = calls.relapses
+    await removeFirst()
+    await page.getByText('لا تملك صلاحية الاطلاع على سجل الانتكاسات لهذا المريض.').waitFor()
+    assert.ok(calls.relapses > reads)
+    assert.equal(await page.locator('#relapse-40, #relapse-41').count(), 0)
+    const settled = calls.relapses
+    await page.waitForTimeout(500)
+    assert.equal(calls.relapses, settled, 'no repeated reads while refused')
     assert.deepEqual(errors, [])
   } finally {
     await context.close()

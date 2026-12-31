@@ -301,6 +301,23 @@ export function validateForm(form: RelapseForm, today: string, saved: SavedFacts
   return errors
 }
 
+/**
+ * هل ينقل الحفظ التقييم العصبي المرتبط فعلاً إلى تاريخ آخر، وله نتائج غير EDSS؟ يحتاج حينها تأكيداً صريحاً.
+ * كما يفعل الخادم (Assessments::saveRelapse): تاريخ التقييم المرتبط يتبع تاريخ تقييم الانتكاسة حين يغيّره المستخدم فقط.
+ * فالمقارنة الأولى بتاريخ تقييم الانتكاسة المحفوظ (تغيّر أم لا)، والثانية بتاريخ التقييم المرتبط الفعلي
+ * (assessment_record_date، وقد يختلف في بيانات سابقة): مطابقته لا تنقل شيئاً. التقييم بلا نتائج أخرى: السلوك القائم بلا تأكيد.
+ * التاريخ الفارغ لا يُعدّ نقلاً (validateForm يطلب التاريخ حينها).
+ */
+export function assessmentDateMove(
+  saved: Pick<SavedRelapse, 'assessment_date' | 'assessment_record_date' | 'assessment_has_other_findings'> | null,
+  form: Pick<RelapseForm, 'assessment_date'>,
+): { from: string; to: string } | null {
+  if (!saved?.assessment_has_other_findings || !saved.assessment_record_date) return null
+  const next = form.assessment_date
+  if (next === '' || next === (saved.assessment_date ?? '') || next === saved.assessment_record_date) return null
+  return { from: saved.assessment_record_date, to: next }
+}
+
 /** بانتظار التقييم: لم يُسجَّل تاريخ التقييم */
 export const awaitingAssessment = (record: Pick<SavedRelapse, 'assessment_date'>) => record.assessment_date === null
 

@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  assessmentDateMove,
   doseApplies,
   doseText,
   edssText,
@@ -290,4 +291,23 @@ test('round 3: none in triggers takes no new details, keeps or clears saved ones
   assert.equal(doseText('plex', '250'), '250 ملغ/يوم (قيمة تاريخية)')
   assert.equal(doseText('other', 20), '20 ملغ/يوم', 'other takes a dose when the unit applies')
   assert.equal(doseText('oral_steroid', null), '')
+})
+
+test('round 4: moving the linked assessment is confirmed from its actual saved date, only when saving really changes it', () => {
+  const saved = (values) => record({ assessment_has_other_findings: true, assessment_record_date: '2026-06-02', ...values })
+  // 1. التاريخان مختلفان في بيانات سابقة: النقل من تاريخ التقييم الفعلي
+  assert.deepEqual(assessmentDateMove(saved({ assessment_date: '2026-06-03' }), { assessment_date: '2026-06-05' }), { from: '2026-06-02', to: '2026-06-05' })
+  // 2. تاريخ تقييم الانتكاسة فارغ والتقييم مؤرَّخ: لا يُتجاوز التأكيد
+  assert.deepEqual(assessmentDateMove(saved({ assessment_date: null }), { assessment_date: '2026-06-05' }), { from: '2026-06-02', to: '2026-06-05' })
+  // 3. التاريخ الجديد هو تاريخ التقييم الفعلي: لا نقل
+  assert.equal(assessmentDateMove(saved({ assessment_date: '2026-06-03' }), { assessment_date: '2026-06-02' }), null)
+  // 4. تعديل معلومة أخرى (التاريخ كما هو): لا نقل، والتقييم يبقى 2026-06-02 (الخادم لا يغيّره)
+  const base = formFromRecord(saved({ assessment_date: '2026-06-03' }))
+  assert.equal(assessmentDateMove(saved({ assessment_date: '2026-06-03' }), { ...base, notes: 'ملاحظة اصطناعية' }), null)
+  // 5. تقييم بلا نتائج أخرى غير EDSS: السلوك القائم بلا تأكيد
+  assert.equal(assessmentDateMove(record({ assessment_date: '2026-06-03', assessment_record_date: '2026-06-03', edss_during: 3 }), { assessment_date: '2026-06-05' }), null)
+  // تاريخ فارغ ليس نقلاً، والتحقق يطلبه ما دامت للتقييم نتائج أخرى
+  assert.equal(assessmentDateMove(saved({ assessment_date: '2026-06-03' }), { assessment_date: '' }), null)
+  assert.match(validateForm({ ...base, assessment_date: '' }, TODAY, { therapies: [], otherFindings: true }).assessment_date, /لازم/)
+  assert.equal(assessmentDateMove(null, { assessment_date: '2026-06-05' }), null)
 })
