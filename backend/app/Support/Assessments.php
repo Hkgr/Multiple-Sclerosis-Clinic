@@ -53,7 +53,7 @@ class Assessments
     {
         if ($assessment === null) {
             if ($edss !== null) {
-                $relapse->assessment()->create([
+                $relapse->linkedAssessments()->create([
                     'patient_id' => $relapse->patient_id, 'context' => 'relapse', 'assessment_date' => $date, 'edss' => $edss, 't25fw_unable' => false,
                 ]);
             }

@@ -17,6 +17,7 @@ import { createRelapse, fetchRelapse, isRelapseChanged, relapseKeys, updateRelap
 import {
   ASSESSMENT_UNIT,
   doseApplies,
+  doseText,
   EDSS_VALUES,
   emptyForm,
   exclusiveClashes,
@@ -147,7 +148,8 @@ export function RelapseForm({
   const updateMutation = useMutation({ retry: false, mutationFn: (body: UpdateBody) => updateRelapse(patientId, record?.id ?? 0, body) })
   const pending = createMutation.isPending || updateMutation.isPending
   const uncertain = banner?.kind === 'uncertain'
-  const finalError = (banner?.kind === 'error' && banner.final === true) || gone
+  const mismatch = base.record?.assessment_mismatch ?? false
+  const finalError = (banner?.kind === 'error' && banner.final === true) || gone || mismatch
   const fetchingLatest = banner?.kind === 'fetching-latest'
   const busy = pending || (uncertain && banner.checking) || (fetchingLatest && !banner.failed)
   const dirty = !sameForm(form, base.form) || conflict !== null
@@ -413,7 +415,7 @@ export function RelapseForm({
   const yesNo = (value: string) => (value === 'yes' ? 'نعم' : value === 'no' ? 'لا' : 'غير مسجّل')
   const rowText = (list: ListName, item: Partial<ChoiceRow> & { code: string }) => {
     const parts = [label(CATEGORY[list], item.code) ?? item.code]
-    if (item.dose) parts.push(`${item.dose} ملغ/يوم`)
+    if (item.dose) parts.push(doseText(item.code, item.dose))
     if (item.duration) parts.push(`${item.duration} يوم`)
     if (item.details) parts.push(item.details)
     return parts.join(' · ')
@@ -430,7 +432,7 @@ export function RelapseForm({
       if (code) {
         if (value === undefined || value === null) return 'غير مختار'
         const item = value as Partial<ChoiceRow>
-        return ['مختار', item.dose ? `${item.dose} ملغ/يوم` : '', item.duration ? `${item.duration} يوم` : '', item.details ?? ''].filter(Boolean).join(' · ')
+        return ['مختار', doseText(code, item.dose), item.duration ? `${item.duration} يوم` : '', item.details ?? ''].filter(Boolean).join(' · ')
       }
       const rows = (value as ChoiceRow[] | undefined) ?? []
       return rows.length === 0 ? 'غير مسجّل' : rows.map((item) => rowText(list, item)).join('، ')
@@ -492,6 +494,12 @@ export function RelapseForm({
         <p className="mt-1 text-sm leading-relaxed text-navy-800/65">تاريخ البدء وحده مطلوب. الحقل الفارغ «غير مسجّل»، لا «لا»، ويمكن استكمال الباقي لاحقاً.</p>
       </div>
 
+      {mismatch && !gone && !(banner?.kind === 'error' && banner.final) && (
+        <p role="alert" className="flex items-start gap-2 rounded-xl bg-crimson-500/[0.07] p-3 text-sm font-medium text-crimson-600 ring-1 ring-crimson-500/25">
+          <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          التقييم العصبي المرتبط بهذا السجل غير متسق (أكثر من تقييم أو تقييم يخص مصدراً آخر)، فلا يُعرض ولا يُحفظ على السجل شيء. راجع مسؤول النظام.
+        </p>
+      )}
       {gone && !(banner?.kind === 'error' && banner.final) && (
         <p role="alert" className="flex items-start gap-2 rounded-xl bg-crimson-500/[0.07] p-3 text-sm font-medium text-crimson-600 ring-1 ring-crimson-500/25">
           <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
@@ -706,7 +714,6 @@ export function RelapseForm({
             rows={form.therapies}
             options={lookupOptions(lookups.data, 'relapse_therapy')}
             errors={errors}
-            savedTherapies={base.form.therapies}
             hint="يمكن اختيار أكثر من علاج. الجرعة والمدة اختياريتان لكل علاج على حدة، ولا قيمة افتراضية. بلا اختيار = غير مسجّل."
             onChange={(rows) => setList('therapies', rows)}
           />
@@ -791,8 +798,9 @@ export function RelapseForm({
 
       <ConfirmDialog
         open={removals !== null}
-        title={removals?.items.length ? 'إزالة خيارات محفوظة بتفاصيلها' : 'نقل تاريخ التقييم العصبي المرتبط'}
-        confirmLabel={removals?.items.length ? 'حفظ مع الإزالة' : 'حفظ مع نقل التاريخ'}
+        // النافذة تبقى في الصفحة مغلقة: عنوانها حينها عنوان الإزالة، و«نقل التاريخ» حين تُفتح لنقل التاريخ وحده
+        title={removals && removals.items.length === 0 ? 'نقل تاريخ التقييم العصبي المرتبط' : 'إزالة خيارات محفوظة بتفاصيلها'}
+        confirmLabel={removals && removals.items.length === 0 ? 'حفظ مع نقل التاريخ' : 'حفظ مع الإزالة'}
         onConfirm={send}
         onCancel={() => setRemovals(null)}
       >
@@ -836,7 +844,6 @@ function ChoiceList({
   options,
   errors,
   hint,
-  savedTherapies = [],
   onChange,
 }: {
   list: ListName
@@ -844,7 +851,6 @@ function ChoiceList({
   options: { code: string; label_ar: string }[]
   errors: FormErrors
   hint: string
-  savedTherapies?: readonly ChoiceRow[]
   onChange: (rows: ChoiceRow[]) => void
 }) {
   const legend = FIELD_NAMES[list]
@@ -870,8 +876,9 @@ function ChoiceList({
             .map((item) => {
               const key = `${list}.${item.code}` as const
               const name = nameOf(item.code)
-              const doseShown = list === 'therapies' && item.code !== NONE && (doseApplies(item.code) || item.dose !== '')
-              const historicalDose = !doseApplies(item.code) && item.dose !== '' && savedTherapies.some((saved) => saved.code === item.code && saved.dose === item.dose)
+              const doseShown = list === 'therapies' && doseApplies(item.code)
+              // PLEX وIVIG: الجرعة التاريخية للقراءة فقط (لا حقل جرعة)، ومسحها صراحة يمر بتأكيد الإزالة عند الحفظ
+              const historicalDose = list === 'therapies' && item.code !== NONE && !doseApplies(item.code) && item.dose !== ''
               return (
                 <div key={item.code} role="group" aria-label={`تفاصيل ${name}`} className="grid gap-3 rounded-xl bg-navy-800/[0.03] p-3 sm:grid-cols-3">
                   <p className="text-sm font-medium text-navy-800 sm:col-span-3">{name}</p>
@@ -887,8 +894,17 @@ function ChoiceList({
                         aria-invalid={Boolean(errors[key])}
                         onChange={(event) => onChange(updateRow(rows, item.code, { dose: event.target.value }))}
                       />
-                      {historicalDose && <span className="mt-1 block">قيمة سابقة محفوظة كما هي. وحدة ملغ/يوم لا تنطبق على هذه الوسيلة.</span>}
                     </label>
+                  )}
+                  {historicalDose && (
+                    <div className="text-xs text-navy-800/75 sm:col-span-3">
+                      <p>
+                        الجرعة: {doseText(item.code, item.dose)}. قيمة سابقة محفوظة كما هي. للقراءة فقط: وحدة ملغ/يوم لا تنطبق على هذه الوسيلة.
+                      </p>
+                      <button type="button" className="mt-1 font-medium text-myelin-700 underline" onClick={() => onChange(updateRow(rows, item.code, { dose: '' }))}>
+                        مسح الجرعة التاريخية
+                      </button>
+                    </div>
                   )}
                   {item.code === NONE && (item.dose !== '' || item.duration !== '') && (
                     <p className="text-xs text-navy-800/75 sm:col-span-3">

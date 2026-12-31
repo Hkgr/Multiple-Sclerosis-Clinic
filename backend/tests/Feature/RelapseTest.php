@@ -415,6 +415,8 @@ class RelapseTest extends TestCase
         // تقييم ثانٍ مرتبط بالانتكاسة نفسها (بيانات غير متسقة)
         $second = DB::table('neuro_assessments')->insertGetId(['patient_id' => $this->patient, 'relapse_id' => $saved['id'], 'context' => 'relapse', 'assessment_date' => '2026-06-05', 'edss' => 6, 't25fw_unable' => false]);
         $saved = $this->show($saved['id']);
+        // العرض: لا يُختار أحدهما عشوائياً تقييماً للانتكاسة
+        $this->assertSame([null, null, true], [$saved['edss_during'], $saved['assessment_id'], $saved['assessment_mismatch']]);
         $this->putJson($this->url("relapses/{$saved['id']}"), [...$this->form($saved), 'edss_during' => 4])->assertConflict()->assertJsonPath('reason', 'relapse_assessment_mismatch');
         $this->deleteJson($this->url("relapses/{$saved['id']}?revision={$saved['revision']}"))->assertConflict()->assertJsonPath('reason', 'relapse_assessment_mismatch');
         $this->assertSame(['3.0', '6.0'], DB::table('neuro_assessments')->whereNull('deleted_at')->orderBy('id')->pluck('edss')->all());
@@ -424,10 +426,12 @@ class RelapseTest extends TestCase
         DB::table('neuro_assessments')->where('id', $second)->delete();
         DB::table('neuro_assessments')->where('id', $own)->update(['context' => 'other']);
         $saved = $this->show($saved['id']);
+        $this->assertSame([null, true], [$saved['edss_during'], $saved['assessment_mismatch']], 'an assessment of another context is not shown as the relapse one');
         $this->putJson($this->url("relapses/{$saved['id']}"), [...$this->form($saved), 'edss_during' => null])->assertConflict()->assertJsonPath('reason', 'relapse_assessment_mismatch');
         $this->assertSame([1, '3.0'], [DB::table('neuro_assessments')->whereNull('deleted_at')->count(), DB::table('neuro_assessments')->value('edss')]);
 
         DB::table('neuro_assessments')->where('id', $own)->update(['context' => 'relapse']);
+        $this->assertFalse($this->show($saved['id'])['assessment_mismatch']);
         $this->update($this->show($saved['id']), ['edss_during' => 4]);
         $this->assertSame('4.0', DB::table('neuro_assessments')->value('edss'));
     }
@@ -436,7 +440,9 @@ class RelapseTest extends TestCase
     {
         $saved = $this->create(['onset_date' => '2026-06-01', 'assessment_date' => '2026-06-03', 'edss_during' => 3]);
         // تاريخ مختلف من مصدر سابق
-        DB::table('neuro_assessments')->update(['assessment_date' => '2026-06-02', 'fs_visual' => 1]);
+        $this->assertNull(DB::table('neuro_assessments')->value('assessed_by'), 'the current user is not assumed to be the assessor');
+        $assessor = User::factory()->create(['role_id' => Role::where('code', 'doctor')->value('id')])->id;
+        DB::table('neuro_assessments')->update(['assessment_date' => '2026-06-02', 'fs_visual' => 1, 'assessed_by' => $assessor]);
         $saved = $this->show($saved['id']);
         $this->assertSame(['2026-06-03', '2026-06-02'], [$saved['assessment_date'], $saved['assessment_record_date']]);
 
@@ -446,6 +452,7 @@ class RelapseTest extends TestCase
         $saved = $this->update($saved, ['assessment_date' => '2026-06-05']);
         $this->assertSame(['2026-06-05', '2026-06-05'], [DB::table('neuro_assessments')->value('assessment_date'), $saved['assessment_record_date']]);
         $this->assertSame(1, DB::table('neuro_assessments')->count(), 'no other assessment touched or added');
+        $this->assertSame($assessor, DB::table('neuro_assessments')->value('assessed_by'), 'a recorded assessor is kept');
     }
 
     public function test_a_relapse_deleted_while_it_is_read_is_not_returned_as_active(): void
@@ -463,6 +470,58 @@ class RelapseTest extends TestCase
         $this->getJson($this->url("relapses/{$saved['id']}"))->assertNotFound();
         $this->assertTrue($done);
         $this->assertSame([], $this->getJson($this->url('relapses'))->assertOk()->json('data'));
+    }
+
+    public function test_none_trigger_details_follow_the_same_rule_new_ones_refused_saved_ones_kept_or_cleared(): void
+    {
+        $this->postJson($this->url('relapses'), ['onset_date' => '2026-06-01', 'triggers' => [['trigger_factor' => 'none', 'details' => 'جديد']]])
+            ->assertJsonValidationErrors('triggers.0.trigger_factor');
+        $saved = $this->create(['onset_date' => '2026-06-01']);
+        DB::table('relapse_triggers')->insert(['relapse_id' => $saved['id'], 'trigger_factor' => 'none', 'details' => 'تفصيل تاريخي']);
+        DB::table('relapse_treatments')->insert(['relapse_id' => $saved['id'], 'therapy' => 'none', 'duration_days' => 2, 'details' => 'قيمة تاريخية']);
+        $saved = $this->show($saved['id']);
+
+        $saved = $this->update($saved, ['severity' => 'mild']);
+        $this->assertSame('تفصيل تاريخي', $saved['triggers'][0]['details']);
+        $this->putJson($this->url("relapses/{$saved['id']}"), [...$this->form($saved), 'triggers' => [['trigger_factor' => 'none', 'details' => 'تغيير']]])
+            ->assertJsonValidationErrors('triggers.0.trigger_factor');
+
+        // مسح صريح لحقل واحد، ويبقى غيره
+        $saved = $this->update($saved, [
+            'triggers' => [['trigger_factor' => 'none', 'details' => null]],
+            'therapies' => [['therapy' => 'none', 'dose_mg_per_day' => null, 'duration_days' => 2, 'details' => null]],
+        ]);
+        $this->assertSame([null, 2, null], [$saved['triggers'][0]['details'], $saved['therapies'][0]['duration_days'], $saved['therapies'][0]['details']]);
+    }
+
+    public function test_an_archived_patient_returns_404_for_relapses_read_after_route_binding(): void
+    {
+        $saved = $this->create(['onset_date' => '2026-06-01']);
+        foreach (["relapses/{$saved['id']}", 'relapses'] as $path) {
+            DB::table('patients')->where('id', $this->patient)->update(['deleted_at' => null]);
+            $done = false;
+            // بعد ربط المسار بالمريض (استعلامه الأول، بلا قفل) وقبل القراءة المقفلة: أرشفة من محطة أخرى
+            DB::listen(function (QueryExecuted $query) use (&$done) {
+                if (! $done && str_contains($query->sql, 'from `patients`') && ! str_contains($query->sql, 'lock in share mode')) {
+                    $done = true;
+                    DB::table('patients')->where('id', $this->patient)->update(['deleted_at' => now()]);
+                }
+            });
+            $this->getJson($this->url($path))->assertNotFound();
+            $this->assertTrue($done, $path);
+        }
+    }
+
+    public function test_a_pseudo_relapse_is_not_counted_but_its_scored_assessment_stays_on_the_edss_curve(): void
+    {
+        $saved = $this->create(['onset_date' => '2026-06-01', 'assessment_date' => '2026-06-02', 'edss_during' => 4]);
+        $this->update($saved, ['pseudo_relapse' => 'yes']);
+
+        $summary = $this->getJson($this->url('summary'))->assertOk()->json('data');
+        $this->assertSame([0, 0, null], [$summary['relapses']['recorded_total'], $summary['relapses']['recorded_last_12m'], $summary['relapses']['last_onset_date']]);
+        $this->assertSame([['2026-06-02', 'relapse', 4.0]], array_map(fn ($point) => [$point['date'], $point['context'], (float) $point['edss']], $summary['edss']['history']));
+        $this->assertSame(1, DB::table('neuro_assessments')->whereNull('deleted_at')->count(), 'reclassifying does not archive the assessment');
+        $this->assertCount(1, $this->getJson($this->url('relapses'))->json('data'), 'still listed');
     }
 
     private function create(array $values): array
@@ -483,7 +542,7 @@ class RelapseTest extends TestCase
     /** ما ترسله الواجهة عند التعديل: الحقول والقوائم كلها مع البصمة */
     private function form(array $record): array
     {
-        return Arr::except($record, ['id', 'treatment_name', 'treatment_deleted', 'treatment_start_date', 'treatment_stop_date', 'assessment_id', 'assessment_record_date', 'assessment_has_other_findings', 'created_at', 'updated_at']);
+        return Arr::except($record, ['id', 'treatment_name', 'treatment_deleted', 'treatment_start_date', 'treatment_stop_date', 'assessment_id', 'assessment_record_date', 'assessment_mismatch', 'assessment_has_other_findings', 'created_at', 'updated_at']);
     }
 
     private function openAlerts(): int

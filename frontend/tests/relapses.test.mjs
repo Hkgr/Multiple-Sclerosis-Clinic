@@ -584,9 +584,11 @@ test('round 2: a read that started before a delete does not bring the deleted re
       const reply = server.api.relapses(route)
       const gate = gates.shift()
       if (gate) await gate
+      served++
       return reply
     },
   }
+  let served = 0
   const { context, page, calls, errors } = await pageFor({ api })
   try {
     await openTab(page)
@@ -605,30 +607,57 @@ test('round 2: a read that started before a delete does not bring the deleted re
     assert.equal(await items(page).count(), 1)
     assert.equal(await page.locator('#relapse-31').count(), 0)
 
-    // رفض الكتابة (403) مرتين: قراءة التحقق الأولى بطيئة (بيانات)، والثانية مرفوضة. الرد المتأخر لا يُبقي شيئاً في الذاكرة
+    // رفض الكتابة (403) مرتين: قراءة التحقق الأولى بطيئة (بيانات)، والثانية مرفوضة. الرد المتأخر لا يعيد شيئاً
     server.state.updatePlan.push({ status: 403, json: { message: 'غير مسموح.' } }, { status: 403, json: { message: 'غير مسموح.' } })
     await items(page).nth(0).getByRole('button', { name: 'تعديل' }).click()
     await page.getByLabel('ملاحظات', { exact: true }).fill('ملاحظة اصطناعية')
     const late = hold()
     const reads = calls.relapses
     await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await page.getByText('لا تملك صلاحية تسجيل الانتكاسات أو تعديلها، فلم يُحفظ شيء.').waitFor()
     await until(page, () => calls.relapses > reads)
+    // رفض الكتابة وحده: ما يحق قراءته يبقى ظاهراً
+    assert.equal(await page.locator('#relapse-30').count(), 1)
     server.state.denyRead = true
     await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
     await page.getByText('لا تملك صلاحية الاطلاع على سجل الانتكاسات لهذا المريض.').waitFor()
+    assert.equal(await page.getByRole('heading', { name: 'تعديل سجل الانتكاسة' }).count(), 0, 'the open form goes at once')
+    assert.equal(await page.locator('#relapse-30').count(), 0)
     late()
-    await page.waitForTimeout(300)
-    // العودة إلى التبويب والقراءة معلّقة: لا يظهر شيء من الذاكرة
-    await page.getByRole('link', { name: 'البيانات الشخصية', exact: true }).first().click()
-    const pending = hold()
-    await page.getByRole('link', { name: 'الانتكاسات', exact: true }).first().click()
-    await page
-      .getByRole('status', { name: 'جارٍ تحميل سجل الانتكاسات' })
-      .waitFor({ timeout: 5000 })
-      .catch(async () => assert.fail(`no pending read shown: ${page.url()} reads=${calls.relapses} gates=${gates.length} tab=${(await tabArea(page).innerText()).slice(0, 200)}`))
-    assert.equal(await page.locator('#relapse-30').count(), 0, 'nothing refused comes back from memory')
-    pending()
+    await until(page, () => served >= calls.relapses)
+    const settled = calls.relapses
+    await page.waitForTimeout(500)
+    assert.equal(calls.relapses, settled, 'no repeated reads while refused')
+
+    // مغادرة التبويب فعلاً (تحميل التبويب الآخر كسول، والتنقل انتقالي): المسار ومحتوى التبويب الآخر، ثم العودة
+    const leave = async () => {
+      await page.getByRole('link', { name: 'البيانات الشخصية', exact: true }).first().click()
+      await page.waitForURL(`**/patients/${PATIENT}/personal`)
+      await tabArea(page).getByRole('link', { name: 'تعديل البيانات' }).waitFor()
+      assert.equal(await tabArea(page).getByText('لا تملك صلاحية الاطلاع على سجل الانتكاسات لهذا المريض.').count(), 0)
+    }
+    const back = async () => {
+      const open = hold()
+      const before = calls.relapses
+      await page.getByRole('link', { name: 'الانتكاسات', exact: true }).first().click()
+      await page.waitForURL(`**/patients/${PATIENT}/relapses`)
+      await until(page, () => calls.relapses > before)
+      await page.getByRole('status', { name: 'جارٍ تحميل سجل الانتكاسات' }).waitFor()
+      assert.equal(await page.locator('#relapse-30').count(), 0, 'nothing comes back from memory while the new read waits')
+      return open
+    }
+    await leave()
+    ;(await back())()
     await page.getByText('لا تملك صلاحية الاطلاع على سجل الانتكاسات لهذا المريض.').waitFor()
+
+    // عادت الصلاحية: قراءة جديدة تعرض آخر نسخة، دون إعادة تحميل التطبيق
+    await leave()
+    server.state.denyRead = false
+    server.change(30, { notes: 'نسخة أحدث اصطناعية' })
+    ;(await back())()
+    await page.locator('#relapse-30').waitFor()
+    await items(page).nth(0).getByRole('button', { name: 'التفاصيل' }).click()
+    await page.getByText('نسخة أحدث اصطناعية').waitFor()
     assert.deepEqual(errors, [])
   } finally {
     await context.close()

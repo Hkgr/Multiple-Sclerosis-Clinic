@@ -21,13 +21,14 @@ class RelapseResource extends JsonResource
     public function toArray(Request $request): array
     {
         $relapse = $this->resource->relationLoaded('systems') ? $this->resource : DB::transaction(function () {
-            Patient::whereKey($this->resource->patient_id)->sharedLock()->first();
+            abort_unless(Patient::whereKey($this->resource->patient_id)->sharedLock()->first(), 404);
 
             // لا withTrashed: انتكاسة حُذفت بعد التحقق لا تُعاد سجلاً نشطاً (404)
             return Relapse::with(Relapse::WITH)->findOrFail($this->resource->getKey());
         });
         $treatment = $relapse->treatment;
-        $assessment = $relapse->assessment;
+        // التقييم المرتبط السليم وحده: غير المتسق لا يُعرض تقييماً للانتكاسة (ولا يُختار منه واحد عشوائياً)
+        $assessment = $relapse->ownAssessment();
 
         return [
             ...Arr::except($relapse->attributesToArray(), ['patient_id', 'created_by', 'deleted_at']),
@@ -45,6 +46,7 @@ class RelapseResource extends JsonResource
             // تاريخ التقييم العصبي المرتبط نفسه: قد يختلف عن تاريخ تقييم الانتكاسة في بيانات سابقة، ويُعرض حينها ولا يُستبدل بصمت
             'assessment_record_date' => $assessment?->assessment_date?->toDateString(),
             // في التقييم نتائج غير EDSS: مسح الدرجة لا يحذفه، وتاريخه يبقى لازماً
+            'assessment_mismatch' => $relapse->assessmentMismatch(),
             'assessment_has_other_findings' => $assessment !== null && ! Assessments::isEmpty([...$assessment->attributesToArray(), 'edss' => null]),
             'revision' => $relapse->revision(),
         ];

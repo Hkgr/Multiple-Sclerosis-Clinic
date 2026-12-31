@@ -37,7 +37,8 @@ class RelapseController extends Controller
     public function index(Patient $patient): AnonymousResourceCollection
     {
         $relapses = DB::transaction(function () use ($patient) {
-            Patient::whereKey($patient->id)->sharedLock()->first();
+            // مريض أُرشف بين ربط المسار والقراءة: 404، لا انتكاساته
+            abort_unless(Patient::whereKey($patient->id)->sharedLock()->first(), 404);
 
             return $patient->relapses()->with(Relapse::WITH)->latest('onset_date')->latest('id')->get();
         });
@@ -49,7 +50,7 @@ class RelapseController extends Controller
     public function show(Patient $patient, Relapse $relapse): RelapseResource
     {
         $current = DB::transaction(function () use ($relapse) {
-            Patient::whereKey($relapse->patient_id)->sharedLock()->first();
+            abort_unless(Patient::whereKey($relapse->patient_id)->sharedLock()->first(), 404);
 
             return Relapse::with(Relapse::WITH)->find($relapse->id);
         });
@@ -92,7 +93,7 @@ class RelapseController extends Controller
         $revision = $request->validate(['revision' => ['required', 'string', 'size:64']])['revision'];
         DB::transaction(function () use ($relapse, $revision) {
             $locked = $this->lockAsSeen($relapse, $revision);
-            $locked->assessment?->delete();
+            $locked->ownAssessment()?->delete();
             $locked->delete();
         });
         $this->alerts->refreshPatient($patient->id);
@@ -110,20 +111,18 @@ class RelapseController extends Controller
         abort_unless(Patient::lockForUpdate()->find($relapse->patient_id), 404);
         $locked = Relapse::lockForUpdate()->find($relapse->id);
         abort_unless($locked !== null && $locked->patient_id === $relapse->patient_id, 404);
-        $linked = NeuroAssessment::where('relapse_id', $locked->id)->orderBy('id')->lockForUpdate()->get();
+        NeuroAssessment::where('relapse_id', $locked->id)->lockForUpdate()->pluck('id');
         $locked->load(Relapse::WITH);
 
         if (! hash_equals($locked->revision(), $revision)) {
             throw new HttpResponseException(response()->json(['message' => __('validation.relapse_changed'), 'reason' => 'relapse_changed'], 409));
         }
 
-        $foreign = fn (NeuroAssessment $assessment) => $assessment->context !== 'relapse' || $assessment->visit_id !== null
-            || $assessment->infusion_id !== null || $assessment->patient_id !== $locked->patient_id;
-        if ($linked->count() > 1 || $linked->contains($foreign)) {
+        if ($locked->assessmentMismatch()) {
             throw new HttpResponseException(response()->json(['message' => __('validation.relapse_assessment_mismatch'), 'reason' => 'relapse_assessment_mismatch'], 409));
         }
 
-        return $locked->setRelation('assessment', $linked->first());
+        return $locked;
     }
 
     /** داخل المعاملة وبعد قفل المريض (والانتكاسة ومقارنة بصمتها عند التعديل). أي رفض يلغي المعاملة كلها: لا حفظ جزئي */
@@ -137,7 +136,7 @@ class RelapseController extends Controller
         $this->ensureTreatmentAvailable($relapse, $data['treatment_id'] ?? null);
         $this->checkLists($relapse, $data);
         $edss = isset($data['edss_during']) ? (float) $data['edss_during'] : null;
-        $assessment = $relapse->exists ? $relapse->assessment : null;
+        $assessment = $relapse->exists ? $relapse->ownAssessment() : null;
         // تاريخ تقييم الانتكاسة كما كان قبل هذا الحفظ: تاريخ التقييم المرتبط لا يُستبدل إلا إن غيّره المستخدم
         $previousDate = $relapse->exists ? $relapse->getRawOriginal('assessment_date') : null;
 
@@ -157,8 +156,9 @@ class RelapseController extends Controller
     /**
      * قواعد القوائم التي تعتمد على المحفوظ، على النسخة المقفلة (القوائم المحمّلة في lockAsSeen، وفارغة للإنشاء):
      * - «لا يوجد» حصري. مزيج محفوظ سابقاً («لا يوجد» مع غيره) يبقى كما هو أو يُنقص منه، ولا يُضاف إليه.
-     * - «لا يوجد» بلا جرعة ولا مدة ولا تفاصيل، إلا قيمه المحفوظة نفسها (سجل تاريخي لا يُمحى بصمت ولا يمنع التعديل).
-     * - PLEX وIVIG بلا جرعة جديدة بوحدة ملغ/يوم، إلا القيمة المحفوظة نفسها.
+     * - «لا يوجد» في العوامل والعلاجات بلا قيم جديدة: كل حقل (التفاصيل، والجرعة والمدة للعلاج) فارغ أو قيمته المحفوظة نفسها.
+     *   القيمة التاريخية تبقى ولا تمنع التعديل، ومسحها صراحة (null) مقبول.
+     * - PLEX وIVIG بلا جرعة جديدة بوحدة ملغ/يوم، ولا تغيير للجرعة التاريخية: فارغة أو القيمة المحفوظة نفسها.
      */
     private function checkLists(Relapse $relapse, array $data): void
     {
@@ -174,18 +174,18 @@ class RelapseController extends Controller
             }
         }
 
-        $saved = $stored('therapies')->keyBy('therapy');
-        foreach ($data['therapies'] ?? [] as $index => $row) {
-            $therapy = $row['therapy'];
-            $previous = $saved->get($therapy);
-            $values = [$row['dose_mg_per_day'] ?? null, $row['duration_days'] ?? null, $row['details'] ?? null];
-            if ($therapy === Relapse::NONE && $values !== [null, null, null]
-                && $values !== [$previous?->dose_mg_per_day, $previous?->duration_days, $previous?->details]) {
-                $errors["therapies.$index.therapy"] = __('validation.relapse_none_details');
-            }
-            $dose = $values[0];
-            if (in_array($therapy, Relapse::NO_DOSE_UNIT, true) && $dose !== null && $dose !== $previous?->dose_mg_per_day) {
-                $errors["therapies.$index.dose_mg_per_day"] = __('validation.relapse_dose_unit');
+        foreach (['triggers' => ['details'], 'therapies' => ['dose_mg_per_day', 'duration_days', 'details']] as $list => $fields) {
+            $key = Relapse::LISTS[$list];
+            $saved = $stored($list)->keyBy($key);
+            foreach ($data[$list] ?? [] as $index => $row) {
+                $previous = $saved->get($row[$key]);
+                $unchanged = fn (string $field) => ($row[$field] ?? null) === null || ($row[$field] ?? null) === $previous?->$field;
+                if ($row[$key] === Relapse::NONE && ! collect($fields)->every($unchanged)) {
+                    $errors["$list.$index.$key"] = __('validation.relapse_none_details');
+                }
+                if ($list === 'therapies' && in_array($row[$key], Relapse::NO_DOSE_UNIT, true) && ! $unchanged('dose_mg_per_day')) {
+                    $errors["therapies.$index.dose_mg_per_day"] = __('validation.relapse_dose_unit');
+                }
             }
         }
 

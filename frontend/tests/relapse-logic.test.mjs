@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   doseApplies,
+  doseText,
   edssText,
   emptyForm,
   exclusiveClashes,
@@ -270,4 +271,23 @@ test('round 2: saved values on none are sent unchanged, never erased or added to
   const added = { ...base, triggers: [...base.triggers, row('severe_stress')] }
   assert.match(validateForm(added, TODAY, facts).triggers, /لا يُجمع/)
   assert.deepEqual(validateForm({ ...base, triggers: [row('none')] }, TODAY, facts), {})
+})
+
+test('round 3: none in triggers takes no new details, keeps or clears saved ones field by field; historical PLEX/IVIG doses read as historical', () => {
+  const base = formFromRecord(
+    record({
+      triggers: [{ trigger_factor: 'none', details: 'تفصيل تاريخي' }],
+      therapies: [{ therapy: 'none', dose_mg_per_day: null, duration_days: 2, details: 'قيمة تاريخية' }],
+    }),
+  )
+  const facts = { therapies: base.therapies, triggers: base.triggers, otherFindings: false }
+  assert.deepEqual(validateForm(base, TODAY, facts), {})
+  assert.match(validateForm({ ...base, triggers: updateRow(base.triggers, 'none', { details: 'تغيير' }) }, TODAY, facts)['triggers.none'], /لا تُسجَّل له/)
+  assert.deepEqual(validateForm({ ...base, triggers: updateRow(base.triggers, 'none', { details: '' }), therapies: updateRow(base.therapies, 'none', { details: '' }) }, TODAY, facts), {}, 'clearing one field keeps the other')
+  assert.match(validateForm({ ...emptyForm(), onset_date: '2026-06-01', triggers: [row('none', { details: 'جديد' })] }, TODAY)['triggers.none'], /لا تُسجَّل له/)
+
+  assert.equal(doseText('ivig', 400), '400 ملغ/يوم (قيمة تاريخية)')
+  assert.equal(doseText('plex', '250'), '250 ملغ/يوم (قيمة تاريخية)')
+  assert.equal(doseText('other', 20), '20 ملغ/يوم', 'other takes a dose when the unit applies')
+  assert.equal(doseText('oral_steroid', null), '')
 })

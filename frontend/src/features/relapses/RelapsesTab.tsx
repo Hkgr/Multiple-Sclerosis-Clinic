@@ -17,7 +17,7 @@ import { useWorkspacePatient } from '../patients/workspace/hooks'
 import { iconDanger, smallAction } from '../patients/workspace/styles'
 import { deleteRelapse, fetchRelapses, isRelapseChanged, relapseKeys, type SavedRelapse } from './api'
 import { RelapseForm } from './RelapseForm'
-import { awaitingAssessment } from './relapseValues'
+import { awaitingAssessment, doseText } from './relapseValues'
 
 const GUARD_MESSAGES = {
   dirty: 'في سجل الانتكاسة تعديلات لم تُحفظ، وستُفقد إن غادرت.',
@@ -212,8 +212,13 @@ function RelapseItem({
           } else if (isRelapseChanged(apiError)) {
             setDeleteError({ message: 'عُدّل هذا السجل من مكان آخر بعد أن عُرض، فلم يُحذف. أغلق النافذة وراجع آخر نسخة قبل الحذف.', stale: true })
             void refreshPatient(queryClient, patientId)
-          } else if (apiError.status === 403) setDeleteError({ message: 'لا تملك صلاحية حذف سجل الانتكاسة.', stale: true })
-          else setDeleteError({ message: `لم يتأكد الحذف. ${apiError.message} أعد المحاولة: الإعادة آمنة.`, stale: false })
+          } else if (apiError.status === 403) {
+            setDeleteError({ message: 'لا تملك صلاحية حذف سجل الانتكاسة.', stale: true })
+            // قد تكون القراءة رُفضت أيضاً: تُعاد عبر استعلام القائمة نفسه، فرفضها يمر بمسار الرفض في التبويب
+            void queryClient.refetchQueries({ queryKey: relapseKeys.list(patientId), exact: true, type: 'active' })
+          } else {
+            setDeleteError({ message: `لم يتأكد الحذف. ${apiError.message} أعد المحاولة: الإعادة آمنة.`, stale: false })
+          }
         },
       },
     )
@@ -327,7 +332,7 @@ function RelapseDetails({ id, record }: { id: string; record: SavedRelapse }) {
         record.therapies.map((row) => ({
           code: row.therapy,
           details: row.details,
-          extra: [row.dose_mg_per_day !== null ? `${row.dose_mg_per_day} ملغ/يوم` : '', row.duration_days !== null ? `${row.duration_days} يوم` : ''],
+          extra: [doseText(row.therapy, row.dose_mg_per_day), row.duration_days !== null ? `${row.duration_days} يوم` : ''],
         })),
       ),
     ],
@@ -336,7 +341,7 @@ function RelapseDetails({ id, record }: { id: string; record: SavedRelapse }) {
     ['تاريخ بدء التحسن', date(record.improvement_date)],
     ['تاريخ التعافي', date(record.recovery_date)],
     ['EDSS قبل الانتكاسة', edss(record.edss_before)],
-    ['EDSS أثناء الانتكاسة', edss(record.edss_during)],
+    ['EDSS أثناء الانتكاسة', record.assessment_mismatch ? 'التقييم المرتبط غير متسق، فلا يُعرض. راجع مسؤول النظام.' : edss(record.edss_during)],
     ['أُجري رنين مغناطيسي', flag(record.mri_done)],
     ['ملاحظات', record.notes ?? 'لا ملاحظات'],
   ]

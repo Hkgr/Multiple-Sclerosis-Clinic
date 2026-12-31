@@ -7,7 +7,6 @@ use App\Models\Concerns\HasCreator;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
-use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 /**
@@ -22,7 +21,7 @@ class Relapse extends Model
     public const LISTS = ['systems' => 'neuro_system', 'triggers' => 'trigger_factor', 'therapies' => 'therapy'];
 
     /** ما يُحمَّل مع كل انتكاسة للعرض والبصمة معاً */
-    public const WITH = ['systems', 'triggers', 'therapies', 'assessment', 'treatment.medication'];
+    public const WITH = ['systems', 'triggers', 'therapies', 'linkedAssessments', 'treatment.medication'];
 
     public const NONE = 'none';
 
@@ -58,10 +57,28 @@ class Relapse extends Model
         return $this->hasMany(RelapseTreatment::class)->orderBy('therapy');
     }
 
-    /** EDSS أثناء الانتكاسة وبقية نتائج تقييمها العصبي، إن وُجد. يُعدَّل ويُحذف من الانتكاسة وحدها */
-    public function assessment(): HasOne
+    /**
+     * كل تقييم عصبي يحمل relapse_id هذه الانتكاسة، بترتيب ثابت ومحمّلاً مع القائمة (لا استعلام لكل سجل).
+     * المعروض والمعدَّل منها ownAssessment وحده، ولا يُغيَّر شيء من بيانات غير متسقة تلقائياً.
+     */
+    public function linkedAssessments(): HasMany
     {
-        return $this->hasOne(NeuroAssessment::class);
+        return $this->hasMany(NeuroAssessment::class)->orderBy('id');
+    }
+
+    /** EDSS أثناء الانتكاسة وبقية نتائج تقييمها: التقييم المرتبط الوحيد إن كان سليم الارتباط، وإلا null (لا تقييم مصدر آخر ولا اختيار عشوائي) */
+    public function ownAssessment(): ?NeuroAssessment
+    {
+        return $this->assessmentMismatch() ? null : $this->linkedAssessments->first();
+    }
+
+    /** ارتباط غير متسق: أكثر من تقييم، أو تقييم بسياق آخر، أو لمريض آخر، أو ضمن زيارة أو تسريبة */
+    public function assessmentMismatch(): bool
+    {
+        $linked = $this->linkedAssessments;
+
+        return $linked->count() > 1 || $linked->contains(fn (NeuroAssessment $assessment) => $assessment->context !== 'relapse'
+            || $assessment->visit_id !== null || $assessment->infusion_id !== null || $assessment->patient_id !== $this->patient_id);
     }
 
     /** العلاج المعدّل للمرض وقت الانتكاسة. اسمه يبقى ظاهراً ولو حُذف سجله */
@@ -94,7 +111,8 @@ class Relapse extends Model
         return hash('sha256', json_encode([
             'relapse' => $raw($this),
             ...collect(self::LISTS)->map(fn (string $key, string $relation) => $list($relation, $key))->all(),
-            'assessment' => $this->assessment ? $raw($this->assessment) : null,
+            // كل التقييمات المرتبطة (لا الأول وحده): البصمة تغطي ما يُعرض وما يجعل الارتباط غير متسق
+            'assessments' => $this->linkedAssessments->map($raw)->values()->all(),
         ], JSON_UNESCAPED_UNICODE));
     }
 }

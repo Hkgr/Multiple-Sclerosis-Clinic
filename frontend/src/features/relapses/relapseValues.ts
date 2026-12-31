@@ -205,6 +205,15 @@ export function updateRow(rows: readonly ChoiceRow[], code: string, values: Part
 /** الجرعة بوحدة ملغ/يوم تنطبق على هذه الوسيلة */
 export const doseApplies = (code: string) => code !== NONE && !(NO_DOSE_UNIT as readonly string[]).includes(code)
 
+/**
+ * الجرعة كما تُعرض في كل مكان (النموذج، والتفاصيل، ومراجعة التعارض، ونافذة الإزالة): لوسيلة لا تنطبق عليها الوحدة
+ * (PLEX وIVIG و«لا يوجد») هي قيمة تاريخية محفوظة للقراءة فقط، وتُوصف بذلك.
+ */
+export function doseText(code: string, dose: string | number | null | undefined): string {
+  if (dose === null || dose === undefined || String(dose).trim() === '') return ''
+  return doseApplies(code) ? `${dose} ملغ/يوم` : `${dose} ملغ/يوم (قيمة تاريخية)`
+}
+
 /** للسطر قيمة (لا مسافات فقط): ما يُرسل فعلاً */
 const filled = (value: string) => value.trim() !== ''
 
@@ -270,16 +279,19 @@ export function validateForm(form: RelapseForm, today: string, saved: SavedFacts
     const kept = before.includes(NONE) && form[list].every((item) => before.includes(item.code))
     if (hasCode(form[list], NONE) && form[list].length > 1 && !kept) errors[list] = '«لا يوجد» لا يُجمع مع خيار آخر.'
   }
+  // «لا يوجد» في العوامل والعلاجات: كل حقل فارغ أو قيمته المحفوظة نفسها (القيمة التاريخية تبقى أو تُمسح، ولا تُضاف ولا تتغير)
+  for (const list of EXCLUSIVE) {
+    const item = form[list].find((row) => row.code === NONE)
+    if (!item) continue
+    const stored = (list === 'therapies' ? saved.therapies : (saved.triggers ?? [])).find((row) => row.code === NONE)
+    const fields = list === 'therapies' ? (['dose', 'duration', 'details'] as const) : (['details'] as const)
+    if (!fields.every((field) => item[field].trim() === '' || item[field].trim() === (stored?.[field] ?? '').trim())) {
+      errors[`${list}.${NONE}`] = '«لا يوجد» لا تُسجَّل له جرعة أو مدة أو تفاصيل جديدة. القيمة المحفوظة تبقى كما هي أو تُمسح.'
+    }
+  }
   for (const item of form.therapies) {
     const stored = saved.therapies.find((previous) => previous.code === item.code)
-    if (item.code === NONE) {
-      const values = (row: ChoiceRow | undefined) => [row?.dose ?? '', row?.duration ?? '', row?.details ?? ''].map((value) => value.trim())
-      const sent = values(item)
-      if (sent.some(Boolean) && sent.join('|') !== values(stored).join('|')) {
-        errors[`therapies.${item.code}`] = '«لا يوجد» لا تُسجَّل له جرعة أو مدة أو تفاصيل جديدة. القيمة المحفوظة تبقى كما هي أو تُمسح.'
-      }
-      continue
-    }
+    if (item.code === NONE) continue
     if (item.dose !== '') {
       if (!doseApplies(item.code) && Number(item.dose) !== Number(stored?.dose ?? NaN)) errors[`therapies.${item.code}`] = 'وحدة ملغ/يوم لا تنطبق على هذه الوسيلة. اكتب ما يلزم في التفاصيل.'
       else if (!DOSE.test(item.dose.trim()) || Number(item.dose) > DOSE_MAX) errors[`therapies.${item.code}`] = 'الجرعة رقم موجب بمنزلة عشرية واحدة على الأكثر.'

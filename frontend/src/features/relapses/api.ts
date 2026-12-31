@@ -46,6 +46,8 @@ export const relapseSchema = z.object({
   /** تاريخ التقييم العصبي المرتبط نفسه: قد يختلف عن تاريخ تقييم الانتكاسة في بيانات سابقة، ولا يُستبدل إلا إن غُيّر تاريخ التقييم */
   assessment_record_date: text,
   assessment_has_other_findings: z.boolean().default(false),
+  /** الارتباط بالتقييم العصبي غير متسق (أكثر من تقييم أو تقييم لمصدر آخر): لا يُعرض تقييم، والحفظ يرفضه الخادم */
+  assessment_mismatch: z.boolean().default(false),
   /** بصمة السجل بقوائمه وتقييمه (Relapse::revision): التعديل والحذف يرسلانها */
   revision: z.string(),
 })
