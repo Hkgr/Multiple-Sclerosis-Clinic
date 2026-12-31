@@ -306,7 +306,7 @@ class RelapseTest extends TestCase
     public function test_the_audit_log_keeps_old_list_values(): void
     {
         $saved = $this->create(['onset_date' => '2026-06-01', 'therapies' => [['therapy' => 'iv_methylprednisolone', 'dose_mg_per_day' => 1000, 'duration_days' => 3]]]);
-        $this->update($saved, ['therapies' => [['therapy' => 'iv_methylprednisolone', 'dose_mg_per_day' => 500, 'duration_days' => 5]]]);
+        $this->update($saved, ['therapies' => [['therapy' => 'iv_methylprednisolone', 'dose_mg_per_day' => 500, 'duration_days' => 5, 'details' => null]]]);
 
         $log = DB::table('audit_logs')->where(['table_name' => 'relapses', 'record_id' => $saved['id'], 'action' => 'update'])->latest('id')->first();
         $this->assertSame(1000, (int) json_decode($log->old_values, true)['therapies'][0]['dose_mg_per_day']);
@@ -331,6 +331,140 @@ class RelapseTest extends TestCase
         $this->assertSame(0, DB::table('audit_logs')->where('table_name', 'relapses')->count());
     }
 
+    public function test_lists_are_arrays_and_on_update_an_absent_row_field_is_refused_not_read_as_null(): void
+    {
+        // null صريح للقائمة: 422 لا 500 (ولا يُقرأ قائمة فارغة تمحو المحفوظ)
+        $this->postJson($this->url('relapses'), ['onset_date' => '2026-06-01', 'therapies' => null])->assertUnprocessable()->assertJsonValidationErrors('therapies');
+        $this->postJson($this->url('relapses'), ['onset_date' => '2026-06-01', 'therapies' => ['oral_steroid']])->assertJsonValidationErrors('therapies.0');
+        $this->assertSame(0, DB::table('relapses')->count());
+        // عند الإنشاء: الحقل الغائب في السطر = غير مسجّل
+        $saved = $this->create(['onset_date' => '2026-06-01', 'therapies' => [['therapy' => 'ivig', 'duration_days' => 5, 'details' => 'تفصيل اصطناعي']], 'triggers' => [['trigger_factor' => 'other', 'details' => 'سبب اصطناعي']]]);
+
+        $form = $this->form($saved);
+        foreach (['therapies.0.dose_mg_per_day', 'therapies.0.details', 'triggers.0.details'] as $field) {
+            $body = $form;
+            Arr::forget($body, $field);
+            $this->putJson($this->url("relapses/{$saved['id']}"), $body)->assertUnprocessable()->assertJsonValidationErrors($field);
+        }
+        foreach (['systems', 'triggers', 'therapies'] as $list) {
+            $this->putJson($this->url("relapses/{$saved['id']}"), Arr::except($form, $list))->assertJsonValidationErrors($list);
+            $this->putJson($this->url("relapses/{$saved['id']}"), [...$form, $list => null])->assertJsonValidationErrors($list);
+        }
+        $this->assertSame($saved['revision'], $this->show($saved['id'])['revision'], 'nothing written');
+
+        // null صريح = مسح مقصود
+        Arr::set($form, 'therapies.0.details', null);
+        $edited = $this->putJson($this->url("relapses/{$saved['id']}"), $form)->assertOk()->json('data');
+        $this->assertSame([null, 5], [$edited['therapies'][0]['details'], $edited['therapies'][0]['duration_days']]);
+    }
+
+    public function test_checks_on_saved_values_run_after_the_revision_so_a_stale_copy_gets_409_not_422(): void
+    {
+        $treatment = $this->treatment();
+        $saved = $this->create(['onset_date' => '2026-06-01', 'treatment_id' => $treatment]);
+        DB::table('relapse_treatments')->insert(['relapse_id' => $saved['id'], 'therapy' => 'ivig', 'dose_mg_per_day' => 400, 'duration_days' => 5]);
+        $saved = $this->show($saved['id']);
+
+        // محطة أخرى: مسحت جرعة IVIG التاريخية، وغيّرت العلاج المرتبط، وحُذف العلاج القديم
+        $other = DB::table('treatments')->insertGetId(['patient_id' => $this->patient, 'medication_id' => DB::table('medications')->value('id'), 'is_current' => false]);
+        DB::table('relapse_treatments')->where('relapse_id', $saved['id'])->update(['dose_mg_per_day' => null]);
+        DB::table('relapses')->where('id', $saved['id'])->update(['treatment_id' => $other]);
+        DB::table('treatments')->where('id', $treatment)->update(['deleted_at' => now()]);
+
+        $this->putJson($this->url("relapses/{$saved['id']}"), [...$this->form($saved), 'notes' => 'نسخة قديمة'])
+            ->assertConflict()->assertJsonPath('reason', 'relapse_changed');
+        $this->assertNull(DB::table('relapses')->value('notes'));
+
+        // على آخر نسخة: الجرعة الجديدة لـ IVIG مرفوضة، والعلاج المحذوف لا يُربط من جديد
+        $fresh = $this->show($saved['id']);
+        $this->putJson($this->url("relapses/{$saved['id']}"), [...$this->form($fresh), 'therapies' => [['therapy' => 'ivig', 'dose_mg_per_day' => 400, 'duration_days' => 5, 'details' => null]]])
+            ->assertJsonValidationErrors('therapies.0.dose_mg_per_day');
+        $this->putJson($this->url("relapses/{$saved['id']}"), [...$this->form($fresh), 'treatment_id' => $treatment])->assertJsonValidationErrors('treatment_id');
+        $this->update($fresh, ['notes' => 'آخر نسخة']);
+    }
+
+    public function test_historical_none_rows_are_kept_as_saved_never_erased_and_never_added_to(): void
+    {
+        $saved = $this->create(['onset_date' => '2026-06-01']);
+        // بيانات سابقة لقاعدة «لا يوجد» الحصرية: «لا يوجد» مع غيره، و«لا يوجد» بتفاصيل
+        DB::table('relapse_triggers')->insert([['relapse_id' => $saved['id'], 'trigger_factor' => 'none', 'details' => null], ['relapse_id' => $saved['id'], 'trigger_factor' => 'vaccine', 'details' => null]]);
+        DB::table('relapse_treatments')->insert(['relapse_id' => $saved['id'], 'therapy' => 'none', 'dose_mg_per_day' => null, 'duration_days' => 2, 'details' => 'قيمة تاريخية']);
+        $saved = $this->show($saved['id']);
+
+        $kept = $this->update($saved, ['notes' => 'تعديل آخر']);
+        $this->assertSame($saved['triggers'], $kept['triggers']);
+        $this->assertSame($saved['therapies'], $kept['therapies']);
+
+        $none = fn (array $changes) => ['therapies' => [['therapy' => 'none', 'dose_mg_per_day' => null, 'duration_days' => 2, 'details' => 'قيمة تاريخية', ...$changes]]];
+        $this->putJson($this->url("relapses/{$kept['id']}"), [...$this->form($kept), ...$none(['details' => 'قيمة جديدة'])])->assertJsonValidationErrors('therapies.0.therapy');
+        $this->putJson($this->url("relapses/{$kept['id']}"), [...$this->form($kept), 'triggers' => [...$kept['triggers'], ['trigger_factor' => 'severe_stress', 'details' => null]]])
+            ->assertJsonValidationErrors('triggers');
+        $this->assertSame($kept['revision'], $this->show($kept['id'])['revision']);
+
+        // الإنقاص مقبول، ومسح القيمة التاريخية صراحة مقبول
+        $edited = $this->update($kept, ['triggers' => [['trigger_factor' => 'none', 'details' => null]], ...$none(['duration_days' => null, 'details' => null])]);
+        $this->assertSame([['none'], [null, null, null]], [array_column($edited['triggers'], 'trigger_factor'), array_values(Arr::except($edited['therapies'][0], 'therapy'))]);
+    }
+
+    public function test_a_linked_assessment_that_is_not_the_relapses_own_is_never_edited_or_deleted(): void
+    {
+        $saved = $this->create(['onset_date' => '2026-06-01', 'assessment_date' => '2026-06-02', 'edss_during' => 3]);
+        $own = DB::table('neuro_assessments')->value('id');
+        $this->actingAsRole('admin');
+
+        // تقييم ثانٍ مرتبط بالانتكاسة نفسها (بيانات غير متسقة)
+        $second = DB::table('neuro_assessments')->insertGetId(['patient_id' => $this->patient, 'relapse_id' => $saved['id'], 'context' => 'relapse', 'assessment_date' => '2026-06-05', 'edss' => 6, 't25fw_unable' => false]);
+        $saved = $this->show($saved['id']);
+        $this->putJson($this->url("relapses/{$saved['id']}"), [...$this->form($saved), 'edss_during' => 4])->assertConflict()->assertJsonPath('reason', 'relapse_assessment_mismatch');
+        $this->deleteJson($this->url("relapses/{$saved['id']}?revision={$saved['revision']}"))->assertConflict()->assertJsonPath('reason', 'relapse_assessment_mismatch');
+        $this->assertSame(['3.0', '6.0'], DB::table('neuro_assessments')->whereNull('deleted_at')->orderBy('id')->pluck('edss')->all());
+        $this->assertNotSoftDeleted('relapses', ['id' => $saved['id']]);
+
+        // التقييم الوحيد المرتبط لكن بسياق آخر أو ضمن زيارة: لا يُعدَّل من الانتكاسة
+        DB::table('neuro_assessments')->where('id', $second)->delete();
+        DB::table('neuro_assessments')->where('id', $own)->update(['context' => 'other']);
+        $saved = $this->show($saved['id']);
+        $this->putJson($this->url("relapses/{$saved['id']}"), [...$this->form($saved), 'edss_during' => null])->assertConflict()->assertJsonPath('reason', 'relapse_assessment_mismatch');
+        $this->assertSame([1, '3.0'], [DB::table('neuro_assessments')->whereNull('deleted_at')->count(), DB::table('neuro_assessments')->value('edss')]);
+
+        DB::table('neuro_assessments')->where('id', $own)->update(['context' => 'relapse']);
+        $this->update($this->show($saved['id']), ['edss_during' => 4]);
+        $this->assertSame('4.0', DB::table('neuro_assessments')->value('edss'));
+    }
+
+    public function test_the_linked_assessment_keeps_its_own_date_unless_the_relapse_assessment_date_is_changed(): void
+    {
+        $saved = $this->create(['onset_date' => '2026-06-01', 'assessment_date' => '2026-06-03', 'edss_during' => 3]);
+        // تاريخ مختلف من مصدر سابق
+        DB::table('neuro_assessments')->update(['assessment_date' => '2026-06-02', 'fs_visual' => 1]);
+        $saved = $this->show($saved['id']);
+        $this->assertSame(['2026-06-03', '2026-06-02'], [$saved['assessment_date'], $saved['assessment_record_date']]);
+
+        $saved = $this->update($saved, ['notes' => 'تعديل آخر', 'edss_during' => 3.5]);
+        $this->assertSame(['2026-06-02', '3.5', 1], [DB::table('neuro_assessments')->value('assessment_date'), DB::table('neuro_assessments')->value('edss'), DB::table('neuro_assessments')->value('fs_visual')]);
+
+        $saved = $this->update($saved, ['assessment_date' => '2026-06-05']);
+        $this->assertSame(['2026-06-05', '2026-06-05'], [DB::table('neuro_assessments')->value('assessment_date'), $saved['assessment_record_date']]);
+        $this->assertSame(1, DB::table('neuro_assessments')->count(), 'no other assessment touched or added');
+    }
+
+    public function test_a_relapse_deleted_while_it_is_read_is_not_returned_as_active(): void
+    {
+        $saved = $this->create(['onset_date' => '2026-06-01']);
+        $done = false;
+        // بعد ربط المسار بالانتكاسة وقبل قراءتها: حذف من محطة أخرى
+        DB::listen(function (QueryExecuted $query) use (&$done, $saved) {
+            if (! $done && str_contains($query->sql, 'from `patients`') && str_contains($query->sql, 'lock in share mode')) {
+                $done = true;
+                DB::table('relapses')->where('id', $saved['id'])->update(['deleted_at' => now()]);
+            }
+        });
+
+        $this->getJson($this->url("relapses/{$saved['id']}"))->assertNotFound();
+        $this->assertTrue($done);
+        $this->assertSame([], $this->getJson($this->url('relapses'))->assertOk()->json('data'));
+    }
+
     private function create(array $values): array
     {
         return $this->postJson($this->url('relapses'), $values)->assertCreated()->json('data');
@@ -349,7 +483,7 @@ class RelapseTest extends TestCase
     /** ما ترسله الواجهة عند التعديل: الحقول والقوائم كلها مع البصمة */
     private function form(array $record): array
     {
-        return Arr::except($record, ['id', 'treatment_name', 'treatment_deleted', 'treatment_start_date', 'treatment_stop_date', 'assessment_id', 'assessment_has_other_findings', 'created_at', 'updated_at']);
+        return Arr::except($record, ['id', 'treatment_name', 'treatment_deleted', 'treatment_start_date', 'treatment_stop_date', 'assessment_id', 'assessment_record_date', 'assessment_has_other_findings', 'created_at', 'updated_at']);
     }
 
     private function openAlerts(): int

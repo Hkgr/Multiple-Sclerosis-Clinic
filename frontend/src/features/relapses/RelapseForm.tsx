@@ -13,7 +13,7 @@ import { refreshPatient } from '../patients/workspace/api'
 import { primaryAction, quietAction, smallAction } from '../patients/workspace/styles'
 import { fetchTreatments, treatmentKeys } from '../treatments/api'
 import { applyMerge, planMerge, type Choice, type MergePlan } from '../visits/visitMerge'
-import { createRelapse, fetchRelapse, fetchRelapses, isRelapseChanged, relapseKeys, updateRelapse, type RelapseAttempt, type SavedRelapse } from './api'
+import { createRelapse, fetchRelapse, isRelapseChanged, relapseKeys, updateRelapse, type RelapseAttempt, type SavedRelapse } from './api'
 import {
   ASSESSMENT_UNIT,
   doseApplies,
@@ -100,10 +100,13 @@ export function RelapseForm({
   onCancel,
   onWorkChange,
   onReadDenied,
+  gone = false,
 }: {
   patientId: number
   record: SavedRelapse | null
   focusAssessment?: boolean
+  /** السجل لم يعد في آخر قائمة مقروءة (حُذف مؤرشفاً من مكان آخر): لا يُعرض نشطاً قابلاً للحفظ */
+  gone?: boolean
   onSaved: (saved: SavedRelapse) => void
   onCancel: () => void
   onWorkChange: (work: Work) => void
@@ -120,7 +123,7 @@ export function RelapseForm({
   const [banner, setBanner] = useState<Banner | null>(null)
   const [conflict, setConflict] = useState<Conflict | null>(null)
   const [choices, setChoices] = useState<Record<string, Choice>>({})
-  const [removals, setRemovals] = useState<{ list: ListName; code: string }[] | null>(null)
+  const [removals, setRemovals] = useState<{ items: { list: ListName; code: string }[]; dateMove: boolean } | null>(null)
   const sending = useRef(false)
   const attempt = useRef<RelapseAttempt | null>(null)
   const sent = useRef<UpdateBody | null>(null)
@@ -144,7 +147,7 @@ export function RelapseForm({
   const updateMutation = useMutation({ retry: false, mutationFn: (body: UpdateBody) => updateRelapse(patientId, record?.id ?? 0, body) })
   const pending = createMutation.isPending || updateMutation.isPending
   const uncertain = banner?.kind === 'uncertain'
-  const finalError = banner?.kind === 'error' && banner.final === true
+  const finalError = (banner?.kind === 'error' && banner.final === true) || gone
   const fetchingLatest = banner?.kind === 'fetching-latest'
   const busy = pending || (uncertain && banner.checking) || (fetchingLatest && !banner.failed)
   const dirty = !sameForm(form, base.form) || conflict !== null
@@ -166,8 +169,18 @@ export function RelapseForm({
   const options = treatmentOptions(listed, linked)
   // ارتباط يُرسل: فارغ، أو المحفوظ في النسخة المعتمدة، أو علاج من قائمة مقروءة الآن
   const linkable = (id: string) => id === '' || id === String(linked?.id ?? '') || (listed ?? []).some((row) => String(row.id) === id)
+  /** يُفحص عند كل إرسال فعلي، لا عند الضغط على «حفظ» وحده: قد تصل 403 للعلاجات أو يتغير ما في القائمة أثناء نافذة التأكيد */
+  const treatmentProblem = (id: string) =>
+    linkable(id)
+      ? null
+      : treatmentsDenied
+        ? 'لا تملك صلاحية الاطلاع على علاجات المريض، فلا يمكن ربط علاج جديد. أبقِ العلاج المحفوظ أو أفرغ الحقل.'
+        : 'هذا العلاج غير متاح للربط. اختر من القائمة أو أفرغ الحقل.'
   const locked = busy || uncertain || conflict !== null || finalError || fetchingLatest
-  const savedFacts = { therapies: base.form.therapies, otherFindings: base.record?.assessment_has_other_findings ?? false }
+  const savedFacts = { therapies: base.form.therapies, triggers: base.form.triggers, otherFindings: base.record?.assessment_has_other_findings ?? false }
+  // تغيير تاريخ التقييم ينقل التقييم العصبي المرتبط كله (بنتائجه الأخرى) إلى التاريخ الجديد: تأكيد صريح، لا تغيير صامت
+  const movesAssessmentDate =
+    (base.record?.assessment_has_other_findings ?? false) && base.form.assessment_date !== '' && form.assessment_date !== '' && form.assessment_date !== base.form.assessment_date
 
   const set = <K extends keyof FormValues>(key: K, value: FormValues[K]) => setForm((current) => ({ ...current, [key]: value }))
   const setList = (list: ListName, rows: ChoiceRow[]) => setForm((current) => ({ ...current, [list]: rows }))
@@ -181,13 +194,13 @@ export function RelapseForm({
     onSaved(saved)
   }
 
-  /** رفض الكتابة 403: قد تكون القراءة رُفضت أيضاً، فلا يبقى معروضاً ما لا يحق له */
-  async function recheckRead() {
-    try {
-      queryClient.setQueryData(relapseKeys.list(patientId), await fetchRelapses(patientId))
-    } catch (error) {
-      if (toApiError(error).status === 403) onReadDenied()
-    }
+  /**
+   * رفض الكتابة 403: قد تكون القراءة رُفضت أيضاً، فلا يبقى معروضاً ما لا يحق له. القراءة عبر استعلام القائمة نفسه
+   * (لا كتابة مباشرة في الكاش): رفضها يمر بمسار الرفض في التبويب، ورد متأخر بعد رفض القراءة يصل إلى استعلام أُزيل
+   * فلا يعيد البيانات المرفوضة إلى الذاكرة.
+   */
+  function recheckRead() {
+    void queryClient.refetchQueries({ queryKey: relapseKeys.list(patientId), exact: true, type: 'active' })
   }
 
   /** مفتاح خطأ الخادم إلى حقل النموذج: «therapies.0.dose_mg_per_day» إلى سطر العلاج نفسه بالجسم المرسل */
@@ -219,7 +232,11 @@ export function RelapseForm({
     }
     if (error.status === 403) {
       setBanner({ kind: 'error', message: 'لا تملك صلاحية تسجيل الانتكاسات أو تعديلها، فلم يُحفظ شيء.' })
-      void recheckRead()
+      recheckRead()
+      return
+    }
+    if (error.kind === 'conflict' && error.reason === 'relapse_assessment_mismatch') {
+      setBanner({ kind: 'error', final: true, message: 'التقييم العصبي المرتبط بهذا السجل غير متسق (أكثر من تقييم أو تقييم يخص مصدراً آخر)، فلم يُحفظ شيء. راجع مسؤول النظام.' })
       return
     }
     if (error.kind === 'validation') {
@@ -268,6 +285,13 @@ export function RelapseForm({
 
   function send() {
     setRemovals(null)
+    if (sending.current || locked) return
+    const problem = treatmentProblem(form.treatment_id)
+    if (problem) {
+      setErrors({ treatment_id: problem })
+      setBanner({ kind: 'error', message: 'راجع الحقول المعلّمة. لم يُرسل شيء.' })
+      return
+    }
     setBanner(null)
     if (!base.record) {
       attempt.current = Object.freeze({ key: newAttemptKey(), patientId, body: Object.freeze(toBody(form)) })
@@ -281,21 +305,18 @@ export function RelapseForm({
     event.preventDefault()
     if (sending.current || locked) return
     const found = validateForm(form, today, savedFacts)
-    if (!linkable(form.treatment_id)) {
-      found.treatment_id = treatmentsDenied
-        ? 'لا تملك صلاحية الاطلاع على علاجات المريض، فلا يمكن ربط علاج جديد. أبقِ العلاج المحفوظ أو أفرغ الحقل.'
-        : 'هذا العلاج غير متاح للربط. اختر من القائمة أو أفرغ الحقل.'
-    }
+    const problem = treatmentProblem(form.treatment_id)
+    if (problem) found.treatment_id = problem
     setErrors(found)
     if (Object.keys(found).length > 0) {
       setBanner({ kind: 'error', message: found.form ?? 'راجع الحقول المعلّمة.' })
       requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus())
       return
     }
-    // إزالة خيار محفوظ بتفاصيله أو جرعته أو مدته: تأكيد صريح قبل الحفظ، والقيم القديمة تبقى في سجل التدقيق
+    // إزالة خيار محفوظ بتفاصيله أو جرعته أو مدته، أو نقل تاريخ تقييم له نتائج أخرى: تأكيد صريح قبل الحفظ
     const removed = removedWithDetails(base.form, form)
-    if (removed.length > 0) {
-      setRemovals(removed)
+    if (removed.length > 0 || movesAssessmentDate) {
+      setRemovals({ items: removed, dateMove: movesAssessmentDate })
       return
     }
     send()
@@ -471,6 +492,12 @@ export function RelapseForm({
         <p className="mt-1 text-sm leading-relaxed text-navy-800/65">تاريخ البدء وحده مطلوب. الحقل الفارغ «غير مسجّل»، لا «لا»، ويمكن استكمال الباقي لاحقاً.</p>
       </div>
 
+      {gone && !(banner?.kind === 'error' && banner.final) && (
+        <p role="alert" className="flex items-start gap-2 rounded-xl bg-crimson-500/[0.07] p-3 text-sm font-medium text-crimson-600 ring-1 ring-crimson-500/25">
+          <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          حُذف سجل الانتكاسة هذا (مؤرشفاً) من مكان آخر، فلا يُحفظ عليه شيء. ما أدخلته ظاهر للمراجعة فقط.
+        </p>
+      )}
       {banner?.kind === 'error' && (
         <p role="alert" className="flex items-start gap-2 rounded-xl bg-crimson-500/[0.07] p-3 text-sm font-medium text-crimson-600 ring-1 ring-crimson-500/25">
           <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
@@ -726,7 +753,13 @@ export function RelapseForm({
           </Field>
           {base.record?.assessment_has_other_findings && (
             <p role="note" className="text-xs text-navy-800/65 sm:col-span-2">
-              للتقييم العصبي المرتبط نتائج أخرى غير EDSS، تبقى كما هي. مسح EDSS لا يحذفها.
+              للتقييم العصبي المرتبط نتائج أخرى غير EDSS، تبقى كما هي. مسح EDSS لا يحذفها، وتغيير تاريخ التقييم ينقلها معه بعد تأكيد.
+            </p>
+          )}
+          {base.record?.assessment_record_date && base.record.assessment_record_date !== base.record.assessment_date && (
+            <p role="note" className="text-xs text-navy-800/65 sm:col-span-2">
+              تاريخ التقييم العصبي المرتبط المحفوظ {formatPartialDate(base.record.assessment_record_date) ?? base.record.assessment_record_date}، ويبقى كما هو ما لم
+              يُغيَّر تاريخ التقييم أعلاه.
             </p>
           )}
         </Section>
@@ -758,18 +791,28 @@ export function RelapseForm({
 
       <ConfirmDialog
         open={removals !== null}
-        title="إزالة خيارات محفوظة بتفاصيلها"
-        confirmLabel="حفظ مع الإزالة"
+        title={removals?.items.length ? 'إزالة خيارات محفوظة بتفاصيلها' : 'نقل تاريخ التقييم العصبي المرتبط'}
+        confirmLabel={removals?.items.length ? 'حفظ مع الإزالة' : 'حفظ مع نقل التاريخ'}
         onConfirm={send}
         onCancel={() => setRemovals(null)}
       >
-        <p>ستُزال هذه الخيارات أو تفاصيلها المحفوظة من السجل (تبقى القيم القديمة في سجل التدقيق):</p>
-        <ul className="mt-2 list-inside list-disc">
-          {(removals ?? []).map(({ list, code }) => {
-            const item = base.form[list].find((row) => row.code === code)
-            return <li key={`${list}:${code}`}>{FIELD_NAMES[list]}: {item ? rowText(list, item) : code}</li>
-          })}
-        </ul>
+        {removals && removals.items.length > 0 && (
+          <>
+            <p>ستُزال هذه الخيارات أو تفاصيلها المحفوظة من السجل (تبقى القيم القديمة في سجل التدقيق):</p>
+            <ul className="mt-2 list-inside list-disc">
+              {removals.items.map(({ list, code }) => {
+                const item = base.form[list].find((row) => row.code === code)
+                return <li key={`${list}:${code}`}>{FIELD_NAMES[list]}: {item ? rowText(list, item) : code}</li>
+              })}
+            </ul>
+          </>
+        )}
+        {removals?.dateMove && (
+          <p className={removals.items.length > 0 ? 'mt-3' : ''}>
+            للتقييم العصبي المرتبط نتائج أخرى غير EDSS. سيُنقل تاريخه كله من {formatPartialDate(base.form.assessment_date) ?? base.form.assessment_date} إلى{' '}
+            {formatPartialDate(form.assessment_date) ?? form.assessment_date}.
+          </p>
+        )}
       </ConfirmDialog>
     </form>
   )
@@ -846,6 +889,11 @@ function ChoiceList({
                       />
                       {historicalDose && <span className="mt-1 block">قيمة سابقة محفوظة كما هي. وحدة ملغ/يوم لا تنطبق على هذه الوسيلة.</span>}
                     </label>
+                  )}
+                  {item.code === NONE && (item.dose !== '' || item.duration !== '') && (
+                    <p className="text-xs text-navy-800/75 sm:col-span-3">
+                      قيمة سابقة محفوظة كما هي: {[item.dose ? `${item.dose} ملغ/يوم` : '', item.duration ? `${item.duration} يوم` : ''].filter(Boolean).join(' · ')}
+                    </p>
                   )}
                   {list === 'therapies' && item.code !== NONE && (
                     <label className="block text-xs text-navy-800/75">

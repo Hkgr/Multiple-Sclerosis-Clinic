@@ -506,6 +506,135 @@ test('links: the overview relapses card opens the tab; a linked assessment opens
   }
 })
 
+test('round 2: a treatment refused (403) while the confirmation is open is rechecked before sending; moving a dated assessment asks first; a record deleted elsewhere is not saved as active', async () => {
+  let deny = false
+  const ocrelizumab = treatmentRecord({ id: 5, medication_name: 'Ocrelizumab' })
+  const server = relapseServer({
+    permissions: DOCTOR,
+    treatments: [ocrelizumab],
+    records: [
+      relapse(20, { onset_date: '2026-05-01', therapies: [{ therapy: 'oral_steroid', dose_mg_per_day: null, duration_days: null, details: 'تفصيل اصطناعي' }] }),
+      relapse(21, { onset_date: '2026-06-01', assessment_date: '2026-06-03', assessment_record_date: '2026-06-02', edss_during: 3, assessment_id: 921, assessment_has_other_findings: true }),
+    ],
+  })
+  const api = { ...server.api, treatments: () => (deny ? { status: 403, json: { message: 'غير مسموح.' } } : { status: 200, json: { data: [ocrelizumab] } }) }
+  const { context, page, calls, errors } = await pageFor({ api })
+  const reconnect = async () => {
+    await context.setOffline(true)
+    await context.setOffline(false)
+  }
+  try {
+    await openTab(page)
+    // نقل تاريخ تقييم له نتائج أخرى: تأكيد صريح، والإلغاء لا يرسل شيئاً
+    await items(page).nth(0).getByRole('button', { name: 'تعديل' }).click()
+    await page.getByText('تاريخ التقييم العصبي المرتبط المحفوظ', { exact: false }).waitFor()
+    await page.getByLabel('تاريخ التقييم', { exact: true }).fill('2026-06-05')
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByText('سيُنقل تاريخه كله', { exact: false }).waitFor()
+    await dialog.getByRole('button', { name: 'إلغاء' }).click()
+    assert.equal(requestsOf(calls, 'updateRelapse').length, 0)
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'حفظ مع نقل التاريخ' }).click()
+    await page.getByText('حُفظت تعديلات سجل الانتكاسة.').waitFor()
+    assert.equal(requestsOf(calls, 'updateRelapse')[0].json.assessment_date, '2026-06-05')
+
+    // سجل حُذف (مؤرشفاً) من محطة أخرى أثناء فتحه: لا يُعرض نشطاً قابلاً للحفظ
+    await items(page).nth(0).getByRole('button', { name: 'تعديل' }).click()
+    await page.getByLabel('ملاحظات', { exact: true }).fill('تعديل اصطناعي')
+    server.state.records = server.state.records.filter((row) => row.id !== 21)
+    await reconnect()
+    await page.getByText('حُذف سجل الانتكاسة هذا (مؤرشفاً) من مكان آخر', { exact: false }).waitFor()
+    assert.equal(await page.getByRole('button', { name: 'حفظ التعديلات' }).isDisabled(), true)
+    await page.getByRole('button', { name: 'إغلاق', exact: true }).click()
+    await page.getByRole('button', { name: 'مغادرة دون حفظ' }).click()
+
+    // ربط علاج من القائمة، ثم إزالة علاج له تفاصيل: نافذة التأكيد. تصل 403 للعلاجات أثناءها: لا إرسال
+    await items(page).nth(0).getByRole('button', { name: 'تعديل' }).click()
+    const select = page.getByLabel('العلاج المعدّل للمرض وقت الانتكاسة', { exact: true })
+    await select.locator('option', { hasText: 'Ocrelizumab' }).waitFor({ state: 'attached' })
+    await select.selectOption('5')
+    await choice(page, 'علاج الانتكاسة', 'كورتيزون فموي').uncheck()
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await page.getByRole('dialog').getByText('تفصيل اصطناعي', { exact: false }).waitFor()
+    deny = true
+    await reconnect()
+    await page.getByText('لا تملك صلاحية الاطلاع على علاجات المريض. الارتباط المحفوظ باقٍ، ولا يمكن ربط علاج جديد.').waitFor()
+    await page.getByRole('dialog').getByRole('button', { name: 'حفظ مع الإزالة' }).click()
+    await page.getByText('لا تملك صلاحية الاطلاع على علاجات المريض، فلا يمكن ربط علاج جديد.', { exact: false }).waitFor()
+    assert.equal(requestsOf(calls, 'updateRelapse').length, 1, 'nothing sent with the refused link')
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
+test('round 2: a read that started before a delete does not bring the deleted record back; a late reply after a refused read keeps nothing', async () => {
+  const server = relapseServer({ records: [relapse(30, { onset_date: '2026-06-01' }), relapse(31, { onset_date: '2026-05-01' })] })
+  const gates = []
+  const hold = () => {
+    let open
+    gates.push(new Promise((resolve) => (open = resolve)))
+    return open
+  }
+  const api = {
+    ...server.api,
+    // الرد يُحسب عند وصول الطلب، ويُرسل حين يُفتح بابه (إن وُجد)
+    relapses: async (route) => {
+      const reply = server.api.relapses(route)
+      const gate = gates.shift()
+      if (gate) await gate
+      return reply
+    },
+  }
+  const { context, page, calls, errors } = await pageFor({ api })
+  try {
+    await openTab(page)
+    await until(page, () => calls.relapses >= 1)
+    // قراءة جارية تتضمن السجل 31، ثم حذفه: لا يعود بعد وصولها
+    const release = hold()
+    await context.setOffline(true)
+    await context.setOffline(false)
+    await until(page, () => calls.relapses >= 2)
+    await items(page).nth(1).getByRole('button', { name: 'حذف سجل الانتكاسة' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'حذف السجل' }).click()
+    await page.getByText('حُذف سجل الانتكاسة (مؤرشف) مع تقييمه المرتبط.').waitFor()
+    await until(page, () => calls.relapses >= 3)
+    release()
+    await page.waitForTimeout(300)
+    assert.equal(await items(page).count(), 1)
+    assert.equal(await page.locator('#relapse-31').count(), 0)
+
+    // رفض الكتابة (403) مرتين: قراءة التحقق الأولى بطيئة (بيانات)، والثانية مرفوضة. الرد المتأخر لا يُبقي شيئاً في الذاكرة
+    server.state.updatePlan.push({ status: 403, json: { message: 'غير مسموح.' } }, { status: 403, json: { message: 'غير مسموح.' } })
+    await items(page).nth(0).getByRole('button', { name: 'تعديل' }).click()
+    await page.getByLabel('ملاحظات', { exact: true }).fill('ملاحظة اصطناعية')
+    const late = hold()
+    const reads = calls.relapses
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await until(page, () => calls.relapses > reads)
+    server.state.denyRead = true
+    await page.getByRole('button', { name: 'حفظ التعديلات' }).click()
+    await page.getByText('لا تملك صلاحية الاطلاع على سجل الانتكاسات لهذا المريض.').waitFor()
+    late()
+    await page.waitForTimeout(300)
+    // العودة إلى التبويب والقراءة معلّقة: لا يظهر شيء من الذاكرة
+    await page.getByRole('link', { name: 'البيانات الشخصية', exact: true }).first().click()
+    const pending = hold()
+    await page.getByRole('link', { name: 'الانتكاسات', exact: true }).first().click()
+    await page
+      .getByRole('status', { name: 'جارٍ تحميل سجل الانتكاسات' })
+      .waitFor({ timeout: 5000 })
+      .catch(async () => assert.fail(`no pending read shown: ${page.url()} reads=${calls.relapses} gates=${gates.length} tab=${(await tabArea(page).innerText()).slice(0, 200)}`))
+    assert.equal(await page.locator('#relapse-30').count(), 0, 'nothing refused comes back from memory')
+    pending()
+    await page.getByText('لا تملك صلاحية الاطلاع على سجل الانتكاسات لهذا المريض.').waitFor()
+    assert.deepEqual(errors, [])
+  } finally {
+    await context.close()
+  }
+})
+
 test('live relapses: on a synthetic patient — add without assessment, summary and alert, complete with EDSS, EDSS history, two stations merged, archived delete; cleans only what it made', { skip: process.env.PATIENT_LIVE_TEST !== '1' }, async () => {
   const { TEST_EMAIL: email, TEST_PASSWORD: password } = process.env
   assert.ok(email && password, 'TEST_EMAIL and TEST_PASSWORD (a synthetic local admin) are required')

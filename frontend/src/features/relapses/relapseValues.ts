@@ -172,11 +172,10 @@ export function toBody(form: RelapseForm): RelapseBody {
     notes: orNull(form.notes),
     systems: [...form.systems].sort(byCode).map((item) => ({ neuro_system: item.code, details: orNull(item.details) })),
     triggers: [...form.triggers].sort(byCode).map((item) => ({ trigger_factor: item.code, details: orNull(item.details) })),
-    therapies: [...form.therapies].sort(byCode).map((item) =>
-      item.code === NONE
-        ? { therapy: item.code, dose_mg_per_day: null, duration_days: null, details: null }
-        : { therapy: item.code, dose_mg_per_day: numberBody(item.dose), duration_days: numberBody(item.duration), details: orNull(item.details) },
-    ),
+    // «لا يوجد» لا تُدخل له قيم جديدة، لكن قيمه المحفوظة سابقاً تُرسل كما هي (سجل تاريخي لا يُمحى بصمت). الخادم يقبلها مطابقة فقط
+    therapies: [...form.therapies]
+      .sort(byCode)
+      .map((item) => ({ therapy: item.code, dose_mg_per_day: numberBody(item.dose), duration_days: numberBody(item.duration), details: orNull(item.details) })),
   }
 }
 
@@ -206,20 +205,27 @@ export function updateRow(rows: readonly ChoiceRow[], code: string, values: Part
 /** الجرعة بوحدة ملغ/يوم تنطبق على هذه الوسيلة */
 export const doseApplies = (code: string) => code !== NONE && !(NO_DOSE_UNIT as readonly string[]).includes(code)
 
-/** حقل التفاصيل يظهر لـ«آخر»، ولكل سطر له تفاصيل محفوظة (لا تختفي قيمة تاريخية). للعلاجات: لكل وسيلة عدا «لا يوجد» */
+/** للسطر قيمة (لا مسافات فقط): ما يُرسل فعلاً */
+const filled = (value: string) => value.trim() !== ''
+
+/** حقل التفاصيل يظهر لـ«آخر»، ولكل سطر له تفاصيل محفوظة (لا تختفي قيمة تاريخية). للعلاجات: لكل وسيلة عدا «لا يوجد» إلا قيمه المحفوظة */
 export function showDetails(list: ListName, item: ChoiceRow): boolean {
-  if (item.code === NONE) return item.details !== ''
+  if (item.code === NONE) return item.details !== '' || item.dose !== '' || item.duration !== ''
   return list === 'therapies' || item.code === OTHER || item.details !== ''
 }
 
-/** ما يُزال من سطر محفوظ له تفاصيل (أو جرعة أو مدة): يُنبَّه إليه قبل الحفظ ولا يُمسح بصمت */
+/**
+ * ما يُزال من سطر محفوظ له تفاصيل (أو جرعة أو مدة): يُنبَّه إليه قبل الحفظ ولا يُمسح بصمت.
+ * المسافات وحدها فراغ (toBody يرسلها null)، فاستبدال قيمة محفوظة بمسافات إزالة تستحق التنبيه.
+ */
 export function removedWithDetails(base: RelapseForm, form: RelapseForm): { list: ListName; code: string }[] {
   const removed: { list: ListName; code: string }[] = []
   for (const list of LISTS) {
     for (const item of base[list]) {
       const kept = form[list].find((next) => next.code === item.code)
-      const hadData = item.details !== '' || item.dose !== '' || item.duration !== ''
-      const lost = !kept || (item.details !== '' && kept.details === '') || (item.dose !== '' && kept.dose === '') || (item.duration !== '' && kept.duration === '')
+      const hadData = filled(item.details) || filled(item.dose) || filled(item.duration)
+      const lost =
+        !kept || (filled(item.details) && !filled(kept.details)) || (filled(item.dose) && !filled(kept.dose)) || (filled(item.duration) && !filled(kept.duration))
       if (hadData && lost) removed.push({ list, code: item.code })
     }
   }
@@ -237,7 +243,9 @@ const DURATION = /^\d{1,5}$/
  * والتحسن والتعافي لا يسبقان البدء، وEDSS أثناء الانتكاسة يلزمه تاريخ التقييم، والتقييم الذي فيه نتائج أخرى يلزمه تاريخه.
  * الجرعة والمدة اختياريتان، ضمن حدود القاعدة، والجرعة لا تُسجَّل لوسيلة لا تنطبق عليها وحدتها (إلا قيمة محفوظة كما هي).
  */
-export function validateForm(form: RelapseForm, today: string, saved: { therapies: readonly ChoiceRow[]; otherFindings: boolean } = { therapies: [], otherFindings: false }): FormErrors {
+export type SavedFacts = { therapies: readonly ChoiceRow[]; triggers?: readonly ChoiceRow[]; otherFindings: boolean }
+
+export function validateForm(form: RelapseForm, today: string, saved: SavedFacts = { therapies: [], otherFindings: false }): FormErrors {
   const errors: FormErrors = {}
   if (form.onset_date === '') errors.onset_date = 'أدخل تاريخ بدء الانتكاسة.'
   for (const field of DATE_FIELDS) {
@@ -257,11 +265,21 @@ export function validateForm(form: RelapseForm, today: string, saved: { therapie
     else if (saved.otherFindings) errors.assessment_date = 'للتقييم العصبي المرتبط نتائج أخرى غير EDSS، فتاريخ التقييم لازم.'
   }
   for (const list of EXCLUSIVE) {
-    if (hasCode(form[list], NONE) && form[list].length > 1) errors[list] = '«لا يوجد» لا يُجمع مع خيار آخر.'
+    // مزيج محفوظ سابقاً («لا يوجد» مع غيره) يبقى كما هو أو يُنقص منه، ولا يُضاف إليه (كالخادم)
+    const before = (list === 'therapies' ? saved.therapies : (saved.triggers ?? [])).map((item) => item.code)
+    const kept = before.includes(NONE) && form[list].every((item) => before.includes(item.code))
+    if (hasCode(form[list], NONE) && form[list].length > 1 && !kept) errors[list] = '«لا يوجد» لا يُجمع مع خيار آخر.'
   }
   for (const item of form.therapies) {
-    if (item.code === NONE) continue
     const stored = saved.therapies.find((previous) => previous.code === item.code)
+    if (item.code === NONE) {
+      const values = (row: ChoiceRow | undefined) => [row?.dose ?? '', row?.duration ?? '', row?.details ?? ''].map((value) => value.trim())
+      const sent = values(item)
+      if (sent.some(Boolean) && sent.join('|') !== values(stored).join('|')) {
+        errors[`therapies.${item.code}`] = '«لا يوجد» لا تُسجَّل له جرعة أو مدة أو تفاصيل جديدة. القيمة المحفوظة تبقى كما هي أو تُمسح.'
+      }
+      continue
+    }
     if (item.dose !== '') {
       if (!doseApplies(item.code) && Number(item.dose) !== Number(stored?.dose ?? NaN)) errors[`therapies.${item.code}`] = 'وحدة ملغ/يوم لا تنطبق على هذه الوسيلة. اكتب ما يلزم في التفاصيل.'
       else if (!DOSE.test(item.dose.trim()) || Number(item.dose) > DOSE_MAX) errors[`therapies.${item.code}`] = 'الجرعة رقم موجب بمنزلة عشرية واحدة على الأكثر.'

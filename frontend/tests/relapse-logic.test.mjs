@@ -233,3 +233,41 @@ test('the assessment date and EDSS during are one unit', () => {
   const plan = planMerge(relapseUnits(base), relapseUnits(mine), relapseUnits(theirs))
   assert.deepEqual(plan.conflicts, ['assessment'])
 })
+
+test('round 2: spaces in place of saved details, a dose or a duration are a removal that needs confirming, never a silent clear', () => {
+  const base = formFromRecord(record({ systems: [{ neuro_system: 'other', details: 'تفصيل اصطناعي' }], therapies: [{ therapy: 'oral_steroid', dose_mg_per_day: 60, duration_days: 5, details: null }] }))
+  const spaced = { ...base, systems: updateRow(base.systems, 'other', { details: '   ' }), therapies: updateRow(base.therapies, 'oral_steroid', { duration: ' ' }) }
+  assert.equal(toBody(spaced).systems[0].details, null, 'spaces are sent as empty')
+  assert.deepEqual(removedWithDetails(base, spaced), [
+    { list: 'systems', code: 'other' },
+    { list: 'therapies', code: 'oral_steroid' },
+  ])
+  // مسافات في حقل لم يكن فيه شيء: لا شيء يُزال
+  const fresh = formFromRecord(record({ systems: [{ neuro_system: 'visual', details: null }] }))
+  assert.deepEqual(removedWithDetails(fresh, { ...fresh, systems: updateRow(fresh.systems, 'visual', { details: '  ' }) }), [])
+})
+
+test('round 2: saved values on none are sent unchanged, never erased or added to; a saved mixed list may only shrink', () => {
+  const saved = record({
+    triggers: [{ trigger_factor: 'none', details: null }, { trigger_factor: 'vaccine', details: null }],
+    therapies: [{ therapy: 'none', dose_mg_per_day: null, duration_days: 2, details: 'قيمة تاريخية' }],
+  })
+  const base = formFromRecord(saved)
+  const facts = { therapies: base.therapies, triggers: base.triggers, otherFindings: false }
+  assert.deepEqual(toBody(base).therapies, [{ therapy: 'none', dose_mg_per_day: null, duration_days: 2, details: 'قيمة تاريخية' }])
+  assert.equal(showDetails('therapies', base.therapies[0]), true)
+  assert.deepEqual(validateForm(base, TODAY, facts), {}, 'the saved record stays editable')
+  assert.ok(savedAsSent({ ...saved, revision: 'r2' }, { ...toBody(base), revision: 'r1' }))
+
+  const changed = { ...base, therapies: updateRow(base.therapies, 'none', { details: 'قيمة جديدة' }) }
+  assert.match(validateForm(changed, TODAY, facts)['therapies.none'], /لا تُسجَّل له/)
+  const cleared = { ...base, therapies: updateRow(base.therapies, 'none', { details: '', duration: '' }) }
+  assert.deepEqual(validateForm(cleared, TODAY, facts), {})
+  assert.deepEqual(removedWithDetails(base, cleared), [{ list: 'therapies', code: 'none' }])
+  // لا قيمة جديدة لـ«لا يوجد» في سجل لم تكن فيه
+  assert.match(validateForm({ ...emptyForm(), onset_date: '2026-06-01', therapies: [row('none', { duration: '3' })] }, TODAY)['therapies.none'], /لا تُسجَّل له/)
+
+  const added = { ...base, triggers: [...base.triggers, row('severe_stress')] }
+  assert.match(validateForm(added, TODAY, facts).triggers, /لا يُجمع/)
+  assert.deepEqual(validateForm({ ...base, triggers: [row('none')] }, TODAY, facts), {})
+})

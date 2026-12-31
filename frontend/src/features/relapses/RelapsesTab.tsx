@@ -78,6 +78,8 @@ export default function RelapsesTab() {
 
   const list = query.data ?? []
   const open = (next: Editor) => guard('form', () => setEditor(next))
+  // السجل المفتوح للتعديل لم يعد في آخر قائمة مقروءة: حُذف (مؤرشفاً) من مكان آخر، فلا يُعرض نشطاً قابلاً للحفظ
+  const gone = editor?.mode === 'edit' && query.isSuccess && !list.some((row) => row.id === editor.record.id)
 
   return (
     <div className="space-y-4">
@@ -108,6 +110,7 @@ export default function RelapsesTab() {
               onCancel={() => guard('form', () => setEditor(null))}
               onWorkChange={onFormWork}
               onReadDenied={denyRead}
+              gone={gone}
             />
           )}
           {query.isPending ? (
@@ -177,22 +180,34 @@ function RelapseItem({
     setDeleteError(null)
   }
 
+  /**
+   * المحذوف يخرج من القائمة فوراً، ولا يعيده رد قراءة بدأ قبل الحذف: تُلغى القراءات الجارية للقائمة،
+   * ثم يُعاد تحميلها (refreshPatient) من الخادم.
+   */
+  async function dropFromList(id: number) {
+    const key = relapseKeys.list(patientId)
+    await queryClient.cancelQueries({ queryKey: key, exact: true })
+    queryClient.setQueryData<SavedRelapse[]>(key, (rows) => rows?.filter((row) => row.id !== id))
+    await refreshPatient(queryClient, patientId)
+  }
+
   function confirmDelete() {
     if (!pinned) return
     setDeleteError(null)
+    const target = { id: pinned.id, revision: pinned.revision }
     remove.mutate(
-      { id: pinned.id, revision: pinned.revision },
+      target,
       {
         onSuccess: () => {
           setPinned(null)
-          void refreshPatient(queryClient, patientId)
+          void dropFromList(target.id)
           toast.success('حُذف سجل الانتكاسة (مؤرشف) مع تقييمه المرتبط.')
         },
         onError: (error) => {
           const apiError = toApiError(error)
           if (apiError.status === 404) {
             setPinned(null)
-            void refreshPatient(queryClient, patientId)
+            void dropFromList(target.id)
             toast.info('كان سجل الانتكاسة قد حُذف من مكان آخر.')
           } else if (isRelapseChanged(apiError)) {
             setDeleteError({ message: 'عُدّل هذا السجل من مكان آخر بعد أن عُرض، فلم يُحذف. أغلق النافذة وراجع آخر نسخة قبل الحذف.', stale: true })
@@ -292,6 +307,9 @@ function RelapseDetails({ id, record }: { id: string; record: SavedRelapse }) {
   const entries: [string, string][] = [
     ['تاريخ البدء', date(record.onset_date)],
     ['تاريخ التقييم', record.assessment_date ? date(record.assessment_date) : 'لم يُقيَّم بعد'],
+    ...(record.assessment_record_date && record.assessment_record_date !== record.assessment_date
+      ? ([['تاريخ التقييم العصبي المرتبط', date(record.assessment_record_date)]] as [string, string][])
+      : []),
     ['الأعراض الجديدة', record.new_symptoms ?? 'غير مسجّلة'],
     ['العلامات الموضوعية', record.objective_signs ?? 'غير مسجّلة'],
     ['الأجهزة العصبية المصابة', rows('neuro_system', record.systems.map((row) => ({ code: row.neuro_system, details: row.details })))],

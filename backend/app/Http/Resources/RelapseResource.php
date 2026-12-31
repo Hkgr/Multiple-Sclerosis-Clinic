@@ -23,7 +23,8 @@ class RelapseResource extends JsonResource
         $relapse = $this->resource->relationLoaded('systems') ? $this->resource : DB::transaction(function () {
             Patient::whereKey($this->resource->patient_id)->sharedLock()->first();
 
-            return Relapse::withTrashed()->with(Relapse::WITH)->findOrFail($this->resource->getKey());
+            // لا withTrashed: انتكاسة حُذفت بعد التحقق لا تُعاد سجلاً نشطاً (404)
+            return Relapse::with(Relapse::WITH)->findOrFail($this->resource->getKey());
         });
         $treatment = $relapse->treatment;
         $assessment = $relapse->assessment;
@@ -41,6 +42,8 @@ class RelapseResource extends JsonResource
             // EDSS أثناء الانتكاسة من تقييمها العصبي المرتبط (يظهر في تبويب التقييم ومنحنى EDSS)
             'edss_during' => $assessment?->edss,
             'assessment_id' => $assessment?->id,
+            // تاريخ التقييم العصبي المرتبط نفسه: قد يختلف عن تاريخ تقييم الانتكاسة في بيانات سابقة، ويُعرض حينها ولا يُستبدل بصمت
+            'assessment_record_date' => $assessment?->assessment_date?->toDateString(),
             // في التقييم نتائج غير EDSS: مسح الدرجة لا يحذفه، وتاريخه يبقى لازماً
             'assessment_has_other_findings' => $assessment !== null && ! Assessments::isEmpty([...$assessment->attributesToArray(), 'edss' => null]),
             'revision' => $relapse->revision(),

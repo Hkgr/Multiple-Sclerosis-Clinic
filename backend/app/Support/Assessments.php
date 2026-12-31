@@ -4,6 +4,7 @@ namespace App\Support;
 
 use App\Http\Requests\FormRules;
 use App\Models\Infusion;
+use App\Models\NeuroAssessment;
 use App\Models\Relapse;
 use App\Models\Visit;
 use Illuminate\Support\Arr;
@@ -44,12 +45,12 @@ class Assessments
      * EDSS أثناء الانتكاسة: يكتب الدرجة وتاريخ التقييم وحدهما في تقييمها المرتبط، وتبقى بقية نتائجه كما هي
      * (لا يُرسل النموذج غيرها، فلا تُمحى بيانات لم يغيّرها المستخدم). لا يُنشأ تقييم فارغ، ولا تقييم ثانٍ مع كل تعديل.
      * مسح الدرجة يحذف التقييم (مؤرشفاً) فقط إن لم يبقَ فيه شيء، كما في save. وإن بقيت فيه نتائج أخرى فتاريخه لازم.
-     * يُستدعى داخل معاملة الانتكاسة بعد قفل المريض.
+     * تاريخ التقييم المرتبط يتبع تاريخ تقييم الانتكاسة حين يغيّره المستخدم فقط ($previousDate = المحفوظ قبل هذا الحفظ):
+     * تاريخ سابق مختلف (من مصدر آخر) لا يُستبدل بصمت عند حفظ معلومة أخرى.
+     * يُستدعى داخل معاملة الانتكاسة بعد قفل المريض والانتكاسة وتقييمها ($assessment من lockAsSeen، وقد فُحصت سلامة ارتباطه).
      */
-    public static function saveRelapse(Relapse $relapse, ?float $edss, ?string $date): void
+    public static function saveRelapse(Relapse $relapse, ?NeuroAssessment $assessment, ?float $edss, ?string $date, ?string $previousDate): void
     {
-        $assessment = $relapse->assessment()->first();
-
         if ($assessment === null) {
             if ($edss !== null) {
                 $relapse->assessment()->create([
@@ -71,6 +72,9 @@ class Assessments
             throw ValidationException::withMessages(['assessment_date' => __('validation.relapse_assessment_date_needed')]);
         }
 
-        $assessment->fill(['assessment_date' => $date])->save();
+        if ($date !== $previousDate) {
+            $assessment->assessment_date = $date;
+        }
+        $assessment->save();
     }
 }

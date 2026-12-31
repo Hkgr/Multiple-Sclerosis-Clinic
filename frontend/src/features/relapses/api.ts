@@ -43,6 +43,8 @@ export const relapseSchema = z.object({
   therapies: z.array(z.object({ therapy: z.string(), dose_mg_per_day: decimal, duration_days: decimal, details: text })),
   /** التقييم العصبي المرتبط (السياق «انتكاسة»)، وهل فيه نتائج غير EDSS لا تُعدَّل من هنا */
   assessment_id: z.number().nullish().transform((value) => value ?? null),
+  /** تاريخ التقييم العصبي المرتبط نفسه: قد يختلف عن تاريخ تقييم الانتكاسة في بيانات سابقة، ولا يُستبدل إلا إن غُيّر تاريخ التقييم */
+  assessment_record_date: text,
   assessment_has_other_findings: z.boolean().default(false),
   /** بصمة السجل بقوائمه وتقييمه (Relapse::revision): التعديل والحذف يرسلانها */
   revision: z.string(),

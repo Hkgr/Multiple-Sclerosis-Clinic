@@ -26,6 +26,9 @@ class Relapse extends Model
 
     public const NONE = 'none';
 
+    /** وسائل لا تنطبق عليها وحدة ملغ/يوم (قرار تنفيذي في وصف الـ PR): لا جرعة جديدة لها، والقيمة المحفوظة تبقى */
+    public const NO_DOSE_UNIT = ['plex', 'ivig'];
+
     private const DATES = ['onset_date', 'assessment_date', 'improvement_date', 'recovery_date'];
 
     /** لا تغيّر ما يراه الطبيب: لا تدخل البصمة */
