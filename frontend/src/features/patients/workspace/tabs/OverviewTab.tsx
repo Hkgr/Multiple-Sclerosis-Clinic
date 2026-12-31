@@ -80,7 +80,15 @@ function Overview({ patientId, summary }: { patientId: number; summary: PatientS
         </div>
       </Panel>
 
-      <Panel title="الانتكاسات">
+      <Panel
+        title="الانتكاسات"
+        actions={
+          <Link to={`/patients/${patientId}/relapses`} className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2 text-sm font-medium text-myelin-600 hover:bg-myelin-500/10 focus-visible:outline-2 focus-visible:outline-myelin-500">
+            سجل الانتكاسات
+            <ChevronLeft className="size-4" aria-hidden="true" />
+          </Link>
+        }
+      >
         <Facts>
           <Fact label="آخر انتكاسة مسجّلة">{relapses.last_onset_date ? formatPartialDate(relapses.last_onset_date) : <NotRecorded>لا انتكاسات مسجّلة في النظام</NotRecorded>}</Fact>
           <Fact label="المسجّلة خلال 12 شهراً">{`${formatCount(relapses.recorded_last_12m)} مسجّلة`}</Fact>

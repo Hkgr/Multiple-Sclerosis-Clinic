@@ -216,6 +216,11 @@ const ROUTES = {
   'PUT /api/patients/:id/pregnancies/:pregnancy': 'updatePregnancy',
   'DELETE /api/patients/:id/pregnancies/:pregnancy': 'deletePregnancy',
   'PUT /api/patients/:id/reproductive-status': 'saveStatus',
+  'GET /api/patients/:id/relapses': 'relapses',
+  'POST /api/patients/:id/relapses': 'createRelapse',
+  'GET /api/patients/:id/relapses/:relapse': 'relapse',
+  'PUT /api/patients/:id/relapses/:relapse': 'updateRelapse',
+  'DELETE /api/patients/:id/relapses/:relapse': 'deleteRelapse',
 }
 
 function routeName(method, pathname) {
@@ -232,6 +237,7 @@ function routeName(method, pathname) {
     .replace(/^(\/api\/patients\/:id\/infusions\/)\d+$/, '$1:infusion')
     .replace(/^(\/api\/patients\/:id\/labs\/)\d+$/, '$1:lab')
     .replace(/^(\/api\/patients\/:id\/pregnancies\/)\d+$/, '$1:pregnancy')
+    .replace(/^(\/api\/patients\/:id\/relapses\/)\d+$/, '$1:relapse')
   return ROUTES[`${method} ${path}`]
 }
 
@@ -336,6 +342,11 @@ export async function pageFor({ api = {}, ...options } = {}) {
     updatePregnancy: () => ({ status: 404, json: {} }),
     deletePregnancy: () => ({ status: 404, json: {} }),
     saveStatus: () => ({ status: 404, json: {} }),
+    relapses: () => ({ status: 200, json: { data: [] } }),
+    createRelapse: () => ({ status: 404, json: {} }),
+    relapse: () => ({ status: 404, json: {} }),
+    updateRelapse: () => ({ status: 404, json: {} }),
+    deleteRelapse: () => ({ status: 404, json: {} }),
     ...api,
   }
 

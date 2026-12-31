@@ -126,6 +126,12 @@ class Patient extends Model
         return $this->hasMany(Pregnancy::class);
     }
 
+    /** 5.1 */
+    public function relapses(): HasMany
+    {
+        return $this->hasMany(Relapse::class);
+    }
+
     public function attachments(): HasMany
     {
         return $this->hasMany(Attachment::class);

@@ -35,6 +35,12 @@ class NeuroAssessment extends Model
         return $this->belongsTo(User::class, 'assessed_by');
     }
 
+    /** الانتكاسة التي سُجّل أثناءها (context = relapse) */
+    public function relapse(): BelongsTo
+    {
+        return $this->belongsTo(Relapse::class);
+    }
+
     /** تقييم ضمن زيارة أو تسريبة أو انتكاسة: يُعدَّل ويُحذف من مصدره فقط */
     public function isLinked(): bool
     {

@@ -10,6 +10,7 @@ use App\Http\Resources\InfusionResource;
 use App\Http\Resources\LabPanelResource;
 use App\Http\Resources\PatientResource;
 use App\Http\Resources\PregnancyResource;
+use App\Http\Resources\RelapseResource;
 use App\Http\Resources\TreatmentResource;
 use App\Http\Resources\VisitResource;
 use App\Models\Appointment;
@@ -22,6 +23,7 @@ use App\Models\LabPanel;
 use App\Models\NeuroAssessment;
 use App\Models\Patient;
 use App\Models\Pregnancy;
+use App\Models\Relapse;
 use App\Models\Treatment;
 use App\Models\Visit;
 use Closure;
@@ -36,7 +38,7 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * طلبات الإنشاء التي قد تُعاد بعد انقطاع الاتصال: المريض والتقييم الأساسي والمرفق والتحاليل والحمل والتشخيص الجديد والفحص التشخيصي والموعد
- * والزيارة والعلاج الدوائي وجلسة التسريب.
+ * والزيارة والعلاج الدوائي وجلسة التسريب والانتكاسة.
  *
  * المتصفح يرسل Idempotency-Key ثابتاً للمحاولة نفسها. إن وصل الطلب الأول وحُفظ، فإعادته
  * بالمفتاح نفسه تعيد السجل نفسه (Idempotent-Replayed: true) ولا تُنشئ نسخة ثانية.
@@ -61,6 +63,7 @@ class Idempotency
         'visits' => [Visit::class, VisitResource::class],
         'treatments' => [Treatment::class, TreatmentResource::class],
         'infusions' => [Infusion::class, InfusionResource::class],
+        'relapses' => [Relapse::class, RelapseResource::class],
     ];
 
     /** أنواع يُعاد فيها السجل المالك لا السجل المُنشأ: التشخيص الجديد يُعيد ملف المريض كاملاً */
